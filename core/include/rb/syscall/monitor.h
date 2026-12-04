@@ -286,6 +286,7 @@ struct Outcome {
   std::string detail;
   /// `Verdict::kBlocking` only: the wait itself, run without the GGL; its result is the call's answer.
   std::function<Outcome()> block;
+  bool restartable_futex = false;  ///< An interrupted wait without a timeout, eligible for SA_RESTART.
 
   [[nodiscard]] static Outcome Emulated(std::int32_t value, std::string why = {}) {
     return Outcome{Verdict::kEmulated, value, std::move(why)};
@@ -468,12 +469,15 @@ class Monitor {
   }
   /// Takes the next pending signal for `tid`, or 0 when there is none. Removed, not marked: a blocked
   /// delivery re-queues it through `QueueSignal`, so repeated looks cannot grow the queue.
-  int TakePendingSignal(std::int32_t tid) {
+  int TakePendingSignal(std::int32_t tid, std::uint64_t skip_mask = 0) {
     std::lock_guard<std::mutex> lk(sig_mu_);
     const auto it = pending_.find(tid);
     if (it == pending_.end() || it->second.empty()) return 0;
-    const int sig = it->second.front();
-    it->second.erase(it->second.begin());
+    const auto next = std::find_if(it->second.begin(), it->second.end(),
+                                  [skip_mask](int sig) { return (skip_mask & (1ull << (sig - 1))) == 0; });
+    if (next == it->second.end()) return 0;
+    const int sig = *next;
+    it->second.erase(next);
     if (it->second.empty()) pending_.erase(it);
     return sig;
   }

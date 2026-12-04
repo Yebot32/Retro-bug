@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -77,6 +78,8 @@ struct GuestThread {
   GuestAddr robust_head = 0;      ///< set_robust_list
   std::uint32_t robust_len = 0;
   std::uint64_t signal_mask = 0;  ///< rt_sigprocmask (the arm32 kernel's 8-byte sigset)
+  /// Original r0 of an interrupted untimed futex, until signal delivery decides whether to restart it.
+  std::optional<std::uint32_t> interrupted_futex_arg;
   /// A `rt_sigsuspend` in progress: it installed a temporary mask, and this is the mask to put back after
   /// the signal handler returns through `rt_sigreturn` (the kernel restores the pre-suspend mask then).
   bool sigsuspend_restore = false;

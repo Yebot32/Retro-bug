@@ -1083,6 +1083,31 @@ void an_unmodelled_coprocessor_access_stops_both_tiers() {
                ri.detail.c_str(), sj.r[0], rj.detail.c_str());
 }
 
+void legacy_cp15_barriers_execute_on_both_tiers() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  constexpr exec::GuestAddr kArm = 0x0070'1000u;
+  constexpr exec::GuestAddr kThumb = kArm + 0x40u;
+  // CP15 DMB, DSB and ISB, followed by a visible result and a return.
+  constexpr std::uint32_t arm[] = {0xee070fba, 0xee070f9a, 0xee070f95, 0xe3a0005a, 0xe12fff1e};
+  constexpr std::uint16_t thumb[] = {0xee07, 0x0fba, 0xee07, 0x0f9a, 0xee07, 0x0f95, 0x205a, 0x4770};
+  std::string err;
+  if (!rig.mem->Map(kArm, mem::kGuestPage, kRead | kWrite | kExec, &err)) {
+    fail("could not map legacy barrier code", __LINE__, err);
+    return;
+  }
+  CHECK_CTX(rig.mem->Write(kArm, arm, sizeof(arm)), "could not write ARM barriers");
+  CHECK_CTX(rig.mem->Write(kThumb, thumb, sizeof(thumb)), "could not write Thumb barriers");
+  for (const bool is_thumb : {false, true}) {
+    exec::MachineState si = EntryState(is_thumb ? kThumb : kArm, 0, 0, is_thumb);
+    exec::MachineState sj = si;
+    const auto ri = rig.interp->Run(si, 1000);
+    const auto rj = rig.jit->Run(sj, 1000);
+    CHECK_CTX(ri.reason == exec::StopReason::Returned && si.r[0] == 0x5a, ri.detail);
+    CHECK_CTX(rj.reason == exec::StopReason::Returned && sj.r[0] == 0x5a, rj.detail);
+  }
+}
+
 /// CNTVCT (`mrrc p15, #1, rT, rT2, c14`) is the one 64-bit coprocessor read both tiers answer — from the
 /// host's `cntvct_el0`, as an AArch32 process on this SoC reads it — and CNTPCT next to it (opc 0) still
 /// refuses on both. OpenSSL's `_armv7_tick` in Angry Birds Go's 251st static initialiser is the reader.
@@ -2933,8 +2958,8 @@ void the_page_table_follows_every_mapping_change() {
   CHECK_CTX(rig.jit->inline_pages() == before + 1, std::to_string(rig.jit->inline_pages()) + " vs " + std::to_string(before));
   const std::uint32_t value = 0x1234'5678u;
   rig.mem->Write(kData + 8, &value, 4);
-  // ldr r0, [r1, #8] ; bx lr  (A32)
-  const std::uint32_t code[2] = {0xE5910008u, 0xE12FFF1Eu};
+  // A32 load and store helpers at kCode and kCode + 8.
+  const std::uint32_t code[] = {0xE5910008u, 0xE12FFF1Eu, 0xE5810008u, 0xE12FFF1Eu};
   CHECK_CTX(rig.mem->Map(kCode, mem::kGuestPage, kRead | kWrite | kExec, &err), "");
   rig.mem->Write(kCode, code, sizeof code);
   exec::MachineState s{};
@@ -2945,6 +2970,27 @@ void the_page_table_follows_every_mapping_change() {
   s.mode = isa::Mode::Arm;
   exec::RunResult rr = rig.jit->Run(s, 100);
   CHECK_CTX(rr.reason == exec::StopReason::Returned && s.r[0] == value, rr.detail);
+  exec::MachineState store{};
+  store.r[0] = value;
+  store.r[1] = kData;
+  store.r[13] = kStackTop;
+  store.r[14] = kReturnAddress;
+  store.pc = kCode + 8;
+  store.mode = isa::Mode::Arm;
+  auto write = store;
+  CHECK_CTX(rig.jit->Run(write, 100).reason == exec::StopReason::Returned, "warm the inline store");
+  CHECK_CTX(rig.mem->Protect(kData, mem::kGuestPage, kRead, &err), err);
+  write = store;
+  write.r[0] = 0;
+  rr = rig.jit->Run(write, 100);
+  CHECK_CTX(rr.reason == exec::StopReason::Fault && rr.detail.find("0x2000008") != std::string::npos, rr.detail);
+  std::uint32_t observed = 0;
+  CHECK_CTX(rig.mem->Read(kData + 8, &observed, sizeof(observed)) && observed == value, "read-only bytes changed");
+  CHECK_CTX(rig.mem->Protect(kData, mem::kGuestPage, kRead | kWrite, &err), err);
+  write = store;
+  write.r[0] = 0;
+  CHECK_CTX(rig.jit->Run(write, 100).reason == exec::StopReason::Returned, "store after restoring write access");
+  CHECK_CTX(rig.mem->Read(kData + 8, &observed, sizeof(observed)) && observed == 0, "writable bytes did not change");
   CHECK_CTX(rig.mem->Protect(kData, mem::kGuestPage, kNone, &err), err);  // no longer readable: out of the table
   CHECK_CTX(rig.jit->inline_pages() == before + 1, "");  // the code page is still in
   CHECK_CTX(rig.mem->Unmap(kData, mem::kGuestPage, &err), "");
@@ -3152,6 +3198,7 @@ int main(int argc, char** argv) {
   a_fauling_data_access_stops_both_tiers_at_the_instruction();
   a_kuser_helper_call_is_answered_on_both_tiers();
   an_unmodelled_coprocessor_access_stops_both_tiers();
+  legacy_cp15_barriers_execute_on_both_tiers();
   the_virtual_counter_reads_the_host_count_on_both_tiers();
   the_cycle_counter_reads_a_running_count_on_both_tiers();
   an_unmodelled_coprocessor_number_stops_both_tiers();

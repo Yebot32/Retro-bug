@@ -64,6 +64,12 @@ class ForwardingJni {
   /// The guest `JNIEnv*` (the same value on every thread: per-thread state is keyed by the host thread).
   [[nodiscard]] GuestAddr env() const { return where_; }
 
+  // All-Stars Racing 1.0.1 calls a nonvirtual pause()V through CallNonvirtualIntMethod.
+  void allow_legacy_pause_call() { legacy_pause_call_ = true; }
+  // Racing Transformed calls SGAgent's void methods through CallStaticObjectMethodV.
+  void allow_legacy_sega_agent_calls() { legacy_sega_agent_calls_ = true; }
+  void tolerate_legacy_push_lookup() { legacy_push_lookup_ = true; }
+
   /// Diagnostics: one line per Java method call, until `budget` runs out. Set once at boot, before any guest
   /// thread runs; null in tests. A loop that keeps calling the same method names itself here.
   using CallTrace = std::function<void(const std::string& line)>;
@@ -218,6 +224,9 @@ class ForwardingJni {
   mutable std::mutex ids_mu_;  ///< leaf
   std::deque<IdRec> ids_;  ///< a deque: a record never moves when another is added, so Id()'s pointer stays valid unlocked
   std::map<std::pair<HostId, bool>, std::size_t> id_index_;
+  bool legacy_pause_call_ = false;
+  bool legacy_sega_agent_calls_ = false;
+  bool legacy_push_lookup_ = false;
 
   GuestAlloc alloc_;
   NativeBinder binder_;

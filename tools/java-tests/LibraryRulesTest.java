@@ -52,6 +52,8 @@ public class LibraryRulesTest {
                 "Rolling Sky's already-renamed package keeps the legacy cap");
         check(LibraryRules.legacyPushTarget("com.sega.ssasr", 33) == 30,
                 "All-Stars Racing can create its legacy PendingIntents on current Android");
+        check(LibraryRules.legacyPushTarget("com.gamevil.punchhero.glo.rb", 33) == 30,
+                "Punch Hero's GCM startup keeps legacy PendingIntents in converted copies");
         check(LibraryRules.legacyPushTarget("com.example.game", 34) == 34, "other games are unchanged");
         check(LibraryRules.forcedOutputTarget(24, 30) == 30,
                 "the legacy PendingIntent cap may lower an original target above 30");

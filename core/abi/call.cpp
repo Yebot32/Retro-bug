@@ -13,7 +13,6 @@
 #include <chrono>
 #include <cstdio>
 #include <string>
-#include <thread>
 #include <utility>
 
 #include "rb/syscall/monitor.h"
@@ -543,18 +542,15 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
     // kSliceSteps, every syscall, and the first instruction of a turn). A blocked signal is re-queued and
     // the thread runs on untouched.
     if (signal_deliver_) signal_deliver_(thread);
+    thread.interrupted_futex_arg.reset();
     if (held >= kSliceSteps) {
-      // The slice boundary: hand the GGL to the longest waiter (the lock is a FIFO ticket lock, so this
+      // The slice boundary: hand the GGL to the longest waiter (the lock is FIFO, so this
       // thread queues behind it), then carry on. State is consistent here — the executor stopped on a
       // budget, exactly as it does at the end of any call's budget — and both tiers start every Run with
       // no exclusive reservation, so an LL/SC sequence split by the switch fails its strex and retries.
       slices_.fetch_add(1, std::memory_order_relaxed);
-      if (slice_probe_) slice_probe_(state.pc);
-      if (ggl_.waiters() > 0) contended_slices_.fetch_add(1, std::memory_order_relaxed);
-      {
-        runtime::Ggl::Released off(ggl_);
-        std::this_thread::yield();
-      }
+      if (slice_probe_) slice_probe_(thread, state.pc);
+      if (ggl_.HandoffIfWaiting()) contended_slices_.fetch_add(1, std::memory_order_relaxed);
       held = 0;
       continue;  // re-acquired: back to the top, which re-checks for a group exit before any guest work
     }
@@ -610,6 +606,7 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
         }
         held = 0;
         if (group_stop()) break;  // re-acquired after the wait: no write-back, no guest work in an exited process
+        if (waited.restartable_futex) thread.interrupted_futex_arg = state.r[0];
         o = monitor_->Finish(state, std::move(waited));
       }
       if (o.verdict == syscall::Verdict::kExit) {

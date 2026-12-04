@@ -262,6 +262,17 @@ public class AxmlEditorTest {
         }
     }
 
+    static void promotesLegacyGameCategory() throws Exception {
+        AxmlEditor game = AxmlEditor.parse(fixture("legacy_game"));
+        check(game.promoteLegacyGameCategory(), "explicit legacy game gets a modern category");
+        byte[] manifest = game.toBytes();
+        String tree = xmltree("legacy_game", manifest, "legacy-game-category");
+        check(tree.contains("android:appCategory(0x01010545)=0"), "aapt2 reads category GAME:\n" + tree);
+        check(!AxmlEditor.parse(manifest).promoteLegacyGameCategory(), "existing category stays in place");
+        AxmlEditor unclassified = AxmlEditor.parse(fixture("min_only"));
+        check(!unclassified.promoteLegacyGameCategory(), "unclassified app stays unclassified");
+    }
+
     /** A converted game reads its settings from the launcher's provider; API 30+ needs it declared under <queries>. */
     static void addsQueriesProvider() throws Exception {
         for (String base : new String[] {"min_only", "target22", "filters"}) {
@@ -461,6 +472,7 @@ public class AxmlEditorTest {
         renamePackage();
         refusesGarbage();
         setsDebuggable();
+        promotesLegacyGameCategory();
         setsExportedDefaults();
         addsUsesLibrary();
         addsQueriesProvider();

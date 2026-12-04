@@ -1631,10 +1631,9 @@ void signal_delivery_enters_the_guest_handler_and_resumes(int tier) {
 /// ---- C26: a signal interrupts a blocked futex wait, and the handler runs before the guest retries.
 ///
 /// This is the shape Mono's GC suspend takes in a real game: a worker is parked on a futex and the GC
-/// thread sends SIGPWR. The kernel wakes the wait with EINTR and the thread takes the handler; delivery
-/// that only happened at a `RunThread` turn boundary would never reach a parked thread. The handler's
-/// store is the proof it ran; the futex's -EINTR is the proof the wake happened for the right reason.
-void a_signal_interrupts_a_blocked_futex_and_enters_the_handler(int tier) {
+/// thread sends SIGPWR. A handler with SA_RESTART sends an untimed futex wait back into the kernel.
+/// Without that flag, the syscall returns EINTR.
+void a_signal_interrupts_a_blocked_futex_and_enters_the_handler(int tier, bool restart) {
   Watchdog wd(std::string{"futex_signal/"} + TierName(tier), std::chrono::seconds(30));
   Rig r = Build(tier);
   if (!r.ok) return;
@@ -1668,7 +1667,7 @@ void a_signal_interrupts_a_blocked_futex_and_enters_the_handler(int tier) {
 
   // The three hooks a real launch installs: handler install, the sigreturn restore, and delivery at
   // the ABI's boundaries.
-  const std::uint32_t act[5] = {kHandler, 0x1400'0000u /* SA_RESTART|SA_RESTORER */, kRestorer, 0, 0};
+  const std::uint32_t act[5] = {kHandler, restart ? 0x1400'0000u : 0x0400'0000u, kRestorer, 0, 0};
   CHECK(m.Write(kData + 0x20, act, sizeof act));
   exec::MachineState sa{};
   sa.mode = isa::Mode::Thumb;
@@ -1717,6 +1716,11 @@ void a_signal_interrupts_a_blocked_futex_and_enters_the_handler(int tier) {
             }, std::chrono::seconds(5)),
             "the stall marker names the blocked futex and its address");
   r.mon->QueueSignal(6001, 30);
+  if (restart) {
+    // The interrupted waiter can still be counted before the worker removes it. Wake skips it.
+    CHECK_CTX(WaitFor([&] { return ft.Wake(kData + 0x60, 1) == 1; }, std::chrono::seconds(5)),
+              "the restarted waiter could be woken at its original address");
+  }
   CHECK_CTX(WaitFor([&] { return done.load(); }, std::chrono::seconds(5)),
             "the signal cut the wait and the thread ran to its return");
   worker.join();
@@ -1724,8 +1728,8 @@ void a_signal_interrupts_a_blocked_futex_and_enters_the_handler(int tier) {
   std::uint32_t result = 0, handler_saw = 0;
   CHECK_CTX(m.Read(kData + 0x50, &result, 4), "read the futex result");
   CHECK_CTX(m.Read(kData + 0x54, &handler_saw, 4), "read the handler's word");
-  CHECK_CTX(result == static_cast<std::uint32_t>(-4),
-            "the blocked futex returned -EINTR, is " + std::to_string(result));
+  CHECK_CTX(result == (restart ? 0u : static_cast<std::uint32_t>(-4)),
+            "unexpected result from interrupted futex: " + std::to_string(result));
   CHECK_CTX(handler_saw == 30, "the handler ran before the guest resumed, saw " + std::to_string(handler_saw));
   CHECK_CTX(rr.reason == exec::StopReason::Returned, "the thread returned: " + rr.detail);
   CHECK_CTX(t.deliveries.empty(), "the delivery was closed by rt_sigreturn");
@@ -1974,7 +1978,8 @@ int main() {
     signal_delivery_enters_the_guest_handler_and_resumes(tier);
     a_synchronous_fault_reaches_the_guest_sigsegv_handler(tier);
     an_undefined_encoding_reaches_the_guest_sigill_handler(tier);
-    a_signal_interrupts_a_blocked_futex_and_enters_the_handler(tier);
+    a_signal_interrupts_a_blocked_futex_and_enters_the_handler(tier, false);
+    a_signal_interrupts_a_blocked_futex_and_enters_the_handler(tier, true);
     a_blocked_signal_leaves_a_futex_wait_alone(tier);
   }
   nested_delivery_restores_the_outer_handler_first();

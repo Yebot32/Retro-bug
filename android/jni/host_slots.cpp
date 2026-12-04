@@ -86,6 +86,13 @@ constexpr DlEntry kDlTable[] = {
     {"__loader_android_get_exported_namespace", DlKind::kNamespace},
 };
 
+// Guest threads each run on one host thread. Store the last error on its caller.
+struct DlError {
+  const HostSlots* owner = nullptr;
+  const char* message = nullptr;
+};
+thread_local DlError pending_dl_error;
+
 /// The table index of `name`, or `nullopt` — see `kDlTable` for why this is an exact match.
 std::optional<std::size_t> DlSlotIndex(const std::string& name) {
   for (std::size_t i = 0; i < sizeof(kDlTable) / sizeof(kDlTable[0]); ++i) {
@@ -108,6 +115,7 @@ std::string GuestStringOrEmpty(const mem::GuestMemory& mem, std::uint32_t at) {
 
 HostSlots::HostSlots(runtime::GuestProcess& p, int target_sdk, std::function<void(const std::string&)> live_log)
     : p_(p), target_sdk_(target_sdk), live_log_(std::move(live_log)) {
+  if (pending_dl_error.owner == this) pending_dl_error = {};
   // Both tables are bound `kHoldsGgl`: they are the linker's and liblog's part of the process (they read the
   // module list and bump this object's counters and log record, which the GGL protects), they never wait on
   // another guest thread, and logcat's write does not block on the guest.
@@ -158,6 +166,7 @@ HostSlots::HostSlots(runtime::GuestProcess& p, int target_sdk, std::function<voi
           {
             std::string why;
             const std::uint32_t h = dlopen_hook_ ? dlopen_hook_(c.last_path, &why) : 0u;
+            if (h == 0) pending_dl_error = {this, "RetroBug dlopen: library could not be loaded"};
             if (h == 0 && !why.empty() && live_log_) live_log_("dl: dlopen(\"" + c.last_path + "\") = NULL: " + why);
             s.r[0] = h;
           }
@@ -168,7 +177,14 @@ HostSlots::HostSlots(runtime::GuestProcess& p, int target_sdk, std::function<voi
           std::optional<std::uint32_t> at;
           if (s.r[0] == kNetdHandle && sym == "netdClientInitDnsOpenProxy") at = Resolve("rb_netdClientInitDnsOpenProxy");
           else if (dlsym_hook_) at = dlsym_hook_(s.r[0], sym);
+          if (!at) pending_dl_error = {this, "RetroBug dlsym: symbol not found"};
           s.r[0] = at ? *at : 0u;
+          return true;
+        }
+        case DlKind::kDlerror: {
+          const char* message = pending_dl_error.owner == this ? pending_dl_error.message : nullptr;
+          if (message) pending_dl_error = {};
+          s.r[0] = message ? GuestString(message) : 0u;
           return true;
         }
         case DlKind::kTargetSdk:
@@ -294,12 +310,16 @@ std::optional<std::uint32_t> HostSlots::Resolve(const std::string& name) {
   // `kHoldsGgl` (M2 Task 4, ruling i, as the launcher's GL slots): the host reads guest memory through translated
   // pointers — the call's own, and client arrays an earlier gl*Pointer registered, read at draw time — which
   // another guest thread could unmap with the GGL released. The deque keeps the counter's address stable.
-  p_.abi().Bind(kThunkSlotBase + static_cast<std::uint32_t>(index), [this, counter, fn](exec::MachineState& s,
-                                                                                       std::string*) {
+  const bool swap = name == "eglSwapBuffers";
+  p_.abi().Bind(kThunkSlotBase + static_cast<std::uint32_t>(index), [this, counter, fn, swap](exec::MachineState& s,
+                                                                                            std::string*) {
     ThunkCall& c = *counter;
     c.calls.fetch_add(1, std::memory_order_relaxed);
     std::string why;
-    if (fn(s, &why)) return true;
+    if (fn(s, &why)) {
+      if (swap && s.r[0] == EGL_TRUE) successful_swaps_.fetch_add(1, std::memory_order_relaxed);
+      return true;
+    }
     s.r[0] = 0;
     bool first = false;
     {
@@ -311,6 +331,43 @@ std::optional<std::uint32_t> HostSlots::Resolve(const std::string& name) {
     return true;
   }, Waits(name) ? abi::AbiContext::SlotLock::kReleasesGgl : abi::AbiContext::SlotLock::kHoldsGgl);
   return p_.abi().SlotFor(kThunkSlotBase + static_cast<std::uint32_t>(index));
+}
+
+std::vector<loader::Symbol> HostSlots::LegacyExports(const std::string& library) {
+  std::vector<loader::Symbol> exports;
+  const auto add = [&](const std::string& name) {
+    if (const auto address = Resolve(name)) {
+      const bool data = name.rfind("SL_IID_", 0) == 0;
+      exports.push_back({name, *address, data ? 4u : 0u, true, false, !data});
+    }
+  };
+  if (library.empty() || library == "libdl.so") {
+    for (const auto& entry : kDlTable) add(entry.name);
+  }
+  if (library.empty() || library == "liblog.so") {
+    for (const auto& entry : kLogTable) add(entry.name);
+  }
+  if (library.empty() || library == "libOpenSLES.so") add("slCreateEngine");
+  const bool gles = library.rfind("libGLES", 0) == 0;
+  // The GLES table de-duplicates names shared by versions. Check the actual library's
+  // exports for those names, and let Resolve select the existing guest thunk.
+  void* host = library.empty() ? nullptr : dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  for (const auto& [name, entry] : gfx::ThunkTable()) {
+    if (library.empty() || library == entry.lib ||
+        (gles && host && name.rfind("gl", 0) == 0 && dlsym(host, name.c_str()))) {
+      add(name);
+    }
+  }
+  for (const auto& [name, handler] : specials_) {
+    if (FindThunk(name) || name.rfind("rb_", 0) == 0) continue;
+    if (library.empty() || (host && dlsym(host, name.c_str())) ||
+        (gles && name.rfind("gl", 0) == 0 && name.size() > 3 &&
+         name.compare(name.size() - 3, 3, "OES") == 0 && HostSymbol(library.c_str(), name))) {
+      add(name);
+    }
+  }
+  if (host) dlclose(host);
+  return exports;
 }
 
 std::uint32_t HostSlots::GuestString(std::string_view text) {
@@ -339,6 +396,48 @@ std::uint32_t HostSlots::GuestString(std::string_view text) {
 
 void HostSlots::enable_thunks() {
   thunks_on_ = true;
+  // These calls dominate the Unity render loop. Use the native GLES types
+  // directly instead of decoding a signature and marshalling unused registers.
+  const auto add_one = [this](const char* name, void (*fn)(GLuint)) {
+    AddSpecial(name, [fn](exec::MachineState& s, std::string*) {
+      fn(s.r[0]);
+      s.r[0] = 0;
+      return true;
+    });
+  };
+  const auto add_two = [this](const char* name, void (*fn)(GLenum, GLuint)) {
+    AddSpecial(name, [fn](exec::MachineState& s, std::string*) {
+      fn(s.r[0], s.r[1]);
+      s.r[0] = 0;
+      return true;
+    });
+  };
+  add_one("glActiveTexture", glActiveTexture);
+  add_one("glClear", glClear);
+  add_one("glDisable", glDisable);
+  add_one("glDisableVertexAttribArray", glDisableVertexAttribArray);
+  add_one("glEnable", glEnable);
+  add_one("glEnableVertexAttribArray", glEnableVertexAttribArray);
+  add_one("glUseProgram", glUseProgram);
+  add_two("glBindBuffer", glBindBuffer);
+  add_two("glBindFramebuffer", glBindFramebuffer);
+  add_two("glBindTexture", glBindTexture);
+  add_two("glBlendFunc", glBlendFunc);
+  AddSpecial("glDrawArrays", [](exec::MachineState& s, std::string*) {
+    glDrawArrays(s.r[0], static_cast<GLint>(s.r[1]), static_cast<GLsizei>(s.r[2]));
+    s.r[0] = 0;
+    return true;
+  });
+  AddSpecial("glDrawElements", [this](exec::MachineState& s, std::string*) {
+    const std::uint32_t indices = s.r[3];
+    const void* host = indices == 0 ? nullptr : p_.memory().HostForAccess(indices);
+    if (host == nullptr || GlBufferBound(GL_ELEMENT_ARRAY_BUFFER_BINDING)) {
+      host = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(indices));
+    }
+    glDrawElements(s.r[0], static_cast<GLsizei>(s.r[1]), s.r[2], host);
+    s.r[0] = 0;
+    return true;
+  });
   // ---- the GL/EGL calls a signature cannot express
   // glGetString / eglQueryString: the answer is a host pointer to a constant string — copied once into guest memory.
   AddSpecial("glGetString", [this](exec::MachineState& s, std::string* why) {
@@ -408,18 +507,12 @@ void HostSlots::enable_thunks() {
     if (get_buffer_pointer) get_buffer_pointer(target, GL_BUFFER_MAP_POINTER, &host);
     return host;
   };
-  AddSpecial("glMapBufferRange", [this, maps, map_buffer, get_buffer_pointer, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
-      *why = "this device has no GLES buffer mapping functions";
-      return false;
-    }
-    const std::uint32_t target = s.r[0], access = s.r[3];
-    const GLintptr off = static_cast<std::int32_t>(s.r[1]);
-    const GLsizeiptr len = static_cast<std::int32_t>(s.r[2]);
-    void* host = map_buffer(target, off, len, access);
+  const auto stage_mapping = [this, maps](exec::MachineState& s, void* host, GLsizeiptr len,
+                                        GLbitfield access, UnmapBuffer unmap, std::string* why) {
+    const auto target = s.r[0];
     if (host == nullptr) { s.r[0] = 0; return true; }  // the GL error is the driver's to report
     if (len <= 0) {
-      unmap_buffer(target);
+      unmap(target);
       s.r[0] = 0;
       return true;
     }
@@ -433,13 +526,24 @@ void HostSlots::enable_thunks() {
     const std::uint32_t guest = p_.MapFree(mapped, mem::kRead | mem::kWrite, &e);
     if (guest == 0 || ((access & GL_MAP_READ_BIT) != 0 && !p_.memory().Write(guest, host, static_cast<std::size_t>(len)))) {
       if (guest != 0) p_.memory().Unmap(guest, mapped, &e);
-      unmap_buffer(target);
-      *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " bytes in guest memory: " + e;
+      unmap(target);
+      *why = "cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory: " + e;
       return false;
     }
     (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access};
     s.r[0] = guest;
     return true;
+  };
+  AddSpecial("glMapBufferRange", [stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
+                                   exec::MachineState& s, std::string* why) {
+    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
+      *why = "this device has no GLES buffer mapping functions";
+      return false;
+    }
+    const GLintptr offset = static_cast<std::int32_t>(s.r[1]);
+    const GLsizeiptr length = static_cast<std::int32_t>(s.r[2]);
+    const auto access = s.r[3];
+    return stage_mapping(s, map_buffer(s.r[0], offset, length, access), length, access, unmap_buffer, why);
   });
   AddSpecial("glFlushMappedBufferRange", [this, maps, bound_mapping](exec::MachineState& s, std::string* why) {
     using Fn = void (*)(GLenum, GLintptr, GLsizeiptr);
@@ -461,9 +565,8 @@ void HostSlots::enable_thunks() {
     f(s.r[0], off, len);
     return true;
   });
-  AddSpecial("glUnmapBuffer", [this, maps, bound_mapping, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!unmap_buffer) { *why = "this device's libGLESv3 has no glUnmapBuffer"; return false; }
-    void* host = maps->empty() ? nullptr : bound_mapping(s.r[0]);
+  const auto finish_mapping = [this, maps](exec::MachineState& s, void* host, UnmapBuffer unmap,
+                                          std::string* why) {
     const auto it = maps->find(host);
     bool copied = true;
     if (it != maps->end()) {
@@ -475,10 +578,38 @@ void HostSlots::enable_thunks() {
       p_.memory().Unmap(m.guest, m.mapped, &e);
       maps->erase(it);
     }
-    s.r[0] = unmap_buffer(s.r[0]);
+    s.r[0] = unmap(s.r[0]);
     if (!copied) *why = "glUnmapBuffer: guest shadow is unreadable";
     return copied;
+  };
+  AddSpecial("glUnmapBuffer", [maps, bound_mapping, unmap_buffer, finish_mapping](
+                               exec::MachineState& s, std::string* why) {
+    if (!unmap_buffer) { *why = "this device's libGLESv3 has no glUnmapBuffer"; return false; }
+    return finish_mapping(s, maps->empty() ? nullptr : bound_mapping(s.r[0]), unmap_buffer, why);
   });
+  using MapBufferOes = void* (*)(GLenum, GLenum);
+  using GetBufferLength = void (*)(GLenum, GLenum, GLint*);
+  const auto map_oes = reinterpret_cast<MapBufferOes>(HostSymbol("libGLESv2.so", "glMapBufferOES"));
+  const auto pointer_oes = reinterpret_cast<GetBufferPointer>(HostSymbol("libGLESv2.so", "glGetBufferPointervOES"));
+  const auto unmap_oes = reinterpret_cast<UnmapBuffer>(HostSymbol("libGLESv2.so", "glUnmapBufferOES"));
+  const auto get_buffer_length = reinterpret_cast<GetBufferLength>(HostSymbol("libGLESv2.so", "glGetBufferParameteriv"));
+  if (map_oes && pointer_oes && unmap_oes && get_buffer_length) {
+    AddSpecial("glMapBufferOES", [stage_mapping, map_oes, unmap_oes, get_buffer_length](
+                                  exec::MachineState& s, std::string* why) {
+      const auto target = s.r[0];
+      GLint length = 0;
+      void* host = map_oes(target, s.r[1]);
+      if (host) get_buffer_length(target, GL_BUFFER_SIZE, &length);
+      // GL_OES_mapbuffer exposes whole-buffer write-only mappings.
+      return stage_mapping(s, host, length, GL_MAP_WRITE_BIT, unmap_oes, why);
+    });
+    AddSpecial("glUnmapBufferOES", [maps, pointer_oes, unmap_oes, finish_mapping](
+                                    exec::MachineState& s, std::string* why) {
+      void* host = nullptr;
+      if (!maps->empty()) pointer_oes(s.r[0], GL_BUFFER_MAP_POINTER, &host);
+      return finish_mapping(s, host, unmap_oes, why);
+    });
+  }
   AddSpecial("glGetBufferPointerv", [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
     if (!get_buffer_pointer) { *why = "this device's libGLESv3 has no glGetBufferPointerv"; return false; }
     // Preserve the guest's output on an invalid GL query.
@@ -583,6 +714,79 @@ void HostSlots::enable_thunks() {
     s.r[0] = host == nullptr ? 0u : GuestString(host);
     return true;  // NULL is EGL's own answer for a bad name (eglGetError says why)
   });
+  // Legacy games such as Angry Birds Go load the KHR fence API by name. EGLint
+  // attributes stay 32-bit, but sync objects are host pointers and need guest handles.
+  const auto create_sync = reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(eglGetProcAddress("eglCreateSyncKHR"));
+  const auto destroy_sync = reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(eglGetProcAddress("eglDestroySyncKHR"));
+  const auto get_sync_attrib = reinterpret_cast<PFNEGLGETSYNCATTRIBKHRPROC>(eglGetProcAddress("eglGetSyncAttribKHR"));
+  const auto client_wait_sync = reinterpret_cast<PFNEGLCLIENTWAITSYNCKHRPROC>(eglGetProcAddress("eglClientWaitSyncKHR"));
+  if (create_sync && destroy_sync && get_sync_attrib && client_wait_sync) {
+    const auto sync_handles = [this](const exec::MachineState& s, EGLDisplay& display, EGLSyncKHR& sync,
+                                     std::string* why) {
+      if (handles_.Get(s.r[0], &display) && handles_.Get(s.r[1], &sync)) return true;
+      *why = "EGL fence: display or sync handle was never issued or is closed";
+      return false;
+    };
+    AddSpecial("eglCreateSyncKHR", [this, create_sync](exec::MachineState& s, std::string* why) {
+      EGLDisplay display = EGL_NO_DISPLAY;
+      if (!handles_.Get(s.r[0], &display)) {
+        *why = "eglCreateSyncKHR: display handle was never issued";
+        return false;
+      }
+      EGLint attrs[33];  // Up to 16 attribute/value pairs followed by EGL_NONE.
+      const std::uint32_t list = s.r[2];
+      if (list != 0) {
+        for (std::uint32_t i = 0; ; i += 2) {
+          if (!p_.memory().Read(list + i * sizeof(EGLint), &attrs[i], sizeof(EGLint))) {
+            *why = "eglCreateSyncKHR: attribute list is not readable";
+            return false;
+          }
+          if (attrs[i] == EGL_NONE) break;
+          if (i == 32 || !p_.memory().Read(list + (i + 1) * sizeof(EGLint), &attrs[i + 1], sizeof(EGLint))) {
+            *why = "eglCreateSyncKHR: attribute list is not readable or has no terminator";
+            return false;
+          }
+        }
+      }
+      s.r[0] = handles_.Put(create_sync(display, s.r[1], list == 0 ? nullptr : attrs));
+      return true;
+    });
+    AddSpecial("eglDestroySyncKHR", [this, sync_handles, destroy_sync](exec::MachineState& s, std::string* why) {
+      EGLDisplay display;
+      EGLSyncKHR sync;
+      if (!sync_handles(s, display, sync, why)) return false;
+      s.r[0] = destroy_sync(display, sync);
+      if (s.r[0] == EGL_TRUE) handles_.Forget(sync);
+      return true;
+    });
+    AddSpecial("eglGetSyncAttribKHR", [this, sync_handles, get_sync_attrib](exec::MachineState& s, std::string* why) {
+      EGLDisplay display;
+      EGLSyncKHR sync;
+      if (!sync_handles(s, display, sync, why)) return false;
+      EGLint value = 0;
+      const EGLBoolean ok = get_sync_attrib(display, sync, static_cast<EGLint>(s.r[2]), &value);
+      if (ok && !p_.memory().Write(s.r[3], &value, sizeof(value))) {
+        *why = "eglGetSyncAttribKHR: attribute output is not writable";
+        return false;
+      }
+      s.r[0] = ok;
+      return true;
+    });
+    AddSpecial("eglClientWaitSyncKHR", [this, sync_handles, client_wait_sync](exec::MachineState& s, std::string* why) {
+      EGLDisplay display;
+      EGLSyncKHR sync;
+      if (!sync_handles(s, display, sync, why)) return false;
+      EGLTimeKHR timeout = 0;
+      // r3 is padding because the 64-bit timeout requires an even AAPCS32 word index.
+      if (!p_.memory().Read(s.r[13], &timeout, sizeof(timeout))) {
+        *why = "eglClientWaitSyncKHR: stacked timeout is not readable";
+        return false;
+      }
+      runtime::Ggl::Released off(p_.ggl());
+      s.r[0] = client_wait_sync(display, sync, static_cast<EGLint>(s.r[2]), timeout);
+      return true;
+    });
+  }
   // glShaderSource(shader, count, const char* const* strings, const GLint* lengths): an array of guest pointers.
   AddSpecial("glShaderSource", [this](exec::MachineState& s, std::string* why) {
     const std::uint32_t shader = s.r[0], count = s.r[1], strings = s.r[2], lengths = s.r[3];
@@ -793,8 +997,8 @@ void HostSlots::ReportDl(const std::function<void(const std::string&)>& say, std
   }
   say("dl: " + std::to_string(dl_calls_.size()) + " dynamic-linker import(s) are answered by host slots " +
       std::to_string(kDlSlotBase) + ".." + std::to_string(kDlSlotBase + dl_calls_.size() - 1) +
-      " (this build ships no linker): dlopen/android_dlopen_ext NULL, dl_unwind_find_exidx from the placed"
-      " modules' PT_ARM_EXIDX, dlsym/dladdr/exported-namespace NULL, dlclose 0, dlerror NULL, target SDK " +
+      " (guest dlopen/dlsym, per-thread dlerror, dl_unwind_find_exidx from the placed modules' PT_ARM_EXIDX,"
+      " dladdr/exported-namespace NULL, dlclose 0), target SDK " +
       std::to_string(target_sdk_) + ", the two thread_local dtor hooks counted no-ops. Disclosed, not silently stubbed.");
   if (called == 0) {
     say("dl: none has been called yet — the set is bound, so a call arrives answered instead of faulting at 0x" +

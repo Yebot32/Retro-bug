@@ -74,9 +74,10 @@ JNIEnv* ArtJava::Env() {
 
 ArtJava::Ref ArtJava::FindClass(const std::string& jni_name) {
   ENV_OR(0);
+  if (env->ExceptionCheck()) return 0;
   jclass result = env->FindClass(jni_name.c_str());
   if (result || !application_loader_) return R(result);
-  // NativeActivity's native entry is called from framework Java, whose implicit loader cannot see the APK.
+  // Framework callbacks and guest-created threads may have no game loader on their Java stacks.
   env->ExceptionClear();
   jclass cls = env->FindClass("java/lang/Class");
   if (!cls) return 0;

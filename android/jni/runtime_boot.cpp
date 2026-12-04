@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -139,20 +140,40 @@ Platform& P() {
   return *p;
 }
 
+jobject PinClassLoader(JNIEnv* env, jclass owner) {
+  if (!owner || env->ExceptionCheck()) return nullptr;
+  jclass cls = env->FindClass("java/lang/Class");
+  jmethodID get = cls ? env->GetMethodID(cls, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
+  jobject loader = get ? env->CallObjectMethod(owner, get) : nullptr;
+  return loader && !env->ExceptionCheck() ? env->NewGlobalRef(loader) : nullptr;
+}
+
 void CaptureActivityLoader(ANativeActivity& activity) {
   Platform& plat = P();
   std::lock_guard<std::mutex> hold(plat.mu);
   if (plat.boot || plat.application_loader) return;
   JNIEnv* env = activity.env;
-  if (env->PushLocalFrame(4) != JNI_OK) return;
-  jclass cls = env->FindClass("java/lang/Class");
-  jmethodID get = cls ? env->GetMethodID(cls, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
-  if (get) {
-    jclass actual = env->GetObjectClass(activity.clazz);
-    jobject loader = actual ? env->CallObjectMethod(actual, get) : nullptr;
-    if (loader && !env->ExceptionCheck()) plat.application_loader = env->NewGlobalRef(loader);
-  }
+  if (env->ExceptionCheck() || env->PushLocalFrame(4) != JNI_OK) return;
+  plat.application_loader = PinClassLoader(env, env->GetObjectClass(activity.clazz));
   env->PopLocalFrame(nullptr);
+}
+
+// ART associates FindClass in JNI_OnLoad with the APK that loaded the stub. Native Mono workers
+// later attach without that Java stack, so save the same loader while the APK context is available.
+void CaptureOnLoadLoader(JavaVM* vm) {
+  Platform& plat = P();
+  std::lock_guard<std::mutex> hold(plat.mu);
+  if (!vm || plat.boot || plat.application_loader) return;
+  void* current = nullptr;
+  if (vm->GetEnv(&current, JNI_VERSION_1_6) != JNI_OK || !current) return;
+  auto* env = static_cast<JNIEnv*>(current);
+  if (env->ExceptionCheck() || env->PushLocalFrame(4) != JNI_OK) return;
+  plat.application_loader = PinClassLoader(env, env->FindClass("com/retrobug/shim/RbShimProvider"));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->PopLocalFrame(nullptr);
+  if (plat.application_loader) {
+    LogLine("jni: retained APK class loader from JNI_OnLoad for attached guest threads");
+  }
 }
 
 // Some Android 16 builds deliver ServiceConnection.onServiceConnected with a third framework-only
@@ -211,17 +232,38 @@ void AdaptUnityServiceConnection(const rb::runtime::InboundTarget& target, rb::r
   }
 }
 
+void AdaptUnityArguments(const rb::runtime::InboundTarget& target, rb::runtime::CapturedArgs& args) {
+  if (target.name == "UnitySendMessage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V" &&
+      args.x[0] && args.x[2] && args.x[3] && !args.x[4]) {
+    // Old Unity forwards the optional payload to GetStringUTFChars unconditionally.
+    auto* env = reinterpret_cast<JNIEnv*>(args.x[0]);
+    args.x[4] = reinterpret_cast<std::uint64_t>(env->NewStringUTF(""));
+    return;
+  }
+  AdaptUnityServiceConnection(target, args);
+}
+
 /// The host services that need the bridge: the import answers (GLES/EGL/dl/log, then OpenSL ES), the
 /// Android natives, the guest dlopen/dlsym hooks, file I/O and the diagnostic traces.
 void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
   Platform& plat = P();
+  const std::string package = PackageName();
+  if (package == "com.sega.ssasr.rb" || package == "com.sega.ssasr.compat.rb") {
+    b.jni()->allow_legacy_pause_call();
+  }
+  if (package == "com.sega.sonic.transformed.rb" || package == "com.sega.sonic.transformed.compat.rb") {
+    b.jni()->allow_legacy_sega_agent_calls();
+  }
+  if (package == "com.rovio.angrybirdsgo.rb" || package == "com.rovio.angrybirdsgo.compat.rb") {
+    b.jni()->tolerate_legacy_push_lookup();
+  }
   plat.slots = std::make_unique<rb::launcher::HostSlots>(p, TargetSdk(), [](const std::string& s) { P().boot->Live(s); });
   // The game's own GLSurfaceView makes its GLES1 context current on its GL thread, where its natives call gl*.
   plat.slots->enable_thunks();
   // libandroid and jnigraphics calls that take a Java object need the bridge (M4 Task 3).
   rb::launcher::RegisterAndroidThunks(*plat.slots, *b.jni(), plat.vm);
   rb::launcher::RegisterNativeActivityThunks(*plat.slots);
-  b.inbound()->set_argument_adapter(AdaptUnityServiceConnection);
+  b.inbound()->set_argument_adapter(AdaptUnityArguments);
   // Guest dlopen/dlsym of the game's own libraries (Unity) and of system ones (dlsym'd GLES/EGL entry points).
   plat.slots->SetDlHooks([&b](const std::string& path, std::string* why) { return b.DlOpen(path, why); },
                          [&b](std::uint32_t h, const std::string& name) { return b.DlSym(h, name); });
@@ -264,9 +306,31 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
   }
   // A32 CPU feature probes must see the guest vocabulary (for example neon instead of the host's asimd).
   const long processors = ::sysconf(_SC_NPROCESSORS_ONLN);
-  const auto cpu_info = GuestProcess::CpuInfo(processors > 0 ? static_cast<unsigned>(processors) : 1u);
-  p.monitor().set_file_provider([cpu_info](const std::string& path) -> std::optional<std::vector<std::uint8_t>> {
+  const unsigned cores = processors > 0 ? static_cast<unsigned>(processors) : 1u;
+  const auto cpu_info = GuestProcess::CpuInfo(cores);
+  // Android restricts /proc/stat. Old Boehm GC counts its consecutive cpuN rows to size its workers.
+  std::string cpu_stat = "cpu  0 0 0 0 0 0 0 0 0 0\n";
+  for (unsigned cpu = 0; cpu < cores; ++cpu) {
+    cpu_stat += "cpu" + std::to_string(cpu) + " 0 0 0 0 0 0 0 0 0 0\n";
+  }
+  p.monitor().set_file_provider([cpu_info, cpu_stat, &p](const std::string& path)
+                                   -> std::optional<std::vector<std::uint8_t>> {
     if (path == "/proc/cpuinfo") return std::vector<std::uint8_t>(cpu_info.begin(), cpu_info.end());
+    if (path == "/proc/stat") return std::vector<std::uint8_t>(cpu_stat.begin(), cpu_stat.end());
+    if (path == "/proc/self/maps") {
+      const auto maps = p.ProcMaps();
+      return std::vector<std::uint8_t>(maps.begin(), maps.end());
+    }
+    if (path == "/proc/uptime") {
+      timespec boot_time{};
+      if (::clock_gettime(CLOCK_BOOTTIME, &boot_time) != 0) return std::nullopt;
+      char line[64];
+      const int size = std::snprintf(line, sizeof line, "%lld.%02ld 0.00\n",
+                                     static_cast<long long>(boot_time.tv_sec), boot_time.tv_nsec / 10000000);
+      if (size > 0 && static_cast<std::size_t>(size) < sizeof line) {
+        return std::vector<std::uint8_t>(line, line + size);
+      }
+    }
     return std::nullopt;
   });
   p.monitor().set_host_io(true);
@@ -277,7 +341,7 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
     // The monitor invokes the trace under the guest lock. Keep one successful open per path since
     // Unity can reopen base.apk thousands of times while loading.
     auto opened = std::make_shared<std::set<std::string, std::less<>>>();
-    p.monitor().set_host_io_trace([left, opened](const std::string& line) {
+    p.monitor().set_host_io_trace([left, opened, archive_stat_probes = 0u](const std::string& line) mutable {
       // The monitor already bounds and deduplicates these. Keep late compatibility misses after the I/O cap.
       if (line.rfind("ARM syscall #", 0) == 0) {
         P().boot->Live("syscall: " + line);
@@ -306,6 +370,15 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
       const bool probe_miss = line.size() >= 5 && line.compare(line.size() - 5, 5, " = -2") == 0 &&
                               (line.find("fstatat64(") != std::string::npos || line.find("openat(") != std::string::npos ||
                                line.find("faccessat(") != std::string::npos);
+      const bool archive_stat = line.rfind("host fstatat64('", 0) == 0 &&
+          (line.find(".apk/assets/") != std::string::npos || line.find(".obb/assets/") != std::string::npos) &&
+          line.size() >= 6 && line.compare(line.size() - 6, 6, " = -20") == 0;
+      if (archive_stat && ++archive_stat_probes > 1) {
+        if (archive_stat_probes == 2) {
+          P().boot->Live("io: suppressing repeated ENOTDIR stats of paths inside an APK or OBB");
+        }
+        return;
+      }
       if (!probe_miss && (error || !routine) && left->fetch_sub(1, std::memory_order_relaxed) > 0) {
         P().boot->Live("io: " + line);
       }
@@ -320,6 +393,7 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
 rb::host::BootConfig MakeConfig(Platform& p) {
   rb::host::BootConfig c;
   c.ctor_tier = Tier();
+  c.legacy_linker_records = true;
   c.target_sdk = TargetSdk();
   c.log = LogLine;
   c.make_java = [&p](std::string* err) -> std::unique_ptr<rb::abi::HostJava> {
@@ -333,6 +407,9 @@ rb::host::BootConfig MakeConfig(Platform& p) {
   };
   c.resolve_host = [&p](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
     return p.slots ? p.slots->Resolve(name) : std::nullopt;
+  };
+  c.legacy_host_exports = [&p](const std::string& library) {
+    return p.slots->LegacyExports(library);
   };
   c.on_bridge = [](rb::host::Boot& b, GuestProcess& proc) { InstallPlatform(b, proc); };
   c.report_suffix = [](std::string*, GuestProcess& proc) {
@@ -348,13 +425,28 @@ rb::host::BootConfig MakeConfig(Platform& p) {
   c.java_thread_dump = [&p]() -> std::vector<std::string> {
     return p.art != nullptr ? p.art->DumpThreads() : std::vector<std::string>{};
   };
-  c.frame_stats = [&p]() -> std::string {
+  c.frame_stats = [&p, last_calls = std::uint64_t{0}, last_swaps = std::uint64_t{0},
+                   last_clears = std::uint64_t{0}, last_draws = std::uint64_t{0}]() mutable -> std::string {
     if (!p.slots) return {};
-    return "eglSwapBuffers " + std::to_string(p.slots->CallsOf("eglSwapBuffers")) + ", glClear " +
-           std::to_string(p.slots->CallsOf("glClear")) + ", glDrawArrays " +
-           std::to_string(p.slots->CallsOf("glDrawArrays")) + ", glDrawElements " +
-           std::to_string(p.slots->CallsOf("glDrawElements")) + ", glBindTexture " +
-           std::to_string(p.slots->CallsOf("glBindTexture"));
+    const std::uint64_t swaps = p.slots->SuccessfulSwaps();
+    const std::uint64_t calls = p.slots->CallsOf("eglSwapBuffers");
+    const std::uint64_t clears = p.slots->CallsOf("glClear");
+    std::uint64_t draws = 0;
+    for (const char* name : {"glDrawArrays", "glDrawElements", "glDrawRangeElements",
+                             "glDrawArraysInstanced", "glDrawElementsInstanced",
+                             "glDrawArraysInstancedEXT", "glDrawElementsInstancedEXT",
+                             "glDrawArraysIndirect", "glDrawElementsIndirect"}) {
+      draws += p.slots->CallsOf(name);
+    }
+    std::string report = "graphics: " + std::to_string(swaps - last_swaps) + " successful swaps, " +
+        std::to_string(calls - last_calls) + " eglSwapBuffers calls, " + std::to_string(clears - last_clears) +
+        " glClear calls, " + std::to_string(draws - last_draws) + " draw calls (" +
+        std::to_string(swaps) + " successful swaps total)";
+    last_swaps = swaps;
+    last_calls = calls;
+    last_clears = clears;
+    last_draws = draws;
+    return report;
   };
   return c;
 }
@@ -408,8 +500,10 @@ extern "C" __attribute__((visibility("default"))) std::uint64_t rb_stub_dispatch
   const std::string lib = base + t->lib_off;
   const std::string name = base + e.name_off;
   if ((e.flags & kStubOnLoad) != 0) {  // JNI_OnLoad(JavaVM*, void*)
+    auto* vm = reinterpret_cast<JavaVM*>(args->x[0]);
+    CaptureOnLoadLoader(vm);
     const std::string apk = ApkOfStub(tag, nullptr);
-    return static_cast<std::uint32_t>(rb_runtime_boot(reinterpret_cast<JavaVM*>(args->x[0]), apk.c_str(), lib.c_str()));
+    return static_cast<std::uint32_t>(rb_runtime_boot(vm, apk.c_str(), lib.c_str()));
   }
   if ((e.flags & kStubNativeActivity) != 0) {
     auto* activity = reinterpret_cast<ANativeActivity*>(args->x[0]);

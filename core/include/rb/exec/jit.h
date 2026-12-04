@@ -13,12 +13,8 @@
  *     the natural place (its `GetTicksForCode` returns one tick per guest encoding, which `rb::isa`
  *     already fixes), so Tier J's `instructions_executed` really is guest instructions. **The two numbers
  *     are different units and the differential says so** rather than quietly comparing them.
- *   - No fastmem, and that is a measurement rather than a shortcut: docs/30 §Step 8 found that an
- *     installed Android app cannot reserve a contiguous 4 GiB low window at all, so `fastmem_pointer` —
- *     which wants exactly that — is unavailable on the shipping platform. Every access goes through the
- *     callbacks below, and the fast path that replaces them is `UserConfig::page_table`, which is
- *     per-1 MiB-block and therefore survives a biased guest base. Wiring that up is a speed change with
- *     no correctness claim, deliberately not made here.
+ *   - Inline loads and stores use guest page tables so they work with a biased guest base and respect
+ *     per-page permissions. Cross-page and unmapped accesses use the checked callbacks.
  *
  * `Jit::Run` is documented as not recursively callable, so this tier cannot do what the call bridge does
  * with Tier I (nest a guest→host→guest sequence inside one `Run`). Host calls therefore *exit* the JIT via
@@ -233,7 +229,8 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   /// Dynarmic's page table (M4): the host address of every mapped, readable guest page whose backing is directly
   /// addressable, so compiled code loads and stores it inline; nullptr pages (unmapped, guard, out-of-line) take the
   /// checked callbacks, which name a fault. Kept current by a GuestMemory observer.
-  std::vector<std::uint8_t*> page_table_;
+  using PageTable = std::array<std::uint8_t*, Dynarmic::A32::UserConfig::NUM_PAGE_TABLE_ENTRIES>;
+  std::unique_ptr<std::array<PageTable, 2>> page_tables_;
   int page_observer_ = 0;
   std::atomic<std::uint64_t> translated_{0}, invalidations_{0};
   void RefreshPages(std::uint32_t at, std::size_t len);

@@ -500,6 +500,18 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
       const std::uint32_t pc = illegal ? run.illegal_pc : thread.state.pc;
       const std::uint32_t lr = thread.state.r[14];
       const bool thumb = (thread.state.cpsr & (1u << 5)) != 0;
+      const std::string registers = " r0=" + Hex(thread.state.r[0]) + " r1=" + Hex(thread.state.r[1]) +
+          " r2=" + Hex(thread.state.r[2]) + " r3=" + Hex(thread.state.r[3]) +
+          " r4=" + Hex(thread.state.r[4]) + " sp=" + Hex(thread.state.r[13]);
+      // Legacy Unity maps code outside modules_. Save the raw stack before its signal handler
+      // calls abort and replaces the interrupted frames.
+      std::string stack;
+      if (!illegal) {
+        std::uint32_t words[32]{};
+        if (owner->mem_->Read(thread.state.r[13], words, sizeof words)) {
+          for (const auto word : words) stack += " " + Hex(word);
+        }
+      }
       const auto context = [&] {
         return std::string{sig_name} + " at " + Hex(stop_addr) + "; " + run.detail +
                "; interrupted pc " + Hex(pc) + " (" + owner->NameAddress(pc) + (thumb ? ", Thumb" : ", ARM") +
@@ -532,7 +544,8 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
       std::string why;
       if (!DeliverSignal(thread, *owner->mem_, disp, sig, nullptr, &why, code, stop_addr)) return undelivered(why);
       owner->Log("signals: " + context() + "; delivered to handler " + Hex(disp.handler) + " (" +
-                 owner->NameAddress(disp.handler & ~1u) + "), si_code " + std::to_string(code));
+                 owner->NameAddress(disp.handler & ~1u) + "), si_code " + std::to_string(code) + ";" + registers);
+      if (!stack.empty()) owner->Log("signals: interrupted stack words:" + stack);
       return true;
     });
   }
@@ -619,11 +632,13 @@ std::optional<std::uint32_t> GuestProcess::RunIfunc(const loader::IfuncSlot& slo
   // Resolvers run while the module that owns them is only half-loaded, and after a profile they would be
   // the first AOT code in the process (build 22 dies there on iOS). They are tiny and run once, so the
   // conservative tier is the right one: the interpreter, never the JIT and never the AOT executor.
+  auto& previous_executor = abi_->executor();
   abi_->set_executor(*interp_);
   exec::RunResult rr{};
   exec::MachineState exit{};
   const abi::Ret32 ret = abi_->CallGuest(slot.resolver.tagged(), {abi::Value32::U32(slot.slot_value)},
                                          abi::Shorty::For("II"), kCallBudget, &rr, &exit);
+  abi_->set_executor(previous_executor);
   if (rr.reason == exec::StopReason::Returned && ret.w() != 0) {
     Log("ifunc: " + name + " -> " + Hex(ret.w()) + " (resolver " + Hex(slot.resolver.addr) + ")");
     return ret.w();
@@ -1270,7 +1285,7 @@ void GuestProcess::StartPcProfile() {
   }
   // The probe runs at every slice boundary, i.e. after kSliceSteps IR operations, so the sample count times
   // that constant is the interpreter's step count to within one slice.
-  abi_->set_slice_probe([this](std::uint32_t pc) {
+  abi_->set_slice_probe([this](const GuestThread&, std::uint32_t pc) {
     std::lock_guard<std::mutex> lk(profile_mu_);
     ++profile_pcs_[pc];
     ++profile_samples_;

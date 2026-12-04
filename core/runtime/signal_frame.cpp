@@ -279,7 +279,8 @@ bool ReturnFromSignal(GuestThread& t, mem::GuestMemory& mem, std::string* why) {
 bool DeliverPendingSignal(GuestThread& t, mem::GuestMemory& mem, syscall::Monitor& monitor, std::string* why) {
   // Nothing in the guest's blocked mask is deliverable: the kernel holds it until the mask is lowered, so
   // taking it here would enter a handler the guest is not ready for and lose the signal on the way out.
-  int sig = monitor.TakePendingSignal(t.tid);
+  const auto futex_arg = t.interrupted_futex_arg;
+  int sig = monitor.TakePendingSignal(t.tid, futex_arg ? t.signal_mask : 0);
   if (sig == 0) {
     *why = "no signal is pending for tid " + std::to_string(t.tid);
     return false;
@@ -318,7 +319,20 @@ bool DeliverPendingSignal(GuestThread& t, mem::GuestMemory& mem, syscall::Monito
     return false;
   }
   SignalDelivery d;
+  // Linux rewinds an interrupted untimed futex SVC before saving the signal frame for SA_RESTART.
+  // The handler sees a restartable context, and sigreturn re-enters the wait with its original r0.
+  constexpr std::uint32_t kSaRestart = 0x10000000u;
+  const auto resume_pc = t.state.pc;
+  const auto resume_r0 = t.state.r[0];
+  if (futex_arg && (disp.flags & kSaRestart) != 0) {
+    t.state.pc -= t.state.mode == isa::Mode::Thumb ? 2u : 4u;
+    t.state.r[15] = t.state.pc;
+    t.state.r[0] = *futex_arg;
+  }
   if (!DeliverSignal(t, mem, disp, sig, &d, why)) {
+    t.state.pc = resume_pc;
+    t.state.r[15] = resume_pc;
+    t.state.r[0] = resume_r0;
     if (t.sigsuspend_restore) {
       t.signal_mask = t.sigsuspend_old_mask;
       t.sigsuspend_restore = false;

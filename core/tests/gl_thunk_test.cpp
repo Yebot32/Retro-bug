@@ -5,6 +5,7 @@
 // does: the table's signature, the device symbol (HostSymbol), and ThunkCaller over guest registers and stacked
 // words, with soft-float floats in core registers and output arrays in guest memory. Run on a device.
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
 #include <cstdint>
@@ -265,10 +266,52 @@ void unity_style_queries_and_buffer_rebinding_use_the_runtime_slots() {
   const auto second = slots.GuestString("retrobug-extension-two");
   CHECK(first != 0 && second - first == sizeof("retrobug-extension-one"));
   CHECK(first == slots.GuestString("retrobug-extension-one"));
+  slots.SetDlHooks([](const std::string& path, std::string*) { return path.empty() ? 42u : 0u; },
+                   [](std::uint32_t, const std::string&) -> std::optional<std::uint32_t> {
+                     return std::nullopt;
+                   });
+  CHECK(call("dlerror", {}) == 0);
+  CHECK(call("dlopen", {first, 0}) == 0);
+  CHECK(call("dlopen", {0, 0}) == 42);
+  auto error = call("dlerror", {});
+  CHECK(launcher::GuestStringOrEmpty(mem, error) == "RetroBug dlopen: library could not be loaded");
+  CHECK(call("dlerror", {}) == 0);
+  CHECK(call("dlsym", {42, second}) == 0);
+  error = call("dlerror", {});
+  CHECK(launcher::GuestStringOrEmpty(mem, error) == "RetroBug dlsym: symbol not found");
+  CHECK(call("dlerror", {}) == 0);
   const auto* key_code = launcher::FindThunk("AKeyEvent_getKeyCode");
   CHECK(key_code != nullptr && std::strcmp(key_code->spec, "i:h") == 0);
   CHECK(key_code != nullptr && launcher::HostSymbol(key_code->lib, "AKeyEvent_getKeyCode") != nullptr);
   CHECK(slots.Resolve("AKeyEvent_getKeyCode").has_value());
+
+  const auto display = call("eglGetCurrentDisplay", {});
+  const auto surface = call("eglGetCurrentSurface", {EGL_DRAW});
+  CHECK(display != 0 && surface != 0);
+  CHECK(call("eglSwapBuffers", {display, surface}) == EGL_TRUE);
+  CHECK(call("eglSwapBuffers", {display, 0}) == EGL_FALSE);
+  CHECK(call("eglGetError", {}) == EGL_BAD_SURFACE);
+  CHECK(slots.CallsOf("eglSwapBuffers") == 2);
+  CHECK(slots.SuccessfulSwaps() == 1);
+
+  const char* egl_extensions = eglQueryString(eglGetCurrentDisplay(), EGL_EXTENSIONS);
+  if (egl_extensions && std::strstr(egl_extensions, "EGL_KHR_fence_sync")) {
+    for (const char* name : {"eglCreateSyncKHR", "eglGetSyncAttribKHR", "eglClientWaitSyncKHR", "eglDestroySyncKHR"}) {
+      CHECK_CTX(call("eglGetProcAddress", {slots.GuestString(name)}) != 0, name);
+    }
+    const EGLint attrs[] = {EGL_NONE};
+    CHECK(mem.Write(output + 16, attrs, sizeof attrs));
+    const auto sync = call("eglCreateSyncKHR", {display, EGL_SYNC_FENCE_KHR, output + 16});
+    CHECK(sync != 0);
+    if (sync) {
+      CHECK(call("eglGetSyncAttribKHR", {display, sync, EGL_SYNC_TYPE_KHR, output}) == EGL_TRUE);
+      CHECK(mem.Read(output, &value, sizeof value) && value == EGL_SYNC_FENCE_KHR);
+      CHECK(call("eglClientWaitSyncKHR", {display, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 0xdeadbeef, 1000000000, 0})
+            == EGL_CONDITION_SATISFIED_KHR);
+      CHECK(call("eglDestroySyncKHR", {display, sync}) == EGL_TRUE);
+      CHECK(call("eglGetSyncAttribKHR", {display, sync, EGL_SYNC_TYPE_KHR, output}) == EGL_FALSE);
+    }
+  }
 
   GLint extension_count = 0;
   glGetIntegerv(GL_NUM_EXTENSIONS, &extension_count);

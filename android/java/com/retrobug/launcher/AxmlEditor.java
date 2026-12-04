@@ -459,6 +459,22 @@ final class AxmlEditor {
     }
 
     private static final int ATTR_DEBUGGABLE = 0x0101000f;
+    private static final int ATTR_APP_CATEGORY = 0x01010545;
+
+    /** Preserve an explicitly declared legacy game classification on modern Android. */
+    boolean promoteLegacyGameCategory() throws IOException {
+        int app = findElement("application");
+        if (app < 0) return false;
+        byte[] c = nodes.get(app);
+        if (findAttr(c, "appCategory") >= 0) return false;
+        int legacy = findAttr(c, "isGame");
+        if (legacy < 0 || !ANDROID_NS.equals(str(s32(c, legacy)))
+                || c[legacy + 15] != TYPE_INT_BOOLEAN || s32(c, legacy + 16) == 0) return false;
+        int nameIdx = ensureAttrName("appCategory", ATTR_APP_CATEGORY);
+        // ApplicationInfo.CATEGORY_GAME is the enum value 0.
+        nodes.set(app, withAttribute(nodes.get(app), indexOf(ANDROID_NS), nameIdx, ATTR_APP_CATEGORY, 0));
+        return true;
+    }
 
     /**
      * Sets {@code <application android:debuggable="true">} — a diagnostics option (profiling with simpleperf,
@@ -683,10 +699,39 @@ final class AxmlEditor {
      * Adds {@code <meta-data android:name=name android:value=value/>} (an integer) as the last child of
      * {@code <application>}; PackageManager hands it back in ApplicationInfo.metaData (GET_META_DATA).
      */
-    void addMetaDataInt(String name, int value) throws IOException { addMetaData(name, value, null); }
+    void addMetaDataInt(String name, int value) throws IOException { addMetaData(findElement("application"), name, value, null); }
 
     /** As {@link #addMetaDataInt}, with a string android:value. */
-    void addMetaDataString(String name, String value) throws IOException { addMetaData(name, 0, value); }
+    void addMetaDataString(String name, String value) throws IOException {
+        addMetaData(findElement("application"), name, 0, value);
+    }
+
+    Integer versionCode() { return intAttr("manifest", "versionCode"); }
+
+    /** Supplies a default only when the provider has no explicit setting. */
+    boolean addProviderMetaDataInt(String className, String name, int value) throws IOException {
+        int provider = -1;
+        for (int i = 0; i < nodes.size(); i++) {
+            byte[] node = nodes.get(i);
+            if (u16(node, 0) == XML_START_ELEMENT && "provider".equals(str(s32(node, NODE_HEADER + 4)))
+                    && className.equals(stringValue(node, findAttr(node, "name")))) {
+                provider = i;
+                break;
+            }
+        }
+        if (provider < 0) return false;
+        for (int i = provider + 1; i < nodes.size(); i++) {
+            byte[] node = nodes.get(i);
+            int type = u16(node, 0);
+            if (type != XML_START_ELEMENT && type != XML_END_ELEMENT) continue;
+            String tag = str(s32(node, NODE_HEADER + 4));
+            if (type == XML_END_ELEMENT && "provider".equals(tag)) break;
+            if (type == XML_START_ELEMENT && "meta-data".equals(tag)
+                    && name.equals(stringValue(node, findAttr(node, "name")))) return false;
+        }
+        addMetaData(provider, name, value, null);
+        return true;
+    }
 
     /** The string android:value of {@code <meta-data android:name=name>}, or null. */
     String metaDataString(String name) {
@@ -698,20 +743,22 @@ final class AxmlEditor {
         return null;
     }
 
-    private void addMetaData(String name, int intValue, String strValue) throws IOException {
-        int app = findElement("application");
-        if (app < 0) throw new IOException("manifest has no <application> element");
+    private void addMetaData(int parent, String name, int intValue, String strValue) throws IOException {
+        if (parent < 0) throw new IOException("manifest has no <application> element");
         int nName = ensureAttrName("name", ATTR_NAME);
         int nValue = ensureAttrName("value", ATTR_VALUE);
         int ns = indexOf(ANDROID_NS);
         if (ns < 0) throw new IOException("manifest declares no android namespace to attach the meta-data to");
         int tag = poolString("meta-data"), vName = poolString(name), vStr = strValue == null ? -1 : poolString(strValue);
-        int end = -1;
-        for (int i = nodes.size() - 1; i > app && end < 0; i--) {
-            byte[] c = nodes.get(i);
-            if (u16(c, 0) == XML_END_ELEMENT && "application".equals(str(s32(c, NODE_HEADER + 4)))) end = i;
+        int end = parent + 1;
+        int depth = 1;
+        while (end < nodes.size()) {
+            int type = u16(nodes.get(end), 0);
+            if (type == XML_START_ELEMENT) depth++;
+            if (type == XML_END_ELEMENT && --depth == 0) break;
+            end++;
         }
-        if (end < 0) throw new IOException("<application> has no end element");
+        if (end == nodes.size()) throw new IOException("metadata parent has no end element");
         int line = s32(nodes.get(end), 8);
         // Attributes in resource-id order: name (0x01010003) < value (0x01010024).
         byte[] start = new byte[NODE_HEADER + 20 + 2 * ATTR_SIZE];

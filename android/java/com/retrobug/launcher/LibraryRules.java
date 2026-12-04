@@ -47,7 +47,8 @@ final class LibraryRules {
             }
         } while (suffixRemoved);
         if ("com.pikpok.oreo".equals(source) || "com.rovio.angrybirdsgo".equals(source)
-                || "com.turbochilli.rollingsky".equals(source) || "com.sega.ssasr".equals(source)) {
+                || "com.turbochilli.rollingsky".equals(source) || "com.sega.ssasr".equals(source)
+                || "com.gamevil.punchhero.glo".equals(source)) {
             return Math.min(requestedTarget, 30);
         }
         return requestedTarget;

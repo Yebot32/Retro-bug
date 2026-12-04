@@ -9,6 +9,7 @@
 #include <functional>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -108,6 +109,26 @@ class GuestMemory {
   bool Read(std::uint32_t at, void* dst, std::size_t len) const;
   bool Write(std::uint32_t at, const void* src, std::size_t len);
 
+  // Fixed-size CPU accesses can inline the page checks and copy. The generic path still
+  // handles crossings, including preflighting all pages before a store.
+  template <std::size_t Bytes>
+  bool Read(std::uint32_t at, void* dst) const {
+    if (const void* src = ScalarAddress<Bytes, kRead>(at)) {
+      std::memcpy(dst, src, Bytes);
+      return true;
+    }
+    return Read(at, dst, Bytes);
+  }
+
+  template <std::size_t Bytes>
+  bool Write(std::uint32_t at, const void* src) {
+    if (void* dst = ScalarAddress<Bytes, kWrite>(at)) {
+      std::memcpy(dst, src, Bytes);
+      return true;
+    }
+    return Write(at, src, Bytes);
+  }
+
   bool IsMapped(std::uint32_t at) const;
   bool IsFastmem(std::uint32_t at) const;
   unsigned ProtAt(std::uint32_t at) const;
@@ -167,6 +188,16 @@ class GuestMemory {
 
   bool Contains(std::uint32_t at) const { return at < window_bytes_; }
   std::size_t PageIndex(std::uint32_t at) const { return at >> kGuestPageShift; }
+
+  template <std::size_t Bytes, Prot Required>
+  void* ScalarAddress(std::uint32_t at) const {
+    static_assert(Bytes == 1 || Bytes == 2 || Bytes == 4 || Bytes == 8);
+    const auto offset = at & (kGuestPage - 1);
+    if (!Contains(at) || offset > kGuestPage - Bytes) return nullptr;
+    const Page& page = pages_[PageIndex(at)];
+    if (!page.backing || !(page.prot & Required)) return nullptr;
+    return static_cast<unsigned char*>(page.backing) + offset;
+  }
   std::uint32_t PageAddr(std::size_t idx) const { return static_cast<std::uint32_t>(idx << kGuestPageShift); }
   std::size_t GranuleOf(std::size_t page_idx) const {
     return (page_idx << kGuestPageShift) >> host_page_shift_;

@@ -73,6 +73,7 @@ class HostSlots {
   /// table entry (thunks.h) or a registered special gets the next thunk slot on first sight; others stay
   /// unanswered (trapped, faulting by name). Also what `eglGetProcAddress` answers from.
   std::optional<std::uint32_t> Resolve(const std::string& name);
+  std::vector<loader::Symbol> LegacyExports(const std::string& library);
 
   /// The runtime's answer to a guest dlopen/android_dlopen_ext of `path`: a handle (non-zero) for a library it can
   /// provide — the game's own, in assets/rb32/, loaded with its DT_NEEDED and constructed — or 0 with `why` set.
@@ -107,6 +108,7 @@ class HostSlots {
   const std::vector<DlCall>& dl_calls() const { return dl_calls_; }
   /// How often the thunk for `name` has been called, 0 if it has none: safe from any thread (the overlay's readout).
   std::uint64_t CallsOf(const std::string& name);
+  std::uint64_t SuccessfulSwaps() const { return successful_swaps_.load(std::memory_order_relaxed); }
   void ReportThunks(const std::function<void(const std::string&)>& say) const;
   const std::vector<LogLine>& log() const { return log_; }
   unsigned log_dropped() const { return log_dropped_; }
@@ -135,6 +137,7 @@ class HostSlots {
   std::map<std::string, std::uint32_t, std::less<>> guest_strings_;
   std::uint32_t string_page_next_ = 0;
   std::size_t string_page_left_ = 0;
+  std::atomic<std::uint64_t> successful_swaps_{0};
   mutable std::mutex counters_mu_;  ///< leaf: registry insertions and refusal details
 };
 

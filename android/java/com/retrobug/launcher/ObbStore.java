@@ -17,9 +17,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 final class ObbStore {
     private ObbStore() {}
@@ -176,41 +184,110 @@ final class ObbStore {
         if (rest != null) for (File f : rest) if (f.getName().endsWith(".part")) f.delete();
     }
 
-    /** Keeps a picked OBB file for the game (replacing any added before). Null when done; otherwise the reason. */
+    /** Keeps expansions from a picked OBB, ZIP or XAPK. Null when done; otherwise the reason. */
     static String add(Context c, Game g, Uri uri, String name, Progress p) {
-        if (name == null || !ObbRules.isObb(name)) return "That isn't an .obb file";
+        String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        boolean archive = lowerName.endsWith(".zip") || lowerName.endsWith(".xapk");
+        if (!archive && !ObbRules.isObb(name)) return "Choose an .obb, .zip, or .xapk containing game data.";
+        String required = ObbRules.requiredMainName(g.packageName, g.versionCode, g.packageName);
+        if (!archive && required != null && lowerName.startsWith("main.") && !required.equals(name)) {
+            return "This game version expects " + required + ".";
+        }
+        synchronized (BUSY) {
+            if (!BUSY.add(g.packageName)) return "This game's OBB is already being copied";
+        }
+        try {
+            return addLocked(c, g, uri, name, archive, required, p);
+        } finally {
+            synchronized (BUSY) { BUSY.remove(g.packageName); }
+        }
+    }
+
+    private static String addLocked(Context c, Game g, Uri uri, String name, boolean archive, String required, Progress p) {
         File dir = addedDir(c, g);
         if (!dir.isDirectory() && !dir.mkdirs()) return "Couldn't create " + dir;
-        long size = sizeOf(c, uri);
-        long free = dir.getUsableSpace();
-        if (size > 0 && free < size + SPACE_MARGIN) {
-            return "Not enough storage: this OBB needs " + ((size + SPACE_MARGIN) >> 20) + " MB free, the phone has "
-                    + (free >> 20) + " MB";
-        }
-        File t = new File(dir, name.replaceAll("[^A-Za-z0-9._-]", "_"));
-        File part = new File(dir, t.getName() + ".part");
-        long done = 0;
-        try (InputStream in = c.getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(part)) {
+        File staging = null;
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
             if (in == null) return "The picker returned a file RetroBug can't open";
+            staging = Files.createTempDirectory(dir.toPath(), ".import-").toFile();
+            if (archive) {
+                File cached = new File(staging, "game-data.zip");
+                stageFile(in, cached, sizeOf(c, uri), p);
+                unpack(cached, staging, g, p);
+            } else {
+                String safe = name.replaceAll("[^A-Za-z0-9._-]", "_");
+                stageFile(in, new File(staging, safe), sizeOf(c, uri), p);
+            }
+            List<File> expansions = obbs(staging);
+            if (expansions.isEmpty()) {
+                return required == null ? "The ZIP contains no expansion for " + g.packageName + "."
+                        : "The ZIP contains no " + required + ".";
+            }
+            if (archive && required != null && !new File(staging, required).isFile()) {
+                return "The ZIP contains no " + required + ".";
+            }
+            for (File staged : expansions) {
+                File target = new File(dir, staged.getName());
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                String kind = target.getName().substring(0, target.getName().indexOf('.'));
+                for (File old : obbs(dir)) {
+                    if (!old.equals(target) && old.getName().startsWith(kind + ".")) Files.delete(old.toPath());
+                }
+            }
+            return null;
+        } catch (IOException | SecurityException | IllegalArgumentException e) {
+            return "Couldn't import game data: " + e.getMessage();
+        } finally {
+            if (staging != null) {
+                File[] entries = staging.listFiles();
+                if (entries != null) for (File f : entries) f.delete();
+                staging.delete();
+            }
+        }
+    }
+
+    private static void unpack(File archive, File staging, Game g, Progress p) throws IOException {
+        boolean main = false;
+        boolean patch = false;
+        // The central directory supports STORED entries with descriptors, which occur in real XAPKs.
+        try (ZipFile zip = new ZipFile(archive)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = ObbRules.archiveName(entry.getName(), g.packageName, g.versionCode);
+                if (name == null || entry.isDirectory()) continue;
+                boolean isMain = name.startsWith("main.");
+                if (isMain ? main : patch) {
+                    throw new IOException("The archive contains multiple " + (isMain ? "main" : "patch") + " expansions");
+                }
+                try (CheckedInputStream in = new CheckedInputStream(zip.getInputStream(entry), new CRC32())) {
+                    stageFile(in, new File(staging, name), entry.getSize(), p);
+                    if (in.getChecksum().getValue() != entry.getCrc()) throw new IOException("Corrupt expansion " + name);
+                }
+                if (isMain) main = true;
+                else patch = true;
+            }
+        }
+    }
+
+    private static void stageFile(InputStream in, File file, long size, Progress p) throws IOException {
+        long budget = file.getParentFile().getUsableSpace() - SPACE_MARGIN;
+        if (budget <= 0 || size > budget) throw new IOException("Not enough storage for " + file.getName());
+        try (OutputStream out = new FileOutputStream(file)) {
             byte[] buf = new byte[1 << 20];
-            long last = 0;
+            long done = 0, last = 0;
             for (int n; (n = in.read(buf)) > 0; ) {
-                out.write(buf, 0, n);
                 done += n;
+                if (done > budget) throw new IOException("Not enough storage for " + file.getName());
+                out.write(buf, 0, n);
                 if (done - last >= (8 << 20)) {
                     p.at(done, size);
                     last = done;
                 }
             }
-        } catch (IOException | SecurityException e) {
-            part.delete();
-            return "Couldn't copy the file: " + e.getMessage();
+            if (done == 0 || (size >= 0 && done != size)) throw new IOException("Incomplete file " + file.getName());
+            p.at(done, size);
         }
-        // Only now is an older OBB of the same kind (main or patch) replaced: a failed copy keeps the old one.
-        String kind = t.getName().contains(".") ? t.getName().substring(0, t.getName().indexOf('.')) : t.getName();
-        for (File old : obbs(dir)) if (!old.equals(t) && old.getName().startsWith(kind + ".")) old.delete();
-        if (t.exists() && !t.delete()) { part.delete(); return "Couldn't replace " + t.getName(); }
-        return part.renameTo(t) ? null : "Couldn't finish " + t.getName();
     }
 
     /** The picked file's size from its provider, or -1 when it does not say. */
