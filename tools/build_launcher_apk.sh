@@ -223,7 +223,7 @@ fi
 # Android could not tell two builds apart and the launcher's own "Update available" logic had nothing to compare.
 VERSION_CODE="${RB_VERSION_CODE:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 DEFAULT_VERSION="0.1.$VERSION_CODE"
-if [ "${RB_RELEASE:-0}" = "1" ]; then DEFAULT_VERSION="0.1.1"; fi
+if [ "${RB_RELEASE:-0}" = "1" ]; then DEFAULT_VERSION="0.1.2"; fi
 VERSION_NAME="${RB_VERSION_NAME:-$DEFAULT_VERSION}"
 # Dev builds are debuggable, which is what lets the `-e` diagnostic paths run (LauncherActivity gates them on
 # FLAG_DEBUGGABLE). `RB_RELEASE=1` drops both the flag and the diagnostics: that is the build to hand to someone.

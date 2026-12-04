@@ -146,6 +146,27 @@ void permissions_are_enforced_per_page() {
   CHECK(gm->ProtAt(0x1000) == (kRead | kExec));
 }
 
+void scalar_access_checks_permissions_across_a_page_boundary() {
+  auto gm = make(14);
+  if (!gm) return;
+  std::string err;
+  const std::uint32_t value = 0x12345678;
+  std::uint32_t result = 0;
+  CHECK(gm->Map(0x1000, 0x2000, kRead | kWrite, &err));
+  CHECK(gm->Write<4>(0x1ffe, &value));
+  CHECK(gm->Protect(0x2000, 0x1000, kRead, &err));
+  CHECK(gm->Read<4>(0x1ffe, &result));
+  CHECK(result == value);
+  const std::uint32_t zero = 0;
+  CHECK(!gm->Write<4>(0x2000, &zero));
+  CHECK(!gm->Write<4>(0x1ffe, &zero));
+  CHECK(gm->Read<4>(0x1ffe, &result));
+  CHECK(result == value);
+  CHECK(gm->Write<4>(0x1ff9, &value));
+  CHECK(gm->Read<4>(0x1ff9, &result));
+  CHECK(result == value);
+}
+
 // ------------------------------------------------------- mixed-granule logic
 
 /// The two adjacent guest pages that an ELF image produces constantly: executable text next to
@@ -727,6 +748,7 @@ int main() {
   RUN(unmapped_accesses_fail_rather_than_faulting_the_host);
   RUN(length_is_rounded_to_guest_pages_and_spanning_accesses_work);
   RUN(permissions_are_enforced_per_page);
+  RUN(scalar_access_checks_permissions_across_a_page_boundary);
 
   RUN(mixed_protections_leave_fastmem_on_a_16k_host);
   RUN(same_protections_stay_in_fastmem_at_16k);

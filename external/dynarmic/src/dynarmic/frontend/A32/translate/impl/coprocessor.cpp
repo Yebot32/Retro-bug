@@ -64,10 +64,30 @@ bool TranslatorVisitor::arm_MCR(Cond cond, size_t opc1, CoprocReg CRn, Reg t, si
 
     const bool two = cond == Cond::NV;
 
-    if (two || ArmConditionPassed(cond)) {
+    if ((two || ArmConditionPassed(cond)) && !EmitLegacyBarrier(coproc_no, two, opc1, CRn, CRm, opc2)) {
         ir.CoprocSendOneWord(coproc_no, two, opc1, CRn, CRm, opc2, ir.GetRegister(t));
     }
     return true;
+}
+
+bool TranslatorVisitor::EmitLegacyBarrier(size_t coproc_no, bool two, size_t opc1, CoprocReg CRn, CoprocReg CRm, size_t opc2) {
+    // ARMv7-A/R Architecture Reference Manual, table D15-23, lists the older CP15 encodings.
+    if (coproc_no != 15 || two || opc1 != 0 || CRn != CoprocReg::C7) {
+        return false;
+    }
+    if (CRm == CoprocReg::C10 && opc2 == 5) {
+        ir.DataMemoryBarrier();
+        return true;
+    }
+    if (CRm == CoprocReg::C10 && opc2 == 4) {
+        ir.DataSynchronizationBarrier();
+        return true;
+    }
+    if (CRm == CoprocReg::C5 && opc2 == 4) {
+        ir.InstructionSynchronizationBarrier();
+        return true;
+    }
+    return false;
 }
 
 // MCRR{2}<c> <coproc_no>, #<opc>, <Rt>, <Rt2>, <CRm>

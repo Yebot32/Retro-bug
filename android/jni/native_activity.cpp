@@ -253,6 +253,29 @@ void RegisterNativeActivityThunks(HostSlots& slots) {
     ALooper_wake(looper);
     return true;
   });
+  slots.AddSpecial("ALooper_addFd", [get, &memory](exec::MachineState& s, std::string* why) {
+    ALooper* looper = nullptr;
+    if (!get(s.r[0], looper, why)) return false;
+    struct { std::uint32_t callback, data; } args{};
+    if (!memory.Read(s.r[13], &args, sizeof(args))) {
+      *why = "unreadable ALooper_addFd callback and data arguments";
+      return false;
+    }
+    if (looper != guest_looper || args.callback != 0) {
+      s.r[0] = static_cast<std::uint32_t>(-1);
+      return true;
+    }
+    s.r[0] = ALooper_addFd(looper, static_cast<int>(s.r[1]), static_cast<int>(s.r[2]),
+                          static_cast<int>(s.r[3]), nullptr,
+                          reinterpret_cast<void*>(static_cast<std::uintptr_t>(args.data)));
+    return true;
+  });
+  slots.AddSpecial("ALooper_removeFd", [get](exec::MachineState& s, std::string* why) {
+    ALooper* looper = nullptr;
+    if (!get(s.r[0], looper, why)) return false;
+    s.r[0] = looper == guest_looper ? ALooper_removeFd(looper, static_cast<int>(s.r[1])) : -1;
+    return true;
+  });
   for (bool all : {false, true}) {
     slots.AddSpecial(all ? "ALooper_pollAll" : "ALooper_pollOnce",
                      [&process, &memory, all](exec::MachineState& s, std::string* why) {
@@ -329,15 +352,35 @@ void RegisterNativeActivityThunks(HostSlots& slots) {
     AConfiguration_delete(config);
     return true;
   });
+  const auto locale = [get, &memory](void (*read)(AConfiguration*, char*)) {
+    return [get, &memory, read](exec::MachineState& s, std::string* why) {
+      AConfiguration* config = nullptr;
+      if (!get(s.r[0], config, why)) return false;
+      char value[2] = {};
+      read(config, value);
+      if (!memory.Write(s.r[1], value, sizeof(value))) {
+        *why = "unwritable AConfiguration locale result";
+        return false;
+      }
+      return true;
+    };
+  };
+  slots.AddSpecial("AConfiguration_getLanguage", locale(AConfiguration_getLanguage));
+  slots.AddSpecial("AConfiguration_getCountry", locale(AConfiguration_getCountry));
   const std::pair<const char*, const char*> functions[] = {
       {"AConfiguration_new", "H:"}, {"AConfiguration_fromAssetManager", "v:hh"},
       {"AInputQueue_detachLooper", "v:h"}, {"AInputQueue_hasEvents", "i:h"},
       {"AInputEvent_getType", "i:h"}, {"AInputEvent_getDeviceId", "i:h"}, {"AInputEvent_getSource", "i:h"},
+      {"AKeyEvent_getDownTime", "l:h"}, {"AKeyEvent_getEventTime", "l:h"},
+      {"AKeyEvent_getRepeatCount", "i:h"}, {"AKeyEvent_getScanCode", "i:h"}, {"AKeyEvent_getFlags", "i:h"},
       {"AMotionEvent_getAction", "i:h"}, {"AMotionEvent_getFlags", "i:h"}, {"AMotionEvent_getMetaState", "i:h"},
       {"AMotionEvent_getEdgeFlags", "i:h"}, {"AMotionEvent_getPointerCount", "u:h"},
       {"AMotionEvent_getPointerId", "i:hu"}, {"AMotionEvent_getDownTime", "l:h"},
       {"AMotionEvent_getEventTime", "l:h"}, {"AMotionEvent_getXPrecision", "f:h"}, {"AMotionEvent_getYPrecision", "f:h"},
       {"AMotionEvent_getX", "f:hu"}, {"AMotionEvent_getY", "f:hu"}, {"AMotionEvent_getSize", "f:hu"},
+      {"AMotionEvent_getRawX", "f:hu"}, {"AMotionEvent_getRawY", "f:hu"},
+      {"AMotionEvent_getToolType", "i:hu"}, {"AMotionEvent_getButtonState", "i:h"},
+      {"AMotionEvent_getAxisValue", "f:hiu"},
       {"AMotionEvent_getPressure", "f:hu"}, {"AMotionEvent_getOrientation", "f:hu"},
       {"AMotionEvent_getToolMajor", "f:hu"}, {"AMotionEvent_getToolMinor", "f:hu"},
       {"AMotionEvent_getTouchMajor", "f:hu"}, {"AMotionEvent_getTouchMinor", "f:hu"},

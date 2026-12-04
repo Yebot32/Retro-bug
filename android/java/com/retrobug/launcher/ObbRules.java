@@ -20,8 +20,42 @@ final class ObbRules {
         return name != null && name.toLowerCase(Locale.ROOT).endsWith(("." + pkg + ".obb").toLowerCase(Locale.ROOT));
     }
 
+    /** An Android expansion at the archive root or in a package folder. */
+    static String archiveName(String path, String pkg, long version) {
+        for (String segment : path.split("/", -1)) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return null;
+        }
+        if (path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return null;
+        int slash = path.lastIndexOf('/');
+        if (slash >= 0 && !path.substring(0, slash).endsWith("/" + pkg)
+                && !path.substring(0, slash).equals(pkg)) return null;
+        String name = path.substring(slash + 1);
+        if (!name.matches("(main|patch)\\.[0-9]+\\.[A-Za-z0-9._-]+\\.obb") || !belongsTo(name, pkg)) return null;
+        String required = requiredMainName(pkg, version, pkg);
+        return required != null && name.startsWith("main.") && !required.equals(name) ? null : name;
+    }
+
+    /** Exact expansion names confirmed for particular APK versions, including their renamed copies. */
+    static String requiredMainName(String pkg, long version, String installedPackage) {
+        Integer providerVersion = providerMainVersion(pkg, version);
+        if (providerVersion != null) return "main." + providerVersion + "." + installedPackage + ".obb";
+        if (("com.sega.ssasr".equals(pkg) && version == 20)
+                || ("com.fanta.fruitslam".equals(pkg) && version == 18)) {
+            return "main." + version + "." + installedPackage + ".obb";
+        }
+        return null;
+    }
+
+    /** The version used by the shipped native loader rather than the APK's store version. */
+    static Integer providerMainVersion(String pkg, long version) {
+        return "com.sega.sonic.transformed".equals(pkg) && version == 113531960 ? 111545628 : null;
+    }
+
     /** The file name in the copy's OBB folder for an OBB of the original game `pkg` (versionCode `vc`). */
     static String copyName(String name, String pkg, long vc, String copyPackage) {
+        if (providerMainVersion(pkg, vc) != null && name.equals("main." + vc + "." + pkg + ".obb")) {
+            return requiredMainName(pkg, vc, copyPackage);
+        }
         if (belongsTo(name, pkg)) {
             String base = name.substring(0, name.length() - (pkg.length() + ".obb".length()));
             return base + copyPackage + ".obb";

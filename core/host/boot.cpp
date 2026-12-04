@@ -34,6 +34,33 @@ constexpr std::uint32_t kDlGlobal = 0xC0D8FFFFu;      ///< dlopen(NULL) / a syst
 constexpr std::uint32_t kRtldDefault = 0xFFFFFFFFu;   ///< bionic LP32 RTLD_DEFAULT
 constexpr std::uint32_t kRtldNext = 0xFFFFFFFEu;      ///< bionic LP32 RTLD_NEXT
 
+// Android 4.x LP32 soinfo fields read by the old Mono linker, including its SysV hash table.
+struct LegacyLinkerRecord {
+  char name[128];
+  std::uint32_t phdr, phnum, entry, base, size, unused, dynamic, unused2, unused3, next, flags;
+  std::uint32_t strtab, symtab, nbucket, nchain, bucket, chain;
+  std::uint32_t remaining[40];
+};
+static_assert(offsetof(LegacyLinkerRecord, strtab) == 0xac);
+static_assert(offsetof(LegacyLinkerRecord, chain) == 0xc0);
+
+struct LegacyDynamicSymbol {
+  std::uint32_t name, value, size;
+  std::uint8_t info, other;
+  std::uint16_t section;
+};
+static_assert(sizeof(LegacyDynamicSymbol) == 16);
+
+std::uint32_t ElfHash(const std::string& name) {
+  std::uint32_t hash = 0;
+  for (unsigned char ch : name) {
+    hash = (hash << 4) + ch;
+    hash ^= (hash & 0xf0000000u) >> 24;
+    hash &= 0x0fffffffu;
+  }
+  return hash;
+}
+
 std::string Hex(std::uint32_t v) {
   char buf[16];
   std::snprintf(buf, sizeof buf, "0x%x", v);
@@ -604,24 +631,112 @@ std::uint32_t Boot::DlHandle(const rb::loader::GuestModule* m) {
   return kDlModuleBase | static_cast<std::uint32_t>(dl_handles_.size() - 1);
 }
 
+std::uint32_t Boot::LegacyDlHandle(const std::string& name, const rb::loader::GuestModule* module,
+                                   std::string* why) {
+  const auto normal = module ? DlHandle(module) : kDlGlobal;
+  if (!cfg_.legacy_linker_records || !proc_ ||
+      std::none_of(proc_->modules().begin(), proc_->modules().end(),
+                   [](const auto& m) { return m->soname == "libmono_proxy.so"; })) {
+    return normal;
+  }
+  if (const auto existing = legacy_dl_records_.find(name); existing != legacy_dl_records_.end()) {
+    return existing->second;
+  }
+
+  LegacyLinkerRecord record{};
+  const auto label = name.empty() ? "<process>" : name.c_str();
+  std::snprintf(record.name, sizeof record.name, "%s", label);
+  record.base = module ? module->load_bias : 0;
+  record.size = module ? module->extent : 0;
+  std::string strings(1, '\0');
+  std::vector<LegacyDynamicSymbol> symbols(1);  // ELF symbol index zero is the undefined symbol.
+  std::vector<std::uint32_t> hashes(1);
+  const auto add = [&](const std::string& symbol, std::uint32_t addr, std::uint32_t size,
+                       bool weak, bool function) {
+    const auto info = static_cast<std::uint8_t>((weak ? 0x20 : 0x10) | (function ? 2 : 1));
+    symbols.push_back({static_cast<std::uint32_t>(strings.size()), addr - record.base, size, info, 0, 1});
+    hashes.push_back(ElfHash(symbol));
+    strings.append(symbol);
+    strings.push_back('\0');
+  };
+  const auto add_exports = [&](const rb::loader::GuestModule& library) {
+    for (const auto& symbol : library.exports) {
+      if (!symbol.defined || symbol.name.empty()) continue;
+      std::uint32_t value = symbol.value;
+      if (symbol.ifunc) {
+        const auto address = proc_->ExportOf(library, symbol.name);
+        if (!address || *address == value) continue;
+        value = *address;
+      }
+      add(symbol.name, value, symbol.size, symbol.weak, symbol.is_function);
+    }
+  };
+  if (module) {
+    add_exports(*module);
+  } else if (name.empty()) {
+    for (const auto& library : proc_->modules()) add_exports(*library);
+  }
+  if (cfg_.legacy_host_exports && !module) {
+    for (const auto& symbol : cfg_.legacy_host_exports(name)) {
+      add(symbol.name, symbol.value, symbol.size, symbol.weak, symbol.is_function);
+    }
+  }
+
+  std::vector<std::uint32_t> buckets(std::max<std::size_t>(1, symbols.size() / 4));
+  std::vector<std::uint32_t> chains(symbols.size());
+  for (std::uint32_t index = static_cast<std::uint32_t>(symbols.size() - 1); index > 0; --index) {
+    auto& head = buckets[hashes[index] % buckets.size()];
+    chains[index] = head;
+    head = index;
+  }
+  record.nbucket = static_cast<std::uint32_t>(buckets.size());
+  record.nchain = static_cast<std::uint32_t>(chains.size());
+  const auto symbol_bytes = static_cast<std::uint32_t>(symbols.size() * sizeof(symbols[0]));
+  const auto hash_bytes = record.nbucket * sizeof(buckets[0]);
+  const auto chain_bytes = record.nchain * sizeof(chains[0]);
+  const auto bytes = sizeof(record) + symbol_bytes + hash_bytes + chain_bytes + strings.size();
+  const auto guest = proc_->MapFree(bytes, rb::mem::kRead | rb::mem::kWrite, why);
+  if (!guest) return 0;
+  record.symtab = guest + sizeof(record);
+  record.bucket = record.symtab + symbol_bytes;
+  record.chain = record.bucket + hash_bytes;
+  record.strtab = record.chain + chain_bytes;
+  auto& memory = proc_->memory();
+  if (!memory.Write(guest, &record, sizeof(record)) ||
+      !memory.Write(record.symtab, symbols.data(), symbol_bytes) ||
+      !memory.Write(record.bucket, buckets.data(), hash_bytes) ||
+      !memory.Write(record.chain, chains.data(), chain_bytes) ||
+      !memory.Write(record.strtab, strings.data(), strings.size()) ||
+      !memory.Protect(guest, bytes, rb::mem::kRead, why)) {
+    memory.Unmap(guest, bytes, nullptr);
+    *why = "could not publish the legacy Android linker record for " + std::string(label);
+    return 0;
+  }
+  legacy_dl_records_.emplace(name, guest);
+  legacy_dl_handles_.emplace(guest, normal);
+  Live("dl: legacy Android linker record for " + std::string(label) + " at " + Hex(guest) +
+       " (" + std::to_string(record.nchain - 1) + " exports)");
+  return guest;
+}
+
 std::uint32_t Boot::DlOpen(const std::string& path, std::string* why) {
   const std::thread::id owner = boot_owner_.load();
   if (owner != std::thread::id{} && owner != std::this_thread::get_id()) {
     *why = "another library is starting on another thread";
     return 0;
   }
-  if (path.empty()) return kDlGlobal;  // dlopen(NULL): the "main program" — dlsym on it searches everything
+  if (path.empty()) return LegacyDlHandle({}, nullptr, why);
   const std::string base = path.substr(path.find_last_of('/') == std::string::npos ? 0 : path.find_last_of('/') + 1);
   if (proc_) {
     for (const auto& m : proc_->modules()) {
-      if (m->soname == base) return DlHandle(m.get());  // already placed (the scope, or an app)
+      if (m->soname == base) return LegacyDlHandle(base, m.get(), why);
     }
   }
-  if (const auto hit = loaded_.find(base); hit != loaded_.end()) return DlHandle(hit->second);
+  if (const auto hit = loaded_.find(base); hit != loaded_.end()) return LegacyDlHandle(base, hit->second, why);
   static const char* const kHost[] = {"libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libEGL.so", "libOpenSLES.so",
                                       "libandroid.so", "liblog.so", "libjnigraphics.so", "libdl.so"};
   for (const char* h : kHost) {
-    if (base == h) return kDlGlobal;  // answered by name through the host's import answers
+    if (base == h) return LegacyDlHandle(base, nullptr, why);
   }
   std::string err;
   auto zip = rb::loader::ZipReader::OpenFile(apk_, &err);
@@ -629,12 +744,26 @@ std::uint32_t Boot::DlOpen(const std::string& path, std::string* why) {
     *why = "the game's APK cannot be read (" + err + ")";
     return 0;
   }
-  if (!zip->Has(lib_dir_ + base)) {
+  std::string source = lib_dir_;
+  const rb::loader::GuestModule* m = nullptr;
+  if (base == "libstdc++.so" && (zip->Has("assets/rb32sys/libstdc++.so") || !zip->Has(lib_dir_ + base))) {
+    auto image = ReadSystemLib(*zip, base, &source, &err);
+    if (image) {
+      m = proc_->LoadApp(*image, base, &err);
+      if (!m) {
+        *why = base + " did not load: " + err;
+        return 0;
+      }
+      loaded_[base] = m;
+      touched_ = true;
+    }
+  }
+  if (!m && !zip->Has(lib_dir_ + base)) {
     *why = base + " is not one of the game's 32-bit libraries";
     return 0;
   }
   std::set<std::string> in_progress;
-  const rb::loader::GuestModule* m = LoadWithNeeded(*zip, base, in_progress, nullptr);
+  if (!m) m = LoadWithNeeded(*zip, base, in_progress, nullptr);
   if (m == nullptr) {
     *why = base + " did not load (the runtime log says why)";
     return 0;
@@ -644,11 +773,14 @@ std::uint32_t Boot::DlOpen(const std::string& path, std::string* why) {
     *why = base + ": constructor " + failed;
     return 0;
   }
-  Live("dl: dlopen(\"" + path + "\") loaded " + base + " from " + lib_dir_);
-  return DlHandle(m);
+  Live("dl: dlopen(\"" + path + "\") loaded " + base + " from " + source);
+  return LegacyDlHandle(base, m, why);
 }
 
 std::optional<std::uint32_t> Boot::DlSym(std::uint32_t handle, const std::string& name) {
+  if (const auto legacy = legacy_dl_handles_.find(handle); legacy != legacy_dl_handles_.end()) {
+    handle = legacy->second;
+  }
   if ((handle & 0xFFFF0000u) == kDlModuleBase && (handle & 0xFFFFu) < dl_handles_.size()) {
     if (auto e = dl_handles_[handle & 0xFFFFu]->FindExport(name)) return e->tagged();
   } else if (handle != kDlGlobal && handle != kRtldDefault && handle != kRtldNext) {
@@ -698,22 +830,33 @@ std::string Boot::poisoned() const { return poisoned_; }
 void Boot::StartMonitor() {
   // A statistical guest profile: the pc at every slice boundary (each kSliceSteps guest steps), bucketed by
   // 64 bytes; every 10 s the top buckets and the instruction rate go to the log.
-  struct Profile {
-    std::mutex mu;
+  struct ThreadProfile {
+    std::int32_t host_tid = 0;
     std::map<std::uint32_t, std::uint32_t> hits;
     std::uint64_t slices = 0;
   };
+  struct Profile {
+    std::mutex mu;
+    std::map<std::uint32_t, std::uint32_t> hits;
+    std::map<std::int32_t, ThreadProfile> threads;
+    std::uint64_t slices = 0;
+  };
   auto prof = std::make_shared<Profile>();
-  proc_->abi().set_slice_probe([prof](std::uint32_t pc) {
+  proc_->abi().set_slice_probe([prof](const runtime::GuestThread& thread, std::uint32_t pc) {
+    const std::uint32_t bucket = pc & ~0x3fu;
     std::lock_guard<std::mutex> lk(prof->mu);
-    ++prof->hits[pc & ~0x3fu];
+    ++prof->hits[bucket];
     ++prof->slices;
+    auto& sample = prof->threads[thread.tid];
+    sample.host_tid = thread.host_tid.load(std::memory_order_relaxed);
+    ++sample.hits[bucket];
+    ++sample.slices;
   });
   auto* jit = dynamic_cast<rb::exec::JitExecutor*>(&proc_->engine(2));
   // Short guest callbacks can make progress without completing a profiled slice. Track their host calls and
   // compare graphics counters so a black screen can be distinguished from a rendering game.
   monitor_ = std::thread([this, prof, jit] {
-    std::uint64_t last_t = 0, last_i = 0, last_activity = 0;
+    std::uint64_t last_t = 0, last_i = 0, last_activity = 0, last_contended = 0;
     int quiet_windows = 0;
     for (int round = 0; round < 60; ++round) {
       {
@@ -721,21 +864,48 @@ void Boot::StartMonitor() {
         if (monitor_cv_.wait_for(lk, std::chrono::seconds(10), [this] { return monitor_stop_; })) return;
       }
       std::vector<std::pair<std::uint32_t, std::uint32_t>> top;
+      std::vector<std::pair<std::int32_t, ThreadProfile>> threads;
       std::uint64_t slices = 0;
       {
         std::lock_guard<std::mutex> lk(prof->mu);
         top.assign(prof->hits.begin(), prof->hits.end());
         slices = prof->slices;
         prof->hits.clear();
+        for (auto& [tid, sample] : prof->threads) threads.emplace_back(tid, std::move(sample));
+        prof->threads.clear();
         prof->slices = 0;
       }
       std::sort(top.begin(), top.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+      std::sort(threads.begin(), threads.end(),
+                [](const auto& x, const auto& y) { return x.second.slices > y.second.slices; });
       std::string line = "prof: " + std::to_string(slices) + " slices (" +
                          std::to_string(slices * rb::abi::AbiContext::kSliceSteps / 10'000'000) +
                          " M guest instr/s) top:";
-      for (std::size_t i = 0; i < top.size() && i < 15; ++i) {
-        line += " " + Hex(top[i].first) + "x" + std::to_string(top[i].second);
+      if (!top.empty()) {
+        runtime::Ggl::Held hold(proc_->ggl());
+        const auto& modules = proc_->modules();
+        const auto address = [&modules](std::uint32_t pc) {
+          const auto owner = std::find_if(modules.begin(), modules.end(), [pc](const auto& module) {
+            return pc >= module->base && pc - module->base < module->extent;
+          });
+          return owner == modules.end() ? Hex(pc) : (*owner)->soname + "+" + Hex(pc - (*owner)->load_bias);
+        };
+        for (std::size_t i = 0; i < top.size() && i < 15; ++i) {
+          const auto [pc, count] = top[i];
+          line += " " + address(pc) + "x" + std::to_string(count);
+        }
+        line += " | busiest guest threads:";
+        for (std::size_t i = 0; i < threads.size() && i < 4; ++i) {
+          const auto& [tid, sample] = threads[i];
+          const auto hottest = std::max_element(sample.hits.begin(), sample.hits.end(),
+                                                [](const auto& x, const auto& y) { return x.second < y.second; });
+          line += " " + std::to_string(tid) + "/host " + std::to_string(sample.host_tid) + " " +
+                  std::to_string(sample.slices) + " slices@" + address(hottest->first);
+        }
       }
+      const auto contended = proc_->abi().contended_slices();
+      line += " | guest lock had waiters at " + std::to_string(contended - last_contended) + " slice boundaries";
+      last_contended = contended;
       if (jit != nullptr) {
         const std::uint64_t t = jit->translated(), inv = jit->invalidations();
         line += " | translated " + std::to_string(t - last_t) + " instr, " + std::to_string(inv - last_i) +
@@ -746,16 +916,15 @@ void Boot::StartMonitor() {
       const std::uint64_t activity = proc_ != nullptr ? proc_->abi().host_activity() : 0;
       const std::uint64_t host_calls = activity - last_activity;
       last_activity = activity;
+      const std::string frames = cfg_.frame_stats ? cfg_.frame_stats() : std::string{};
       if (slices != 0) {
         quiet_windows = 0;
+        if (!frames.empty()) line += " | " + frames;
         Live(line);
       } else if (host_calls != 0) {
         quiet_windows = 0;
         std::string progress = "activity: no full guest slice in 10 s, " + std::to_string(host_calls) + " host calls";
-        if (cfg_.frame_stats) {
-          const std::string frames = cfg_.frame_stats();
-          if (!frames.empty()) progress += " | graphics totals: " + frames;
-        }
+        if (!frames.empty()) progress += " | " + frames;
         Live(progress);
       } else if (proc_ != nullptr && !proc_->monitor().group_exited()) {
         // No guest instruction retired for 10 s: dump every guest thread's pc and what it waits on. Three windows
@@ -770,11 +939,8 @@ void Boot::StartMonitor() {
             for (const std::string& l : cfg_.java_thread_dump()) Live("stall:   " + l);
           }
         }
-        if (cfg_.frame_stats) {
-          const std::string frames = cfg_.frame_stats();
-          if (!frames.empty()) Live("stall: egl: " + frames);
-        }
         if (quiet_windows <= 3 || quiet_windows % 6 == 0) {
+          if (!frames.empty()) Live("stall: " + frames);
           Live("stall: no guest instruction retired in the last 10 s (window " + std::to_string(quiet_windows) + "):");
           for (const std::string& l : proc_->StallReport()) Live("stall:   " + l);
         }
@@ -799,6 +965,9 @@ void Boot::DropScope() {
   jni_.reset();
   java_.reset();
   proc_.reset();
+  dl_handles_.clear();
+  legacy_dl_records_.clear();
+  legacy_dl_handles_.clear();
 }
 
 }  // namespace rb::host

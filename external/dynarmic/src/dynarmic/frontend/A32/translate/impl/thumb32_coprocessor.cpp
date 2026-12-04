@@ -57,7 +57,9 @@ bool TranslatorVisitor::thumb32_CDP(bool two, size_t opc1, CoprocReg CRn, Coproc
 }
 
 bool TranslatorVisitor::thumb32_MCR(bool two, size_t opc1, CoprocReg CRn, Reg t, size_t coproc_no, size_t opc2, CoprocReg CRm) {
-    ir.CoprocSendOneWord(coproc_no, two, opc1, CRn, CRm, opc2, ir.GetRegister(t));
+    if (!EmitLegacyBarrier(coproc_no, two, opc1, CRn, CRm, opc2)) {
+        ir.CoprocSendOneWord(coproc_no, two, opc1, CRn, CRm, opc2, ir.GetRegister(t));
+    }
     return true;
 }
 

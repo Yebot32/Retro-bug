@@ -161,6 +161,8 @@ class GuestProcess {
   /// The address an import of `name` binds to: the first loaded module that defines it (an IFUNC export
   /// resolved through its resolver), nullopt when none does. The host resolver is not consulted.
   std::optional<GuestAddr> Resolve(const std::string& name);
+  /// Resolve an export, including IFUNCs, within a single loaded module.
+  std::optional<std::uint32_t> ExportOf(const loader::GuestModule& m, const std::string& name);
 
   mem::GuestMemory& memory() { return *mem_; }
   abi::AbiContext& abi() { return *abi_; }
@@ -297,7 +299,6 @@ class GuestProcess {
   loader::GuestModule* LoadOne(const std::vector<std::uint8_t>& image, const std::string& soname,
                                bool scope, std::string* err);
   std::optional<std::uint32_t> ResolveImport(const std::string& name);
-  std::optional<std::uint32_t> ExportOf(const loader::GuestModule& m, const std::string& name);
   std::optional<std::uint32_t> RunIfunc(const loader::IfuncSlot& slot);
   bool PublishAuxv(std::string* err);
   bool SetUpMainThread(std::string* err);

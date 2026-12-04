@@ -416,16 +416,15 @@ JitExecutor::JitExecutor(mem::GuestMemory& memory, GuestAddr return_address,
   // the same thing here that it claims to.
   conf.enable_cycle_counting = true;
   conf.code_cache_size = kCodeCacheBytes;
-  // M4: a page table instead of a callback per access. Mapped readable pages are loaded and stored inline;
-  // everything else (unmapped, guard, out-of-line pages, and an access straddling a page boundary) still takes
-  // the checked callbacks below, so a fault is still recorded and named. The one difference from the callbacks:
-  // a store to a read-only page succeeds inline — a write a device would have killed the process for.
-  page_table_.assign(Dynarmic::A32::UserConfig::NUM_PAGE_TABLE_ENTRIES, nullptr);
+  // AArch64 uses separate load and store tables to enforce guest permissions on inline accesses.
+  page_tables_ = std::make_unique<std::array<PageTable, 2>>();
   RefreshPages(0, memory_.window_bytes());
   page_observer_ = memory_.AddObserver([this](std::uint32_t at, std::size_t len) { RefreshPages(at, len); });
-  conf.page_table = reinterpret_cast<std::array<std::uint8_t*, Dynarmic::A32::UserConfig::NUM_PAGE_TABLE_ENTRIES>*>(
-      page_table_.data());
-  conf.absolute_offset_page_table = false;
+  conf.page_table = &(*page_tables_)[0];
+#if defined(__aarch64__)
+  conf.split_page_table = true;
+  conf.absolute_offset_page_table = true;
+#endif
   conf.detect_misaligned_access_via_page_table = 16 | 32 | 64 | 128;
   conf.only_detect_misalignment_via_page_table_on_page_boundary = true;
   // A diagnostic, not a feature: the exclusive-load disagreement in `docs/30` §Step 30 has to be
@@ -471,14 +470,26 @@ void JitExecutor::RefreshPages(std::uint32_t at, std::size_t len) {
   const std::uint64_t end = std::min<std::uint64_t>(std::uint64_t{at} + len, memory_.window_bytes());
   for (std::uint64_t a = at & ~std::uint64_t{mem::kGuestPage - 1}; a < end; a += mem::kGuestPage) {
     const auto g = static_cast<std::uint32_t>(a);
-    void* host = (memory_.ProtAt(g) & mem::kRead) != 0 ? memory_.Host(g) : nullptr;
-    page_table_[a >> mem::kGuestPageShift] = static_cast<std::uint8_t*>(host);
+    const unsigned prot = memory_.ProtAt(g);
+    auto* host = static_cast<std::uint8_t*>(memory_.HostForAccess(g));
+    const auto index = a >> mem::kGuestPageShift;
+#if defined(__aarch64__)
+    // Dynarmic adds the full guest address to this bias. A zero bias uses the
+    // checked callback, just like any other null table entry.
+    auto* bias = host ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uintptr_t>(host) - g) : nullptr;
+    (*page_tables_)[0][index] = (prot & mem::kRead) ? bias : nullptr;
+    (*page_tables_)[1][index] = (prot & mem::kWrite) ? bias : nullptr;
+#else
+    // Backends using a single table can inline only pages that allow both reads and writes.
+    constexpr unsigned read_write = mem::kRead | mem::kWrite;
+    (*page_tables_)[0][index] = (prot & read_write) == read_write ? host : nullptr;
+#endif
   }
 }
 
 std::size_t JitExecutor::inline_pages() const {
   std::size_t n = 0;
-  for (const std::uint8_t* p : page_table_) n += p != nullptr;
+  for (const std::uint8_t* p : (*page_tables_)[0]) n += p != nullptr;
   return n;
 }
 
@@ -718,7 +729,7 @@ std::optional<std::uint32_t> JitExecutor::MemoryReadCode(GuestAddr vaddr) {
 
 std::uint8_t JitExecutor::MemoryRead8(GuestAddr vaddr) {
   std::uint8_t v = 0;
-  if (!memory_.Read(vaddr, &v, 1)) {
+  if (!memory_.Read<1>(vaddr, &v)) {
     SetFault("guest memory read at 0x" + Hex(vaddr) + " is unmapped or not readable", vaddr, false);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
   }
@@ -727,7 +738,7 @@ std::uint8_t JitExecutor::MemoryRead8(GuestAddr vaddr) {
 
 std::uint16_t JitExecutor::MemoryRead16(GuestAddr vaddr) {
   std::uint16_t v = 0;
-  if (!memory_.Read(vaddr, &v, 2)) {
+  if (!memory_.Read<2>(vaddr, &v)) {
     SetFault("guest memory read at 0x" + Hex(vaddr) + " is unmapped or not readable", vaddr, false);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
   }
@@ -736,7 +747,7 @@ std::uint16_t JitExecutor::MemoryRead16(GuestAddr vaddr) {
 
 std::uint32_t JitExecutor::MemoryRead32(GuestAddr vaddr) {
   std::uint32_t v = 0;
-  if (!memory_.Read(vaddr, &v, 4)) {
+  if (!memory_.Read<4>(vaddr, &v)) {
     SetFault("guest memory read at 0x" + Hex(vaddr) + " is unmapped or not readable", vaddr, false);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
   }
@@ -745,7 +756,7 @@ std::uint32_t JitExecutor::MemoryRead32(GuestAddr vaddr) {
 
 std::uint64_t JitExecutor::MemoryRead64(GuestAddr vaddr) {
   std::uint64_t v = 0;
-  if (!memory_.Read(vaddr, &v, 8)) {
+  if (!memory_.Read<8>(vaddr, &v)) {
     SetFault("guest memory read at 0x" + Hex(vaddr) + " is unmapped or not readable", vaddr, false);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
   }
@@ -753,7 +764,7 @@ std::uint64_t JitExecutor::MemoryRead64(GuestAddr vaddr) {
 }
 
 void JitExecutor::MemoryWrite8(GuestAddr vaddr, std::uint8_t value) {
-  if (!memory_.Write(vaddr, &value, 1)) {
+  if (!memory_.Write<1>(vaddr, &value)) {
     SetFault("guest memory write at 0x" + Hex(vaddr) +
                  " is unmapped, read-only, or an executing page", vaddr, true);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
@@ -761,7 +772,7 @@ void JitExecutor::MemoryWrite8(GuestAddr vaddr, std::uint8_t value) {
 }
 
 void JitExecutor::MemoryWrite16(GuestAddr vaddr, std::uint16_t value) {
-  if (!memory_.Write(vaddr, &value, 2)) {
+  if (!memory_.Write<2>(vaddr, &value)) {
     SetFault("guest memory write at 0x" + Hex(vaddr) +
                  " is unmapped, read-only, or an executing page", vaddr, true);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
@@ -769,7 +780,7 @@ void JitExecutor::MemoryWrite16(GuestAddr vaddr, std::uint16_t value) {
 }
 
 void JitExecutor::MemoryWrite32(GuestAddr vaddr, std::uint32_t value) {
-  if (!memory_.Write(vaddr, &value, 4)) {
+  if (!memory_.Write<4>(vaddr, &value)) {
     SetFault("guest memory write at 0x" + Hex(vaddr) +
                  " is unmapped, read-only, or an executing page", vaddr, true);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
@@ -777,7 +788,7 @@ void JitExecutor::MemoryWrite32(GuestAddr vaddr, std::uint32_t value) {
 }
 
 void JitExecutor::MemoryWrite64(GuestAddr vaddr, std::uint64_t value) {
-  if (!memory_.Write(vaddr, &value, 8)) {
+  if (!memory_.Write<8>(vaddr, &value)) {
     SetFault("guest memory write at 0x" + Hex(vaddr) +
                  " is unmapped, read-only, or an executing page", vaddr, true);
     jit_->HaltExecution(Dynarmic::HaltReason::MemoryAbort);

@@ -2144,8 +2144,11 @@ Outcome Monitor::Futex(const Frame& f, runtime::GuestThread& th) {
         case runtime::FutexTable::WaitResult::kWoken: return Outcome::Emulated(0, call + " WAIT -> 0, woken");
         case runtime::FutexTable::WaitResult::kTimedOut:
           return Outcome::Answered(err::kEtimedout, call + " WAIT = -ETIMEDOUT (-110)");
-        case runtime::FutexTable::WaitResult::kInterrupted:
-          return Outcome::Answered(err::kEintr, call + " WAIT = -EINTR (-4): a signal is pending for this thread");
+        case runtime::FutexTable::WaitResult::kInterrupted: {
+          auto interrupted = Outcome::Answered(err::kEintr, call + " WAIT interrupted by a pending signal");
+          interrupted.restartable_futex = !deadline;
+          return interrupted;
+        }
         case runtime::FutexTable::WaitResult::kShutdown: break;
       }
       return Outcome::Answered(err::kEintr, call + " WAIT = -EINTR (-4): the process is exiting");

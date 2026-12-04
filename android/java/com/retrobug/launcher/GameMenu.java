@@ -601,14 +601,37 @@ final class GameMenu {
         }
         java.util.List<File> src = ObbStore.sources(c, game), have = ObbStore.installed(game);
         boolean mine = ObbStore.added(c, game);
+        String expected = ObbRules.requiredMainName(game.packageName, game.versionCode, game.copyPackage());
+        boolean missingExpected = expected != null;
+        if (missingExpected) {
+            for (File file : have) {
+                if (expected.equals(file.getName()) && file.length() > 0) {
+                    missingExpected = false;
+                    break;
+                }
+            }
+        }
         String status;
-        if (!have.isEmpty() && ObbStore.upToDate(c, game)) {
+        if (missingExpected) {
+            boolean matchingSource = false;
+            for (File file : src) {
+                if (file.length() > 0 && expected.equals(ObbRules.copyName(file.getName(),
+                        game.packageName, game.versionCode, game.copyPackage()))) {
+                    matchingSource = true;
+                    break;
+                }
+            }
+            status = matchingSource ? "Ready to install " + expected : "Missing " + expected;
+            if (!matchingSource && (!have.isEmpty() || !src.isEmpty())) {
+                status += "\nThe available OBB has a different filename.";
+            }
+        } else if (!have.isEmpty() && ObbStore.upToDate(c, game)) {
             status = "Installed for RetroBug's copy · " + mb(ObbStore.size(have));
         } else if (!src.isEmpty()) {
             status = (mine ? "Your OBB file" : "The original game's OBB") + " (" + mb(ObbStore.size(src)) + ") · "
                     + (copy ? "not installed for the copy yet" : "installed when the game is made playable");
         } else {
-            status = "No OBB. Most games don't need one; if this game says its data is missing, add its .obb file.";
+            status = "If the game asks for extra data, add its OBB or game-data ZIP.";
         }
         list.addView(row("OBB", status, false, null));
         final boolean canAsk = copy && SaveClient.available(c, game);  // the copy writes its own OBB through its helper
@@ -620,7 +643,10 @@ final class GameMenu {
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { installObb(); }
                 }));
-        list.addView(row("Add OBB file", "Pick the game's .obb file (main.<version>." + game.packageName + ".obb)",
+        String originalName = ObbRules.requiredMainName(game.packageName, game.versionCode, game.packageName);
+        list.addView(row("Add game data", originalName == null
+                ? "Pick an .obb, .zip, or .xapk containing the game's expansion"
+                : "Pick " + originalName + " or an archive containing it",
                 busy == null, new View.OnClickListener() {
                     @Override public void onClick(View v) { addObb(); }
                 }));
@@ -747,8 +773,8 @@ final class GameMenu {
         library.pickFile(i, new Consumer<Uri>() {
             @Override public void accept(final Uri uri) {
                 final String name = library.nameOf(uri);
-                final ObbStore.Progress p = progress("Adding the OBB");
-                busyWith("Adding the OBB…", "OBB added for " + game.label, new java.util.concurrent.Callable<String>() {
+                final ObbStore.Progress p = progress("Importing game data");
+                busyWith("Importing game data…", "Game data imported for " + game.label, new java.util.concurrent.Callable<String>() {
                     @Override public String call() {
                         String why = ObbStore.add(c, game, uri, name, p);
                         if (why == null && copyInstalled()) why = ObbStore.install(c, game, progress("Installing the OBB"));

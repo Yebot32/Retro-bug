@@ -662,7 +662,21 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
            (is_static ? "static" : "an instance method");
     return false;
   }
-  if (construct ? rec.kind != 'V' : !Compatible(family, rec.kind)) {
+  // Angry Birds Go passes an ordinary identifier getter to NewObjectV. There
+  // is no valid object construction here. Report an unavailable push identifier.
+  if (legacy_push_lookup_ && form == jni::ArgForm::kVaList &&
+      (construct || (!is_static && !nonvirtual && family == 'L' && s.r[1] == 0)) &&
+      rec.name == "doGetDeviceIDForPushNotification()Ljava/lang/String;") {
+    return ReturnKind(s, 'L', construct ? 0 : java_.NewString({}), err);
+  }
+  const bool legacy_pause = legacy_pause_call_ && nonvirtual && family == 'I' && rec.name == "pause()V";
+  const bool legacy_agent = legacy_sega_agent_calls_ && is_static && family == 'L' && rec.kind == 'V' &&
+      form == jni::ArgForm::kVaList &&
+      (rec.name == "init(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V" ||
+       rec.name == "startSession(Landroid/content/Context;)V" ||
+       rec.name == "endSession(Landroid/content/Context;)V" ||
+       rec.name.rfind("logEvent(", 0) == 0);
+  if (!legacy_pause && !legacy_agent && (construct ? rec.kind != 'V' : !Compatible(family, rec.kind))) {
     *err = rec.name + " returns '" + std::string(1, rec.kind) + "', called through the '" + std::string(1, family) +
            "' family";
     return false;
@@ -716,6 +730,7 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
   }
   if (construct) return ReturnKind(s, 'L', java_.NewObject(target, rec.id, args), err);
   const std::uint64_t bits = java_.Call(rec.kind, is_static, target, nv_cls, rec.id, args);
+  if (legacy_pause || legacy_agent) return ReturnKind(s, family, 0, err);
   if (java_.ExceptionCheck() && MaskIdentifierRefusal(rec.name)) return ReturnKind(s, family, 0, err);
   return ReturnKind(s, family, bits, err);  // in the shape the guest's call expects
 }

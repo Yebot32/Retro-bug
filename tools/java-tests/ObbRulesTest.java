@@ -33,6 +33,33 @@ public class ObbRulesTest {
                 && ObbRules.belongsTo("main.45.com.turner.fcallstars.obb", p), "belongsTo: an original's own OBB names it");
         eq(ObbRules.copyName("main.45.com.turner.fcallstars.obb", p, 45, p + ".compat.rb"),
                 "main.45.com.turner.fcallstars.compat.rb.obb", "the OBB follows the alternate copy");
+        eq(ObbRules.requiredMainName("com.sega.ssasr", 20, "com.sega.ssasr.rb"),
+                "main.20.com.sega.ssasr.rb.obb", "All-Stars Racing's known main expansion");
+        eq(ObbRules.requiredMainName("com.sega.sonic.transformed", 113531960, "com.sega.sonic.transformed.rb"),
+                "main.111545628.com.sega.sonic.transformed.rb.obb", "Transformed's native expansion version");
+        eq(ObbRules.copyName("main.113531960.com.sega.sonic.transformed.obb",
+                "com.sega.sonic.transformed", 113531960, "com.sega.sonic.transformed.rb"),
+                "main.111545628.com.sega.sonic.transformed.rb.obb", "Transformed's previously imported expansion");
+        eq(ObbRules.requiredMainName("com.fanta.fruitslam", 18, "com.fanta.fruitslam"),
+                "main.18.com.fanta.fruitslam.obb", "Fruit Slam 2 original expansion");
+        check(ObbRules.requiredMainName("com.sega.sonic.transformed", 111545628, "com.sega.sonic.transformed.rb") == null,
+                "an unverified version keeps generic expansion handling");
+        String racing = "com.sega.ssasr";
+        String expansion = "main.20." + racing + ".obb";
+        eq(ObbRules.archiveName(expansion, racing, 20), expansion, "a flat game-data ZIP");
+        eq(ObbRules.archiveName("Android/obb/" + racing + "/" + expansion, racing, 20),
+                expansion, "an Android folder backup");
+        eq(ObbRules.archiveName(racing + "/patch.21." + racing + ".obb", racing, 20),
+                "patch.21." + racing + ".obb", "the patch can use a separate version");
+        check(ObbRules.archiveName("main.19." + racing + ".obb", racing, 20) == null,
+                "a known title rejects a mismatched main expansion");
+        check(ObbRules.archiveName("main.20.com.other.game.obb", racing, 20) == null,
+                "another game's expansion is skipped");
+        check(ObbRules.archiveName("Android/obb/com.other.game/" + expansion, racing, 20) == null,
+                "a contradictory package folder is skipped");
+        check(ObbRules.archiveName("../" + racing + "/" + expansion, racing, 20) == null
+                && ObbRules.archiveName("C:\\games\\" + expansion, racing, 20) == null,
+                "unsafe ZIP entry paths are skipped");
         System.out.println("ObbRulesTest: " + checks + " checks, " + failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
     }

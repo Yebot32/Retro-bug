@@ -67,8 +67,19 @@ final class ApkRepackager {
      * Generation 7 preserves GLES buffer offsets and reduces repeated file-open logging.
      * Generation 8 adds startup compatibility for Oreo Twist, Angry Birds Go and Rolling Sky.
      * Generation 9 keeps Rolling Sky at target 30 for its legacy CM push service.
+     * Generation 12 retains the APK class loader, reports native loader errors and supports Punch Hero's GCM startup.
+     * Generation 14 forwards legacy EGL fence synchronization to Android's driver.
+     * Generation 15 records successful swaps alongside guest execution progress.
+     * Generation 16 supports the legacy nonvirtual pause call in All-Stars Racing.
+     * Generation 17 forwards native configuration locale and looper file descriptor registration.
+     * Generation 20 forwards Racing Transformed's legacy SGAgent calls.
+     * Generation 21 points Transformed's intro provider at its native expansion.
+     * Generation 24 handles Angry Birds Go's malformed push identifier calls.
+     * Generation 25 uses typed forwarding for the most frequent GLES draw calls.
+     * Generation 26 skips unnecessary host yields and reports CPU profile offsets by library.
+     * Generation 27 wakes only the next thread waiting for the guest lock.
      */
-    static final int RUNTIME_STAMP = 11;
+    static final int RUNTIME_STAMP = 38;
     static final String RUNTIME_META = "com.retrobug.runtime";
     /** The fingerprint (Patch.fingerprint) of the M6 patches requested for a copy; absent when none were. */
     static final String PATCHES_META = "com.retrobug.patches";
@@ -235,6 +246,12 @@ final class ApkRepackager {
                 edited = true;
                 r.report.add("package " + r.renamedFrom + " -> " + neu + " (installs beside the original)");
                 for (String c : changes) r.report.add("rename: " + c);
+                Integer apkVersion = ed.versionCode();
+                Integer expansionVersion = apkVersion == null ? null : ObbRules.providerMainVersion(originalPackage, apkVersion);
+                if (expansionVersion != null && ed.addProviderMetaDataInt(
+                        originalPackage + ".ZipFileContentProvider", "mainVersion", expansionVersion)) {
+                    r.report.add("expansion provider: mainVersion=" + expansionVersion);
+                }
                 // The shared user belongs to the original's signer: a copy signed with another key cannot join it.
                 if (ed.removeAttribute("manifest", "sharedUserId")) {
                     ed.removeAttribute("manifest", "sharedUserLabel");
@@ -345,6 +362,9 @@ final class ApkRepackager {
                 edited = true;
                 r.report.add("uses-library: org.apache.http.legacy (required=false), on the classpath before API 28");
             }
+            if (ed.promoteLegacyGameCategory()) {
+                r.report.add("game category: legacy android:isGame mapped to android:appCategory=game");
+            }
             // The runtime stamp is a meta-data entry, never the versionName (games
             // read their own versionName — SMB Bounce loads assets/dex/main-<versionName>.jar).
             ed.addMetaDataInt(RUNTIME_META, RUNTIME_STAMP);
@@ -453,6 +473,11 @@ final class ApkRepackager {
                                 && DexScanner.fixDerbyCookiePreferences(dex);
                         if (dexEdited) {
                             r.report.add(n + ": Derby Quest's Heyzap cookie preferences now use MODE_PRIVATE");
+                        }
+                        if (!nativeControl && "com.gamevil.punchhero.glo".equals(originalPackage)
+                                && DexScanner.fixPunchHeroGuestCpuFeatures(dex)) {
+                            dexEdited = true;
+                            r.report.add(n + ": Unity 3.5 uses the guest ARMv7 CPU features for its Java probe");
                         }
                         if (addShims && !nativeControl && "com.turbochilli.rollingsky".equals(originalPackage)) {
                             final String emptyArray = "Llibcore/util/EmptyArray;";

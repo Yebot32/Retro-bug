@@ -12,7 +12,7 @@
 
 [Requirements](#requirements) • [Getting started](#getting-started) • [Current progress](#current-progress) • [Community](#community)
 
-[Download RetroBug v0.1.1](https://github.com/Yebot32/Retro-bug/releases/tag/v0.1.1)
+[Download RetroBug v0.1.2](https://github.com/Yebot32/Retro-bug/releases/tag/v0.1.2)
 
 </div>
 
@@ -34,7 +34,7 @@ Games are supplied separately. Split APKs, games that depend on retired servers,
 
 ## Getting started
 
-1. Download the [signed Android APK](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.1/RetroBug-v0.1.1-Android.apk) or the [unsigned iOS IPA](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.1/RetroBug-v0.1.1-iOS.ipa).
+1. Download the [signed Android APK](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.2/RetroBug-v0.1.2-Android.apk) or the [unsigned iOS IPA](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.2/RetroBug-v0.1.2-iOS.ipa).
 2. On Android, select a game from the library or tap **Add APK**, then follow the conversion and installation prompts. The preview supports per-game CPU modes, save import and export, and experimental render scaling for supported games.
 3. On iOS, sign and sideload the IPA, then use **Add games → Choose APK or OBB** to import from Files. Tap a game to run it. Swipe right from the left edge to return to the library.
 
@@ -42,9 +42,9 @@ The performance overlay starts off on both platforms. On Android, enable **Setti
 
 ## Current progress
 
-**v0.1.1 is a developer preview.** Android adds compatibility fixes for APK conversion, expansion files, Unity graphics, and legacy Android APIs. Testing on the Galaxy Tab S9 reached a timed round in Oreo Twist and the tutorial in Rolling Sky. Verified results depend on the game APK version. See the [compatibility log](docs/compatibility.md) for details and outstanding issues.
+**v0.1.2 is a developer preview.** Android adds legacy Unity Mono startup fixes, expansion file handling, JIT memory fixes, and more detailed runtime logs. Punch Hero, Fanta Fruit Slam 2 with its matching OBB, and Wreck-It Ralph reached gameplay on the Galaxy Tab S9. Race Day reached Offline Practice and Mighty Micros reached the Catwoman chase, with frame rates still low. Teeny Titans 2 reached its agreement screen. Verified results depend on the game APK version. See the [compatibility log](docs/compatibility.md) for details and outstanding issues.
 
-**iOS is experimental.** Android KitKat reached gameplay in earlier device testing and classic Gumball reached its menu. Unity and Halfbrick startup fixes are included, with gameplay still unverified on the final build. The ARM interpreter works without JIT, and the bundled ahead-of-time profiles accelerate exact matches. Settings controls runtime JIT and render scale. Legacy FMOD sound output is incomplete.
+**iOS is experimental.** Android KitKat reached gameplay in earlier device testing and classic Gumball reached its menu. This update brings over the shared engine changes and adds legacy Mono linker support to the iOS bridge. New iOS gameplay compatibility is unverified on this build. The ARM interpreter works without JIT, and the bundled ahead-of-time profiles accelerate exact matches. Settings controls runtime JIT and render scale. Legacy FMOD sound output is incomplete.
 
 ## Build from source
 

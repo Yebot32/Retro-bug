@@ -135,8 +135,8 @@ jobs:
   ios-ipa:
     name: iOS — unsigned IPA
     if: github.event_name == 'workflow_dispatch'
-    # XcodeGen writes the current project format; macos-15's Xcode 16 reads it (macos-14's 15.4 does not).
-    runs-on: macos-15
+    # Use the runner that produced the v0.1.1 IPA.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
         with:

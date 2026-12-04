@@ -218,6 +218,29 @@ final class DexScanner {
         return true;
     }
 
+    /** Unity 3.5 in Punch Hero 1.3.8 reads the host's AArch64 /proc/cpuinfo from Java. */
+    static boolean fixPunchHeroGuestCpuFeatures(byte[] dex) {
+        int features = 0x6a0dc;
+        int model = 0x6a0f4;
+        if (dex.length < model + 6 || dex[features] != 0x52 || dex[features + 4] != 0x0f
+                || dex[model] != 0x54 || dex[model + 4] != 0x11) return false;
+        String expected = "f6e4c8fd6fd814c19ca18248196930ec167bc458c1d76c598966c635319b5dfa";
+        if (!expected.equals(Patch.sha256(dex))) return false;
+        // Return the ARM, ARMv5/6/7, VFP, VFPv3 and NEON flags exposed to native guests.
+        // Preserve the getter's original three code units: const/16 v0, 0xfe; return v0.
+        dex[features] = 0x13;
+        dex[features + 1] = 0;
+        dex[features + 2] = (byte) 0xfe;
+        dex[features + 3] = 0;
+        // The host's ARM64 cpuinfo lacks the old Processor key. Return the existing "arm" literal
+        // instead of passing null to the engine's native CPU model code.
+        dex[model] = 0x1a;  // const-string v0, string@0e42
+        dex[model + 1] = 0;
+        dex[model + 2] = 0x42;
+        dex[model + 3] = 0x0e;
+        return true;
+    }
+
     /**
      * Recomputes the header's SHA-1 signature (bytes 12..31, over the rest of the file from 32) and Adler-32
      * checksum (bytes 8..11, over everything from the signature on) after an in-place edit. ART refuses a DEX

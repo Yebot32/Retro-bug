@@ -1047,6 +1047,32 @@ std::optional<std::uint32_t> IosHost::ResolveDynamic(const std::string& name) {
   return name.empty() ? std::nullopt : Resolve(name);
 }
 
+std::vector<loader::Symbol> IosHost::LegacyExports(const std::string& library) {
+  std::vector<loader::Symbol> exports;
+  const auto add = [&](const std::string& name) {
+    if (const auto address = ResolveDynamic(name)) {
+      const bool data = data_symbols_.contains(name);
+      exports.push_back({name, *address, data ? 4u : 0u, true, false, !data});
+    }
+  };
+  if (library.empty() || library == "libdl.so") {
+    for (const char* name : {"dlopen", "dlsym", "dlclose", "dlerror", "android_dlopen_ext"}) add(name);
+  }
+  if (library.empty() || library == "libOpenSLES.so") {
+    add("slCreateEngine");
+    for (const auto& [name, address] : data_symbols_) {
+      if (name.starts_with("SL_IID_")) add(name);
+    }
+  }
+  const bool gles = library.starts_with("libGLES");
+  for (const auto& [name, entry] : gfx::ThunkTable()) {
+    if ((library.empty() || library == entry.lib ||
+         (gles && std::string_view{entry.lib}.starts_with("libGLES")))
+        && (specials_.contains(name) || HostSymbol(name))) add(name);
+  }
+  return exports;
+}
+
 std::optional<std::uint32_t> IosHost::Resolve(const std::string& name) {
   std::lock_guard<std::mutex> lock(slots_mu_);
   // Data imports answer an address the guest reads, not a slot it calls.

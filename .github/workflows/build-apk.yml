@@ -22,6 +22,10 @@ on:
   # Manual: Actions -> build-apk -> Run workflow.
   workflow_dispatch:
     inputs:
+      release_build:
+        description: "Build a release APK as a workflow artifact"
+        type: boolean
+        default: false
       release_tag:
         description: "Attach the APK to a release with this tag (e.g. v0.1.0-test). Leave empty for an artifact only."
         required: false
@@ -148,7 +152,7 @@ jobs:
       - name: Build launcher APK
         shell: bash
         env:
-          RB_RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') && '1' || '0' }}
+          RB_RELEASE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.release_build || inputs.release_tag != '')) && '1' || '0' }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

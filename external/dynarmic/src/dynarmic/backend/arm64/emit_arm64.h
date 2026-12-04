@@ -128,6 +128,7 @@ struct EmitConfig {
     int page_table_pointer_mask_bits;
     bool silently_mirror_page_table;
     bool absolute_offset_page_table;
+    bool split_page_table;
     u8 detect_misaligned_access_via_page_table;
     bool only_detect_misalignment_via_page_table_on_page_boundary;
 

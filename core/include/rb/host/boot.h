@@ -61,6 +61,8 @@ struct BootConfig {
   /// adapters on iOS). Same contract as `GuestProcessOptions::host_resolver`.
   std::function<std::optional<rb::exec::GuestAddr>(const std::string&)> resolve_host;
   std::function<std::optional<rb::exec::GuestAddr>(const std::string&)> resolve_dynamic_host;
+  /// Guest addresses of the platform's exports for an Android legacy linker record.
+  std::function<std::vector<rb::loader::Symbol>(const std::string&)> legacy_host_exports;
   /// A system library (`libc.so`, `libm.so`, `libz.so`, `libstdc++.so`) the APK does not carry. A
   /// repackaged APK keeps them under `assets/rb32sys/`; a stock store APK has only its own libraries
   /// under lib/armeabi-v7a and cannot boot without them, so the platform answers from its own copy (the
@@ -73,7 +75,7 @@ struct BootConfig {
   std::function<void(std::string*, rb::runtime::GuestProcess&)> report_suffix;
   /// A Java thread dump for the stall report (empty when the platform has none).
   std::function<std::vector<std::string>()> java_thread_dump;
-  /// The frame counters the stall report prints (Java-side GL swap and draw calls). Empty when none.
+  /// Frame progress sampled once per monitor interval. Empty on platforms without counters.
   std::function<std::string()> frame_stats;
   /// A guest native called exit(). The default logs the line and exits the process.
   std::function<void(int status)> on_guest_exit;
@@ -85,6 +87,8 @@ struct BootConfig {
   /// Build the JIT object. False on iOS: the backend allocates executable memory, which the platform
   /// forbids; the boot still runs, on Tier I.
   bool enable_jit = true;
+  /// Support Unity Mono proxies that read Android's pre-Lollipop linker descriptors.
+  bool legacy_linker_records = false;
   /// A per-game AOT profile (AOT task 5), compiled into a per-game app. When set and every profiled
   /// library maps at its bias, constructors and guest entry points run on the AOT executor; anything
   /// the profile does not cover stays on Tier I. Null: the tier `ctor_tier` names decides.
@@ -162,6 +166,8 @@ class Boot {
   void StartMonitor();
   void StopMonitor();
   std::uint32_t DlHandle(const rb::loader::GuestModule* m);
+  std::uint32_t LegacyDlHandle(const std::string& name, const rb::loader::GuestModule* module,
+                               std::string* why);
   void Say(const std::string& line);
 
   BootConfig cfg_;
@@ -196,6 +202,8 @@ class Boot {
   std::string failure_;   ///< this boot's failure, for `poisoned_`
   std::string apk_;       ///< the game's APK (where a guest dlopen finds assets/rb32/<lib>)
   std::vector<const rb::loader::GuestModule*> dl_handles_;
+  std::map<std::string, std::uint32_t> legacy_dl_records_;
+  std::map<std::uint32_t, std::uint32_t> legacy_dl_handles_;
 
   std::thread monitor_;
   std::mutex monitor_mu_;

@@ -23,7 +23,9 @@ constexpr const char* kGl2 = "libGLESv2.so";
 constexpr const char* kGl1 = "libGLESv1_CM.so";
 constexpr const char* kGl3 = "libGLESv3.so";
 
-const std::map<std::string, ThunkEntry>& Table() {
+}  // namespace
+
+const std::map<std::string, ThunkEntry>& ThunkTable() {
   static const std::map<std::string, ThunkEntry> k = [] {
     std::map<std::string, ThunkEntry> t;
     const auto add = [&t](const char* lib, std::initializer_list<std::pair<const char*, const char*>> list) {
@@ -179,7 +181,8 @@ const std::map<std::string, ThunkEntry>& Table() {
     add(kGl1, {
         {"glAlphaFunc", "v:uf"}, {"glClientActiveTexture", "v:u"}, {"glColor4f", "v:ffff"},
         {"glColor4ub", "v:uuuu"}, {"glColorPointer", "v:iuio"}, {"glDisableClientState", "v:u"},
-        {"glEnableClientState", "v:u"}, {"glFogf", "v:uf"}, {"glFogfv", "v:up"}, {"glFrustumf", "v:ffffff"},
+        {"glEnableClientState", "v:u"}, {"glFogf", "v:uf"}, {"glFogfv", "v:up"}, {"glFogx", "v:ui"},
+        {"glFrustumf", "v:ffffff"},
         {"glLightf", "v:uuf"}, {"glLightfv", "v:uup"}, {"glLightModelf", "v:uf"}, {"glLightModelfv", "v:up"},
         {"glLoadIdentity", "v:"}, {"glLoadMatrixf", "v:p"}, {"glMaterialf", "v:uuf"}, {"glMaterialfv", "v:uup"},
         {"glMatrixMode", "v:u"}, {"glMultMatrixf", "v:p"}, {"glNormal3f", "v:fff"}, {"glNormalPointer", "v:uio"},
@@ -194,6 +197,7 @@ const std::map<std::string, ThunkEntry>& Table() {
         {"glBindRenderbufferOES", "v:uu"}, {"glGenRenderbuffersOES", "v:ip"},
         {"glDeleteRenderbuffersOES", "v:ip"}, {"glRenderbufferStorageOES", "v:uuii"},
         {"glFramebufferRenderbufferOES", "v:uuuu"}, {"glGenerateMipmapOES", "v:u"},
+        {"glGetFramebufferAttachmentParameterivOES", "v:uuup"},
     });
     // ---- EGL 1.4. Display, config, context and surface are host pointers: handles. eglQueryString,
     // eglGetProcAddress, eglChooseConfig and eglGetConfigs are hand-written (strings, out-arrays of configs).
@@ -236,11 +240,9 @@ const std::map<std::string, ThunkEntry>& Table() {
   return k;
 }
 
-}  // namespace
-
 const ThunkEntry* FindThunk(const std::string& name) {
-  const auto it = Table().find(name);
-  return it == Table().end() ? nullptr : &it->second;
+  const auto it = ThunkTable().find(name);
+  return it == ThunkTable().end() ? nullptr : &it->second;
 }
 
 }  // namespace rb::gfx

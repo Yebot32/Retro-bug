@@ -632,6 +632,7 @@ bool RbIosSession::Boot(std::string* err) {
   cfg.ctor_tier = 1;
   cfg.enable_jit = false;
   cfg.monitor = false;
+  cfg.legacy_linker_records = self->unity_apk;
   cfg.log = [self](const std::string& line) { self->Log(line); };
   if (self->unity_apk) {
     cfg.on_guest_exit = [self](int status) {
@@ -749,6 +750,9 @@ bool RbIosSession::Boot(std::string* err) {
   };
   cfg.resolve_dynamic_host = [self](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
     return self->host ? self->host->ResolveDynamic(name) : std::nullopt;
+  };
+  cfg.legacy_host_exports = [self](const std::string& library) {
+    return self->host ? self->host->LegacyExports(library) : std::vector<rb::loader::Symbol>{};
   };
   cfg.read_system_lib = [](const std::string& name) { return ReadBundledSystemLib(name); };
   // What only this layer knows when the guest faults: the GL context version and the host calls that led
