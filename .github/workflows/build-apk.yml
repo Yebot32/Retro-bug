@@ -26,6 +26,10 @@ on:
         description: "Build a release APK as a workflow artifact"
         type: boolean
         default: false
+      version_code:
+        description: "Optional Android version code for a manual build"
+        type: number
+        default: 0
       release_tag:
         description: "Attach the APK to a release with this tag (e.g. v0.1.0-test). Leave empty for an artifact only."
         required: false
@@ -65,6 +69,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # The build scripts need javac/jar/keytool for `classes.dex` and for the throwaway signing key.
       - uses: actions/setup-java@v4
@@ -154,7 +160,11 @@ jobs:
         env:
           RB_RELEASE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.release_build || inputs.release_tag != '')) && '1' || '0' }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION_CODE: ${{ inputs.version_code }}
         run: |
+          if [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            export RB_VERSION_CODE="$VERSION_CODE"
+          fi
           if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             export RB_VERSION_NAME="${RELEASE_TAG#v}"
           fi
