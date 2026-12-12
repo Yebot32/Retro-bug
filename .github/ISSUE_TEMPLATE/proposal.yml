@@ -1,0 +1,22 @@
+name: Propose a change
+description: Discuss a feature, design decision or compatibility improvement with the maintainer.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to improve?
+      description: Who is affected and what happens today?
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: How could it work?
+      description: Outline your approach, tradeoffs and any alternatives.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How would we know it works?
+      description: Include affected platforms or games and any tests you can help with.
