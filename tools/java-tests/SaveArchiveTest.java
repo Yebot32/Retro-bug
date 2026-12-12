@@ -65,7 +65,7 @@ public class SaveArchiveTest {
             Map<String, File> g = dirs(game);
             put(new File(g.get("files"), "save/slot1.dat"), "level 7");
             put(new File(g.get("files"), SaveArchive.SETTINGS_FILE), "cpu=safe");
-            put(new File(g.get("shared_prefs"), "game.xml"), "<map><int name=\"coins\" value=\"900\"/></map>");
+            put(new File(g.get("shared_prefs"), "com.example.game.rb.v2.playerprefs.xml"), "<map><int name=\"coins\" value=\"900\"/></map>");
             put(new File(g.get("databases"), "progress.db"), "db");
             put(new File(g.get("external"), "cloud.json"), "{}");
 
@@ -86,7 +86,7 @@ public class SaveArchiveTest {
             check(read(new File(f.get("files"), "save/slot1.dat")).equals("level 7"), "slot restored");
             check(!new File(f.get("files"), "stale.tmp").exists(), "files the save did not have are gone");
             check(read(new File(f.get("files"), SaveArchive.SETTINGS_FILE)).equals("cpu=fast"), "RetroBug's settings file kept");
-            check(read(new File(f.get("shared_prefs"), "game.xml")).contains("900"), "prefs restored");
+            check(read(new File(f.get("shared_prefs"), "com.example.game.rb.v2.playerprefs.xml")).contains("900"), "prefs restored");
             check(read(new File(f.get("databases"), "progress.db")).equals("db"), "database restored");
             check(read(new File(f.get("external"), "cloud.json")).equals("{}"), "external files restored");
 
@@ -133,8 +133,54 @@ public class SaveArchiveTest {
             put(undo, "old undo");
             check(SaveArchive.writeTo("com.example.game", g, undo) == 4, "writeTo counts the files");
             check(!new File(tmp, "undo.zip.tmp").exists(), "no temporary left");
-            check(SaveArchive.unpack(new java.io.FileInputStream(undo), new File(tmp, "ustaging"), "com.example.game") == null,
+            check(SaveArchive.unpackFile(undo, new File(tmp, "ustaging"), "com.example.game", false) == null,
                     "the written file is a whole save");
+
+            // An incomplete transfer must never be treated as an empty replacement.
+            File partial = new File(tmp, "partial.zip");
+            File stage = new File(tmp, "transfer-stage");
+            byte[] empty = zip(SaveArchive.MANIFEST, "package=com.example.game\nformat=1\n");
+            Files.write(partial.toPath(), empty);
+            check(SaveArchive.unpackFile(partial, stage, "com.example.game", false) != null,
+                    "manifest alone cannot clear progress");
+
+            check(SaveArchive.unpackFile(partial, stage, "com.example.game", true) == null,
+                    "undo can restore an initially empty installation");
+            SaveArchive.replace(f, stage);
+            check(!new File(f.get("files"), "save/slot1.dat").exists(), "empty undo removes imported progress");
+            rm(stage);
+            Files.write(partial.toPath(), java.util.Arrays.copyOf(whole, whole.length - 22));
+            check(SaveArchive.unpackFile(partial, stage, "com.example.game", false) != null && !stage.exists(),
+                    "refuse a ZIP missing only the end record even when every local entry is complete");
+
+            // The destination cannot currently mount shared storage. No private progress may be touched.
+            Map<String, File> unavailable = dirs(new File(tmp, "destination"));
+            unavailable.remove("external");
+            File original = new File(unavailable.get("files"), "progress.dat");
+            put(original, "previous progress");
+            rm(stage);
+            check(SaveArchive.unpack(new ByteArrayInputStream(whole), stage, "com.example.game") == null, "stage transfer");
+            boolean rejected = false;
+            try { SaveArchive.replace(unavailable, stage); } catch (IOException expected) { rejected = true; }
+            check(rejected && original.exists() && read(original).equals("previous progress"),
+                    "missing external storage refuses the entire restore before clearing private files");
+            boolean incomplete = false;
+            try { SaveArchive.write("com.example.game", unavailable, new ByteArrayOutputStream()); }
+            catch (IOException expected) { incomplete = true; }
+            check(incomplete, "unavailable external storage cannot yield a private-only backup");
+            Map<String, File> broken = dirs(new File(tmp, "broken"));
+            put(broken.get("files"), "not a directory");
+            boolean listed = true;
+            try { SaveArchive.write("com.example.game", broken, new ByteArrayOutputStream()); }
+            catch (IOException expected) { listed = false; }
+            check(!listed, "an unreadable section cannot silently disappear from an export");
+
+            byte[] previous = Files.readAllBytes(undo.toPath());
+            boolean failed = false;
+            try { SaveArchive.writeTo("com.example.game", broken, undo); }
+            catch (IOException expected) { failed = true; }
+            check(failed && java.util.Arrays.equals(previous, Files.readAllBytes(undo.toPath())),
+                    "failed export keeps the previous undo copy intact");
 
             // OBB file names the copy will write into its own OBB folder for the launcher: a plain .obb name only.
             check(SaveArchive.obbName("main.102120000.com.sega.smbbounce.rb.obb"), "an OBB name");
