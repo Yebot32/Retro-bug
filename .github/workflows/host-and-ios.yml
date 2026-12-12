@@ -12,7 +12,22 @@
 # A private repository consumes its monthly minutes; public repositories are free on standard runners.
 name: host-and-ios
 
+permissions:
+  contents: read
+
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'platform/**'
+      - 'external/**'
+      - 'cmake/**'
+      - 'compat/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/host-and-ios.yml'
   push:
     branches: [main, 'session/**']
     paths-ignore:
@@ -43,6 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Configure (host build)
