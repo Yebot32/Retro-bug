@@ -166,7 +166,7 @@ fi
 APKSIG_SRC="$BT/lib/apksigner.jar"
 [ -f "$APKSIG_SRC" ] || { echo "no $APKSIG_SRC (apksig for on-device signing)" >&2; exit 1; }
 mkdir -p "$OUT/apksig"
-(cd "$OUT/apksig" && unzip -q -o "$(to_host "$APKSIG_SRC")")
+(cd "$OUT/apksig" && jar -xf "$(to_host "$APKSIG_SRC")" com/android/apksig)
 APKSIG="$OUT/apksig.jar"
 (cd "$OUT/apksig" && jar -cf "$(to_host "$APKSIG")" com/android/apksig)
 [ -s "$APKSIG" ] || { echo "could not build $APKSIG from $APKSIG_SRC" >&2; exit 1; }
@@ -291,7 +291,7 @@ printf '  %-38s %s bytes  (stripped)\n' "lib/arm64-v8a/librbstub.so" \
   "$(wc -c < "$OUT/stage/lib/arm64-v8a/librbstub.so" | tr -d ' ')"
 printf '  %-38s %s bytes\n' "rbguest-launcher.apk" "$(wc -c < "$OUT/rbguest-launcher.apk" | tr -d ' ')"
 echo "  packaged entries:"
-unzip -v "$OUT/rbguest-launcher.apk" | awk 'NR>3 && NF>7{printf "    %s  %s (%s)\n", $2, $8, $3}'
+jar -tvf "$(to_host "$OUT/rbguest-launcher.apk")"
 echo
 echo "Not installed: this script runs no adb. To run it,"
 echo "  adb install -r -g $(to_host "$OUT/rbguest-launcher.apk")"
