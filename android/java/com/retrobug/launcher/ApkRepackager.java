@@ -79,7 +79,8 @@ final class ApkRepackager {
      * Generation 26 skips unnecessary host yields and reports CPU profile offsets by library.
      * Generation 27 wakes only the next thread waiting for the guest lock.
      */
-    static final int RUNTIME_STAMP = 38;
+    // Generation 39 validates transferred save archives and checks storage before replacing progress.
+    static final int RUNTIME_STAMP = 39;
     static final String RUNTIME_META = "com.retrobug.runtime";
     /** The fingerprint (Patch.fingerprint) of the M6 patches requested for a copy; absent when none were. */
     static final String PATCHES_META = "com.retrobug.patches";

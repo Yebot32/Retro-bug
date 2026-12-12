@@ -33,7 +33,6 @@ import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -59,7 +58,19 @@ public final class RbSaveProvider extends ContentProvider {
                 case "export": {
                     File f = new File(c.getCacheDir(), EXPORT);
                     int n;
-                    try (OutputStream o = new FileOutputStream(f)) { n = SaveArchive.write(original(), dirs(), o); }
+                    Map<String, File> sources = dirs();
+                    if (sources.get("external") == null) {
+                        out.putBoolean("ok", false);
+                        out.putString("message", "External storage is unavailable. Try again when storage is accessible.");
+                        return out;
+                    }
+                    try (OutputStream o = new FileOutputStream(f)) { n = SaveArchive.write(original(), sources, o); }
+                    if (n == 0) {
+                        f.delete();
+                        out.putBoolean("ok", false);
+                        out.putString("message", "No game files were found. Save in the game before exporting.");
+                        return out;
+                    }
                     out.putBoolean("ok", true);
                     out.putInt("files", n);
                     out.putLong("bytes", f.length());
@@ -114,8 +125,8 @@ public final class RbSaveProvider extends ContentProvider {
         }
         File staging = new File(c.getCacheDir(), "rbsave-staging");
         SaveArchive.delete(staging);
-        String why;
-        try (InputStream in = new FileInputStream(zip)) { why = SaveArchive.unpack(in, staging, original()); }
+        if (staging.exists()) throw new java.io.IOException("Could not clear old staging folder");
+        String why = SaveArchive.unpackFile(zip, staging, original(), !keepUndo);
         if (why != null) {
             Log.i(Shims.TAG, "saves: import refused: " + why);
             out.putBoolean("ok", false);
@@ -123,8 +134,18 @@ public final class RbSaveProvider extends ContentProvider {
             return out;
         }
         // The current saves first, whole or not at all: a failed write keeps the previous undo copy.
-        if (keepUndo) SaveArchive.writeTo(original(), dirs(), new File(c.getNoBackupFilesDir(), UNDO));
-        SaveArchive.replace(dirs(), staging);
+        Map<String, File> destinations = dirs();
+        try {
+            SaveArchive.checkDestinations(destinations, staging);
+        } catch (java.io.IOException unavailable) {
+            Log.i(Shims.TAG, "saves: storage check failed: " + unavailable);
+            SaveArchive.delete(staging);
+            out.putBoolean("ok", false);
+            out.putString("message", "Game storage is unavailable. Check storage access and try again. Progress was left unchanged.");
+            return out;
+        }
+        if (keepUndo) SaveArchive.writeTo(original(), destinations, new File(c.getNoBackupFilesDir(), UNDO));
+        SaveArchive.replace(destinations, staging);
         SaveArchive.delete(staging);
         if (keepUndo) zip.delete();
         else if (!zip.delete()) Log.i(Shims.TAG, "saves: could not remove " + zip);
