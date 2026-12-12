@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 224" width="960" height="224" role="img" aria-labelledby="title">
+  <title id="title">RetroBug</title>
+  <defs>
+    <linearGradient id="dusk" x2="0" y2="1">
+      <stop stop-color="#19234a"/>
+      <stop offset=".5" stop-color="#575187"/>
+      <stop offset=".83" stop-color="#ed9685"/>
+      <stop offset="1" stop-color="#ffdb92"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="960" height="224" rx="16"/></clipPath>
+    <path id="pine" d="M-2 0h4v8h4v8h4v6H6v4h4v6h4v6H9v4h5v6h5v6H3v10h-6V54h-16v-6h5v-6h5v-4h-5v-6h4v-6h4v-4h-4v-6h4V8h4Z"/>
+    <path id="star" d="M-2-8h4v6h6v4H2v6h-4V2h-6v-4h6Z"/>
+    <!-- Hand-lettered on a ten-unit grid. -->
+    <g id="word" fill-rule="evenodd">
+      <path d="M0 0H6V1H7V5H6V6H5V7H6V8H7V10H5V9H4V8H3V7H2V10H0ZM2 2V5H5V2Z"/>
+      <path transform="translate(8 0)" d="M1 3H5V4H6V7H2V8H6V9H5V10H1V9H0V4H1ZM2 5V6H4V5Z"/>
+      <path transform="translate(15 0)" d="M1 1H3V3H5V5H3V8H5V10H2V9H1V5H0V3H1Z"/>
+      <path transform="translate(21 0)" d="M0 3H2V4H3V3H5V5H3V6H2V10H0Z"/>
+      <path transform="translate(27 0)" d="M1 3H5V4H6V9H5V10H1V9H0V4H1ZM2 5V8H4V5Z"/>
+      <path transform="translate(35 0)" d="M0 0H6V1H7V4H6V5H7V9H6V10H0ZM2 2V4H5V2ZM2 6V8H5V6Z"/>
+      <path transform="translate(43 0)" d="M0 3H2V8H4V3H6V10H1V9H0Z"/>
+      <path transform="translate(50 0)" d="M1 3H6V12H5V13H0V11H4V10H1V9H0V4H1ZM2 5V8H4V5Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <path fill="url(#dusk)" d="M0 0H960V224H0Z"/>
+    <g fill="#ffedb6">
+      <path d="M822 30h20v4h-8v4h-6v8h-4v12h4v8h8v4h12v-4h6v6h-6v5h-8v3h-18v-4h-8v-6h-6V60h-4V46h4v-8h6v-4h8Z"/>
+      <use href="#star" x="127" y="61"/><use href="#star" x="774" y="109"/>
+      <use href="#star" x="579" y="33"/><use href="#star" x="325" y="172"/>
+      <path d="M32 54h4v4h-4zM81 22h3v3h-3zM168 100h4v4h-4zM206 32h4v4h-4zM314 50h3v3h-3zM389 27h4v4h-4zM475 54h4v4h-4zM544 165h4v4h-4zM682 46h4v4h-4zM749 22h3v3h-3zM788 88h3v3h-3zM905 43h4v4h-4zM882 101h4v4h-4zM100 118h4v4h-4z"/>
+    </g>
+    <path fill="#524779" d="M0 122H69v12h38v10h24v10h38v9h47v10h49v10h50v7h107v9h120v-7h75v-6h88v-9h48v-9h25v-12h21v-9h17v-10h24v-10h22v10h24v10h48v-14h26v91H0Z"/>
+    <g fill="#302e58">
+      <path d="M0 143H80v16h45v8h34v7h42v12h54v10h70v9h81v19H0ZM960 127h-34v14h-25v14h-35v10h-45v15h-40v8h-47v10h-50v9h-80v17h356Z"/>
+      <use href="#pine" x="104" y="111"/><use href="#pine" x="139" y="136"/><use href="#pine" x="879" y="110"/><use href="#pine" x="830" y="140"/>
+    </g>
+    <g fill="#161e3b">
+      <path d="M0 170h70v13h45v9h57v10h50v7h56v7h85v8H0ZM960 163h-60v16h-25v6h-47v10h-50v10h-52v8h-60v5h-88v6h382Z"/>
+      <use href="#pine" transform="translate(31 65) scale(2)"/><use href="#pine" transform="translate(74 115) scale(1.4)"/>
+      <use href="#pine" x="115" y="148"/><use href="#pine" x="172" y="157"/>
+      <use href="#pine" transform="translate(936 60) scale(2)"/><use href="#pine" transform="translate(898 122) scale(1.25)"/>
+      <use href="#pine" x="852" y="144"/><use href="#pine" x="794" y="164"/>
+    </g>
+    <use href="#word" fill="#282142" transform="translate(309 73) scale(8)"/>
+    <use href="#word" fill="#fff6d9" transform="translate(309 65) scale(8)"/>
+    <g transform="translate(203 65) scale(6)">
+      <path fill="#b8e76a" d="M5 0h1v1h2V0h1v1h1v1h1v2H3V2h1V1h1ZM3 5h8v6h-1v2H8v-2H6v2H4v-2H3ZM0 6h1V5h1v5H1V9H0ZM12 5h1v1h1v3h-1v1h-1Z"/>
+      <path fill="#24384a" d="M5 2h1v1H5ZM8 2h1v1H8Z"/>
+      <path fill="#88bd4d" d="M3 10h8v1H3zM4 12h2v1H4zM8 12h2v1H8z"/>
+    </g>
+  </g>
+</svg>
