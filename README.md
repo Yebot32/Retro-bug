@@ -1,63 +1,55 @@
 <div align="center">
 
+<img src="file_0000000033448211bbdb620eed523634.png" width="460" alt="RetroBug">
+
 # RetroBug
 
-<img src="file_0000000033448211bbdb620eed523634.png" width="500" alt="RetroBug Banner">
+Play older 32-bit Android games on modern ARM64 devices.
 
-**A 32-bit Android compatibility layer for modern ARM64 devices.**
-
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/Status-Developer_Preview-orange.svg)](#current-progress)
-[![Arch](https://img.shields.io/badge/Arch-ARMv7_%E2%86%92_ARM64-green.svg)](#requirements)
-
-[Requirements](#requirements) • [Getting started](#getting-started) • [Current progress](#current-progress) • [Community](#community)
-
-[Download RetroBug v0.1.2](https://github.com/Yebot32/Retro-bug/releases/tag/v0.1.2)
+[**Download the latest release**](https://github.com/Yebot32/Retro-bug/releases/latest) · [Game compatibility](docs/compatibility.md) · [Contribute](CONTRIBUTING.md) · [Discord](https://discord.gg/hPefjfkkVs)
 
 </div>
 
----
+RetroBug translates ARMv7 code while a game runs. On Android, it creates a separate, installable copy of the game so you can keep the original. On iPhone and iPad, an experimental runtime provides the Android services that supported games need.
 
-## About
+RetroBug is in developer preview. Compatibility depends on the exact game version, device and operating system. Check the [compatibility log](docs/compatibility.md) to see which games have reached a playable level and where others stop.
 
-RetroBug is an open-source compatibility layer for older 32-bit Android games on ARM64 devices. On Android, it converts supported game APKs into separately installed copies and translates their ARMv7 code. On iOS, it imports APKs, provides part of the Android API, and runs ARM code through JIT, a matching ahead-of-time profile, or the interpreter.
+## Get started
 
-## Requirements
+Bring your own 32-bit ARM game APK (`armeabi-v7a`) and any required data files. Use games you have permission to run. RetroBug does not include games.
 
-| | Android | iPhone and iPad |
-| --- | --- | --- |
-| Device | ARM64 (`arm64-v8a`) with Android 8.0 or later | ARM64 with iOS or iPadOS 15 or later |
-| Installation | Allow RetroBug to install converted games when Android prompts | Sign the unsigned IPA before installing it |
-| Game files | A compatible 32-bit ARM APK (`armeabi-v7a`) you have permission to use, plus any required game data | A supported 32-bit ARM APK and any required OBB files with their original Android filenames |
+### Android
 
-Games are supplied separately. Split APKs, games that depend on retired servers, and games that need unavailable Android APIs may fail to install or run.
+1. Install the [Android APK](https://github.com/Yebot32/Retro-bug/releases/latest) on an ARM64 device running Android 8.0 or later.
+2. Open RetroBug, tap **Add APK** and select your game.
+3. Choose **Make playable** and follow Android’s installation prompts. Allow RetroBug to install the converted copy when prompted.
+4. Launch the game from the library. If it needs an expansion file, use the OBB that matches your APK version.
 
-## Getting started
+To check frame rates, turn on **Settings → Gameplay → Performance overlay** and restart the game. You can also adjust CPU mode and render scale in the game’s settings.
 
-1. Download the [signed Android APK](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.2/RetroBug-v0.1.2-Android.apk) or the [unsigned iOS IPA](https://github.com/Yebot32/Retro-bug/releases/download/v0.1.2/RetroBug-v0.1.2-iOS.ipa).
-2. On Android, select a game from the library or tap **Add APK**, then follow the conversion and installation prompts. The preview supports per-game CPU modes, save import and export, and experimental render scaling for supported games.
-3. On iOS, sign and sideload the IPA, then use **Add games → Choose APK or OBB** to import from Files. Tap a game to run it. Swipe right from the left edge to return to the library.
+### iPhone and iPad
 
-The performance overlay starts off on both platforms. On Android, enable **Settings → Gameplay → Performance overlay** and restart the game. Both apps check GitHub for newer official releases and show the release notes when an update is available for your platform.
+1. Download the [unsigned IPA](https://github.com/Yebot32/Retro-bug/releases/latest), sign it and install it on an ARM64 device running iOS or iPadOS 15 or later.
+2. Choose **Add games → Choose APK or OBB**. Keep the original Android filenames for expansion files.
+3. Tap the game to start. Swipe right from the left edge to return to the library.
 
-## Current progress
+The interpreter works without JIT. A matching ahead-of-time profile can speed up supported versions. Some Android APIs and audio features are still incomplete.
 
-**v0.1.2 is a developer preview.** Android adds legacy Unity Mono startup fixes, expansion file handling, JIT memory fixes, and more detailed runtime logs. Punch Hero, Fanta Fruit Slam 2 with its matching OBB, and Wreck-It Ralph reached gameplay on the Galaxy Tab S9. Race Day reached Offline Practice and Mighty Micros reached the Catwoman chase, with frame rates still low. Teeny Titans 2 reached its agreement screen. Verified results depend on the game APK version. See the [compatibility log](docs/compatibility.md) for details and outstanding issues.
+## Moving saves on Android
 
-**iOS is experimental.** Android KitKat reached gameplay in earlier device testing and classic Gumball reached its menu. This update brings over the shared engine changes and adds legacy Mono linker support to the iOS bridge. New iOS gameplay compatibility is unverified on this build. The ARM interpreter works without JIT, and the bundled ahead-of-time profiles accelerate exact matches. Settings controls runtime JIT and render scale. Legacy FMOD sound output is incomplete.
+Use the converted game’s **Data** tab to export a ZIP. Keep the original device and backup intact until you have opened the game and verified your progress on the destination. Import replaces local progress. A [cross-device import problem](https://github.com/Yebot32/Retro-bug/issues/1) has been reported.
 
-## Build from source
+## Help improve RetroBug
 
-- **Android** requires Windows with Git Bash, JDK 17, Android SDK Platform 36, Build Tools 36.1.0, NDK 28.2.13676358, and CMake 3.31.6. The [Android workflow](.github/workflows/build-apk.yml) lists the guest-image preparation steps and runs `tools/build_launcher_apk.sh`.
-- **iOS** requires macOS, Xcode 16, XcodeGen, and CMake. Run `tools/build_ios_ipa.sh` to produce an unsigned IPA.
+A useful compatibility report can be as simple as the game version, your device and the last screen you reached. Split APKs and games that rely on retired servers may still fail.
+
+- [Report a bug or propose a change](https://github.com/Yebot32/Retro-bug/issues/new/choose)
+- [Read the contribution guide](CONTRIBUTING.md) for local checks and the pull request process.
+- [Build Android](.github/workflows/build-apk.yml) on Windows with Git Bash, JDK 17, Android SDK Platform 36, Build Tools 36.1.0, NDK 28.2.13676358 and CMake 3.31.6.
+- [Build iOS](.github/workflows/host-and-ios.yml) on macOS with Xcode, XcodeGen and CMake. Run `tools/build_ios_ipa.sh` to produce an unsigned IPA.
 
 ## Community
 
-- [Yebot Studios on Discord](https://discord.gg/hPefjfkkVs) for emulation, game development, RetroBug support, and compatibility reports.
-- [GitHub Issues](https://github.com/Yebot32/Retro-bug/issues) for reproducible bugs. Include the RetroBug build, device and OS, game and version, steps to reproduce, and any relevant logs with personal information removed.
-- [YouTube](https://www.youtube.com/@Yebot32) for Yebot32’s videos.
-- [PayPal](https://www.paypal.com/paypalme/Yebot32) for optional support.
+Join [Yebot Studios on Discord](https://discord.gg/hPefjfkkVs) for support and development discussions, watch [Yebot32 on YouTube](https://www.youtube.com/@Yebot32), or [support the project](https://www.paypal.com/paypalme/Yebot32).
 
-## License
-
-Distributed under the **Apache License 2.0**. See `LICENSE` for more details.
+RetroBug is available under the [Apache License 2.0](LICENSE).

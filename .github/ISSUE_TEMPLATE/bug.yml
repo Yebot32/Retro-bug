@@ -1,0 +1,32 @@
+name: Report a bug or game compatibility issue
+description: Report a crash, performance problem, missing save or other unexpected behavior.
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out game files, private saves, personal information and signing keys.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Which versions are you using?
+      description: Include RetroBug build, platform, device, OS and game version. For transfers include both devices.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What steps should we follow?
+      description: Mention any settings you changed and the last screen that worked.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened?
+      description: Include the exact error if possible. For saves, mention the ZIP size and what you saw after restarting.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional evidence
+      description: A short, redacted log excerpt or measurements from the same scene can help.
