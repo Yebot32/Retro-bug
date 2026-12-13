@@ -733,6 +733,18 @@ std::uint32_t Boot::DlOpen(const std::string& path, std::string* why) {
     }
   }
   if (const auto hit = loaded_.find(base); hit != loaded_.end()) return LegacyDlHandle(base, hit->second, why);
+  // Unity may call loadLibrary("il2cpp") then dlopen("il2cpp"). Reuse only an
+  // already-loaded guest image, without changing explicit paths or opening new libraries.
+  if (path == base && base.find('.') == std::string::npos) {
+    const auto soname = "lib" + base + ".so";
+    if (const auto hit = loaded_.find(soname); hit != loaded_.end())
+      return LegacyDlHandle(soname, hit->second, why);
+    if (proc_) {
+      for (const auto& m : proc_->modules()) {
+        if (m->soname == soname) return LegacyDlHandle(soname, m.get(), why);
+      }
+    }
+  }
   static const char* const kHost[] = {"libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libEGL.so", "libOpenSLES.so",
                                       "libandroid.so", "liblog.so", "libjnigraphics.so", "libdl.so"};
   for (const char* h : kHost) {

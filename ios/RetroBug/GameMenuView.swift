@@ -19,6 +19,24 @@ struct GameMenuView: View {
     let onClose: () -> Void
 
     @State private var showDetails = false
+    @State private var scale: Double = 0
+    private var scaleKey: String { "scale." + game.url.lastPathComponent }
+
+    private var resolution: some View {
+        HoloRow(title: "Render scale", subtitle: "Lower the resolution for this game to reduce graphics work.",
+                accent: holo.accent, action: {
+                    switch scale {
+                    case 0: scale = 0.75
+                    case 0.75: scale = 0.5
+                    case 0.5: scale = 1
+                    default: scale = 0
+                    }
+                    if scale == 0 { UserDefaults.standard.removeObject(forKey: scaleKey) }
+                    else { UserDefaults.standard.set(scale, forKey: scaleKey) }
+                }) {
+            HoloValue(text: scale == 0 ? "Default" : "\(Int(scale * 100))%", accent: holo.accent)
+        }.onAppear { scale = UserDefaults.standard.double(forKey: scaleKey) }
+    }
 
     private var detailsText: String {
         let fm = FileManager.default
@@ -62,6 +80,8 @@ struct GameMenuView: View {
                 }
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        resolution
+                        HoloDivider()
                         HoloRow(title: "Details",
                                 subtitle: "The APK RetroBug plays, where it is, and this build",
                                 accent: holo.accent,

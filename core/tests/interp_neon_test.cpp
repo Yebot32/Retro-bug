@@ -254,6 +254,21 @@ void vector_comparisons_produce_lane_masks() {
   CHECK(in.d[7] == 0);
 }
 
+void reverse_lane_groups() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VREV32.8 q1,q0; VREV64.16 q2,q0; VREV16.8 q3,q0; BX LR
+  const std::uint8_t program[] = {0xb0,0xff,0xc0,0x20, 0xb4,0xff,0x40,0x40, 0xb0,0xff,0x40,0x61, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x0706050403020100ull;
+  in.d[1] = 0x1716151413121110ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x0405060700010203ull && in.d[3] == 0x1415161710111213ull);
+  CHECK(in.d[4] == 0x0100030205040706ull);
+  CHECK(in.d[6] == 0x0607040502030001ull);
+}
+
 void paired_add_and_integer_extrema() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -314,6 +329,7 @@ void zip_and_unzip_use_the_correct_vector_width() {
 }  // namespace
 
 int main() {
+  reverse_lane_groups();
   paired_add_and_integer_extrema();
   vshl_i32_shifts_each_lane_left();
   vshl_i32_shift_amount_masks_the_lane();

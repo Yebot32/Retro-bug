@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "rb/abi/host_java.h"
+#include "rb/java/pikpok.h"
 #include "rb/java/android_base.h"
 #include "rb/java/blockyroads.h"
 #include "rb/java/cocos2dx.h"
@@ -119,6 +120,13 @@ void clocks_come_from_the_supplied_functions() {
 
 void strings_behave() {
   Rig r;
+  rb::java::InstallPikPok(r.java, rb::java::AndroidEnv{});
+  const auto carrier = r.CallStatic("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;");
+  CHECK(carrier != 0 && r.StringArg(static_cast<TableJava::Ref>(carrier)).empty());
+  const auto uri = r.java.NewString(u"x /+~\u00e9\U0001f41e");
+  const auto escaped = r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {uri});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(escaped)) == "x%20%2F%2B~%C3%A9%F0%9F%90%9E", "Uri.encode");
+  CHECK(r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {0}) == 0);
   const TableJava::Ref s = r.java.NewString(u"retrobug");
   CHECK_CTX(static_cast<std::int32_t>(r.CallVirtual(s, "length", "()I")) == 8, "length");
   CHECK_CTX(r.CallVirtual(s, "charAt", "(I)C", {2}) == static_cast<std::uint64_t>('t'), "charAt(2)");

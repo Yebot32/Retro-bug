@@ -829,13 +829,52 @@ std::uint64_t SignExtend(std::uint64_t value, unsigned from_bits, unsigned to_bi
 
 }  // namespace
 
+// Each return to a host function ends a run. Reuse the five allocations on re-entry.
+// A nested run borrows separate storage because the outer run owns its arrays until destruction.
+struct BlockScratch {
+  /// Value slots, indexed by the instruction's dense ordinal (`Inst::GetName`, assigned one per block in
+  /// `isa::TranslateOne`). These were `std::unordered_map<const Inst*, …>` — a hash per operand read and
+  /// per result write — which made operand access, not the operation itself, the interpreter's cost.
+  std::vector<V> temps_;
+  // Clear one byte per IR slot between blocks. Payloads are reused until the producer writes them.
+  std::vector<std::uint8_t> valid_;
+  std::vector<Flags> produced_;
+  /// Shifter carries, kept apart from `produced_` because their N/Z reach CPSR by a different route
+  /// (`TST`) than their C does (`GetCarryFromOp`), and merging them would make Tier I disagree with
+  /// the back end about what a `GetNZCVFromOp` on a shift means.
+  struct ShiftCarry { bool value; };
+  std::vector<ShiftCarry> carry_;
+  /// The GE word a packed add/subtract produced, in dynarmic's expanded one-lane-per-bit form, keyed by
+  /// the instruction that produced it — the same shape as `carry_` and for the same reason: the IR names
+  /// the *producer* in `GetGEFromOp`, so the value has to be recorded where a producer can leave it and
+  /// read where a consumer asks. Held apart from `produced_` because it is not a flag: it survives an
+  /// unrelated `ADDS` in between, and `MRS rD, CPSR` reads it out of CPSR's own bits.
+  std::vector<std::uint32_t> ge_;
+
+  static BlockScratch& Spare() {
+    static thread_local BlockScratch spare;
+    return spare;
+  }
+
+  void Exchange(BlockScratch& other) {
+    temps_.swap(other.temps_);
+    valid_.swap(other.valid_);
+    produced_.swap(other.produced_);
+    carry_.swap(other.carry_);
+    ge_.swap(other.ge_);
+  }
+};
+
 /// Interprets successive blocks using the same operand buffers. Each block starts with empty SSA
 /// slots and reads any state it needs from CPSR or the guest registers.
-class BlockRunner {
+class BlockRunner : private BlockScratch {
  public:
   BlockRunner(mem::GuestMemory& memory, MachineState& state, LocationDescriptor& location,
               ExclusiveState& excl)
-      : memory_{memory}, state_{state}, location_{location}, excl_{excl} {}
+      : memory_{memory}, state_{state}, location_{location}, excl_{excl} {
+    Exchange(Spare());
+  }
+  ~BlockRunner() { Exchange(Spare()); }
 
   /// Returns false when execution must stop, with `stop` filled in. On true, `successor` is where to
   /// go next — already reflected in the location reference handed to the constructor.
@@ -1122,28 +1161,10 @@ class BlockRunner {
   LocationDescriptor& location_;
   /// The exclusive reservation belongs to the executor and survives individual blocks.
   ExclusiveState& excl_;
-  /// Value slots, indexed by the instruction's dense ordinal (`Inst::GetName`, assigned one per block in
-  /// `isa::TranslateOne`). These were `std::unordered_map<const Inst*, …>` — a hash per operand read and
-  /// per result write — which made operand access, not the operation itself, the interpreter's cost.
-  std::vector<V> temps_;
   enum : std::uint8_t { kTemp = 1, kFlags = 2, kCarry = 4, kGe = 8 };
   bool HasValue(unsigned slot, std::uint8_t kind) const {
     return slot != 0 && slot < valid_.size() && (valid_[slot] & kind) != 0;
   }
-  // Clear one byte per IR slot between blocks. Payloads are reused until the producer writes them.
-  std::vector<std::uint8_t> valid_;
-  std::vector<Flags> produced_;
-  /// Shifter carries, kept apart from `produced_` because their N/Z reach CPSR by a different route
-  /// (`TST`) than their C does (`GetCarryFromOp`), and merging them would make Tier I disagree with
-  /// the back end about what a `GetNZCVFromOp` on a shift means.
-  struct ShiftCarry { bool value; };
-  std::vector<ShiftCarry> carry_;
-  /// The GE word a packed add/subtract produced, in dynarmic's expanded one-lane-per-bit form, keyed by
-  /// the instruction that produced it — the same shape as `carry_` and for the same reason: the IR names
-  /// the *producer* in `GetGEFromOp`, so the value has to be recorded where a producer can leave it and
-  /// read where a consumer asks. Held apart from `produced_` because it is not a flag: it survives an
-  /// unrelated `ADDS` in between, and `MRS rD, CPSR` reads it out of CPSR's own bits.
-  std::vector<std::uint32_t> ge_;
   bool check_bit = false;
   /// An SVC noted by `A32CallSupervisor`, waiting to be surfaced at the block's `CheckHalt` terminal —
   /// see the two places that read it. Pending rather than immediate so the PC is already past the
@@ -2798,6 +2819,30 @@ bool BlockRunner::Step(const Inst* inst) {
         return result;
       };
       Put(inst, V{select(a.lo, b.lo), select(a.hi, b.hi)});
+      return true;
+    }
+
+    case Opcode::VectorReverseElementsInHalfGroups8:
+    case Opcode::VectorReverseElementsInWordGroups8:
+    case Opcode::VectorReverseElementsInWordGroups16:
+    case Opcode::VectorReverseElementsInLongGroups8:
+    case Opcode::VectorReverseElementsInLongGroups16:
+    case Opcode::VectorReverseElementsInLongGroups32: {
+      V a{};
+      if (!W128(inst, 0, a)) return false;
+      const unsigned bits = op == Opcode::VectorReverseElementsInLongGroups32 ? 32 :
+          (op == Opcode::VectorReverseElementsInWordGroups16 || op == Opcode::VectorReverseElementsInLongGroups16) ? 16 : 8;
+      const unsigned group = op == Opcode::VectorReverseElementsInHalfGroups8 ? 16 :
+          (op == Opcode::VectorReverseElementsInWordGroups8 || op == Opcode::VectorReverseElementsInWordGroups16) ? 32 : 64;
+      const auto reverse = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += bits) {
+          const auto lane = (word >> shift) & ((1ull << bits) - 1);
+          result |= lane << (shift ^ (group - bits));
+        }
+        return result;
+      };
+      Put(inst, V{reverse(a.lo), reverse(a.hi)});
       return true;
     }
 

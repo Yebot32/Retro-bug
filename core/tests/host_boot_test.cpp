@@ -299,6 +299,8 @@ void boots_a_scope_and_the_sibling_first(const std::string& apk) {
   const std::uint32_t h = boot.DlOpen("librbleaf.so", &why);
   CHECK_CTX(h != 0, why);
   if (h != 0) {
+    CHECK(boot.DlOpen("rbleaf", &why) == h);
+    CHECK(boot.DlOpen("missing/rbleaf", &why) == 0);
     const auto add = boot.DlSym(h, "leaf_add");
     CHECK_CTX(add.has_value(), "leaf_add not found through the handle");
     CHECK(!boot.DlSym(h, "rb_no_such_symbol").has_value());
