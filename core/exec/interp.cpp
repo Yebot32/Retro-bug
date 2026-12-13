@@ -42,6 +42,8 @@
 #include "dynarmic/common/fp/fpsr.h"
 #include "dynarmic/common/fp/op/FPRecipEstimate.h"
 #include "dynarmic/common/fp/op/FPRecipStepFused.h"
+#include "dynarmic/common/fp/op/FPRSqrtEstimate.h"
+#include "dynarmic/common/fp/op/FPRSqrtStepFused.h"
 #include "dynarmic/common/variant_util.h"
 #include "dynarmic/frontend/A32/FPSCR.h"
 #include "dynarmic/frontend/A32/PSR.h"
@@ -3154,9 +3156,12 @@ bool BlockRunner::Step(const Inst* inst) {
     // (`emit_x64_vector_floating_point.cpp:949-1010`): an unordered pair takes the default NaN, and the
     // equal case is `a & b` for max and `a | b` for min — the signed-zero rule `FpMax`/`FpMin` already
     // encode, so the equal case needs no separate branch here.
+    case Opcode::FPVectorRSqrtEstimate32:
+    case Opcode::FPVectorRSqrtStepFused32:
     case Opcode::FPVectorRecipEstimate32:
     case Opcode::FPVectorRecipStepFused32: {
-      const bool estimate = inst->GetOpcode() == Opcode::FPVectorRecipEstimate32;
+      const bool estimate = op == Opcode::FPVectorRecipEstimate32 || op == Opcode::FPVectorRSqrtEstimate32;
+      const bool sqrt = op == Opcode::FPVectorRSqrtEstimate32 || op == Opcode::FPVectorRSqrtStepFused32;
       V a{}, b{};
       std::uint8_t controlled = 0;
       if (!W128(inst, 0, a) || (!estimate && !W128(inst, 1, b)) ||
@@ -3175,8 +3180,13 @@ bool BlockRunner::Step(const Inst* inst) {
                              Dynarmic::A32::IsDoubleExtReg(source->GetArg(0).GetA32ExtRegRef());
       const unsigned lanes = is_double ? 2 : 4;
       for (unsigned i = 0; i < lanes; ++i) {
-        result[i] = estimate ? Dynarmic::FP::FPRecipEstimate(left[i], mode, status)
-                             : Dynarmic::FP::FPRecipStepFused(left[i], right[i], mode, status);
+        if (sqrt) {
+          result[i] = estimate ? Dynarmic::FP::FPRSqrtEstimate(left[i], mode, status)
+                               : Dynarmic::FP::FPRSqrtStepFused(left[i], right[i], mode, status);
+        } else {
+          result[i] = estimate ? Dynarmic::FP::FPRecipEstimate(left[i], mode, status)
+                               : Dynarmic::FP::FPRecipStepFused(left[i], right[i], mode, status);
+        }
       }
       state_.fpscr |= status.Value() & kFpStickyMask;
       Put(inst, AsBits<V>(result));

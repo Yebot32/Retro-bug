@@ -188,7 +188,7 @@ final class GameUIView: UIView {
         guard let created else {
             let text = String(cString: err)
             AppLog.write("game: create FAILED: \(text)")
-            errorLabel.text = text
+            errorLabel.text = failureMessage(text)
             return
         }
         AppLog.write("game: session created")
@@ -197,6 +197,27 @@ final class GameUIView: UIView {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
+    }
+
+    // Keep raw diagnostics in the log. The overlay has room for a reason and a way back.
+    private func failureMessage(_ text: String) -> String {
+        let reason: String
+        if text.contains("no bootstrap for") {
+            reason = "RetroBug for iOS doesn’t support this game’s engine yet."
+        } else if text.contains("no Tier I semantics") {
+            reason = "This game uses an ARM instruction the interpreter doesn’t support yet."
+        } else if text.contains("did not register UnityPlayer") {
+            reason = "This version of Unity uses a graphics interface RetroBug doesn’t support yet."
+        } else if text.contains("not a method or field ID") || text.contains("GetObjectClass: null") {
+            reason = "An Android service this game needs is missing on iOS."
+        } else if text.contains("guest memory") {
+            reason = "The game stopped after a memory access error."
+        } else if text.contains("exit_group") {
+            reason = "The game exited unexpectedly."
+        } else {
+            reason = String(text.prefix(190))
+        }
+        return reason + "\n\nReturn to the library and hold the game to share its log."
     }
 
     private var lastError = ""
@@ -209,7 +230,7 @@ final class GameUIView: UIView {
         if !text.isEmpty && text != lastError {
             lastError = text
             AppLog.write("game: error: \(text)")
-            errorLabel.text = text
+            errorLabel.text = failureMessage(text)
             bootLabel.isHidden = true
         }
         let frames = rb_ios_frame_count(s)
@@ -259,7 +280,7 @@ final class GameUIView: UIView {
         } else {
             let text = String(cString: err)
             AppLog.write("game: start FAILED: \(text)")
-            errorLabel.text = text
+            errorLabel.text = failureMessage(text)
         }
     }
 
