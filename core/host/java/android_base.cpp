@@ -24,6 +24,30 @@ std::u16string U(const std::string& s) { return std::u16string(s.begin(), s.end(
 
 std::string Narrow(const std::u16string& s) { return std::string(s.begin(), s.end()); }
 
+// Java strings are UTF-16. Encode complete code points, replacing an isolated surrogate like String.getBytes.
+std::string EncodeUtf8(const std::u16string& input) {
+  std::string result;
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    std::uint32_t cp = input[i];
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.size() &&
+        input[i + 1] >= 0xdc00 && input[i + 1] <= 0xdfff) {
+      cp = 0x10000 + ((cp - 0xd800) << 10) + input[++i] - 0xdc00;
+    } else if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = '?';
+    }
+    if (cp < 128) {
+      result.push_back(static_cast<char>(cp));
+      continue;
+    }
+    const unsigned extra = cp < 0x800 ? 1 : cp < 0x10000 ? 2 : 3;
+    const unsigned lead = extra == 1 ? 0xc0 : extra == 2 ? 0xe0 : 0xf0;
+    result.push_back(static_cast<char>(lead | (cp >> (6 * extra))));
+    for (unsigned j = extra; j > 0; --j)
+      result.push_back(static_cast<char>(0x80 | ((cp >> (6 * (j - 1))) & 63)));
+  }
+  return result;
+}
+
 std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes) {
   std::u16string result;
   result.reserve(bytes.size());
@@ -265,14 +289,14 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  });
   j.DefineMethod("java/lang/String", "getBytes", "()[B", false,
                  [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
-                   const std::string utf8 = Narrow(f.StringOf(self));
+                   const std::string utf8 = EncodeUtf8(f.StringOf(self));
                    const Ref bytes = f.NewArray('B', static_cast<std::int32_t>(utf8.size()), 0, 0);
                    if (bytes != 0 && !utf8.empty()) f.SetArrayRegion('B', bytes, 0, static_cast<std::int32_t>(utf8.size()), utf8.data());
                    return static_cast<std::uint64_t>(bytes);
                  });
   j.DefineMethod("java/lang/String", "getBytes", "(Ljava/lang/String;)[B", false,
                  [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
-                   const std::string utf8 = Narrow(f.StringOf(self));
+                   const std::string utf8 = EncodeUtf8(f.StringOf(self));
                    const Ref bytes = f.NewArray('B', static_cast<std::int32_t>(utf8.size()), 0, 0);
                    if (bytes != 0 && !utf8.empty()) f.SetArrayRegion('B', bytes, 0, static_cast<std::int32_t>(utf8.size()), utf8.data());
                    return static_cast<std::uint64_t>(bytes);
@@ -446,6 +470,27 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   });
   j.DefineMethod("android/os/SystemClock", "setCurrentTimeMillis", "(J)Z", true,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(1); });
+
+  // Unity requests Uri.encode even when no Android browser is installed.
+  j.DefineClass("android/net/Uri", "java/lang/Object");
+  j.DefineMethod("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava& f, int, const auto& args) -> Ref {
+    if (args.empty() || !args[0]) return 0;
+    const auto bytes = EncodeUtf8(f.StringOf(f.ObjectOf(static_cast<Ref>(args[0]))));
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : bytes) {
+      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+          (c && std::strchr("_-!.~'()*", c))) {
+        out.push_back(static_cast<char>(c));
+      } else {
+        out.push_back('%');
+        out.push_back(hex[c >> 4]);
+        out.push_back(hex[c & 15]);
+      }
+    }
+    return f.NewString(U(out));
+  });
 
   // ---- android/os/Build and Build$VERSION: what a game reads to pick a quality tier.
   j.DefineClass("android/os/Build", "java/lang/Object");

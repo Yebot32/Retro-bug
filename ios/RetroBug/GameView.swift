@@ -21,8 +21,9 @@ struct GameView: View {
             let width = geometry.size.width
             let height = geometry.size.height
             let gameWidth = portrait && width > height ? height * height / width : width
+            let overrideScale = UserDefaults.standard.double(forKey: "scale." + apk.lastPathComponent)
             GameSurface(apk: apk, lib: lib, performanceOverlay: performanceOverlay,
-                        renderScale: renderScale, runtimeJit: runtimeJit)
+                        renderScale: overrideScale > 0 ? overrideScale : renderScale, runtimeJit: runtimeJit)
                 .frame(width: gameWidth, height: height)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)

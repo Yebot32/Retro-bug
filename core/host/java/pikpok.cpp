@@ -67,6 +67,11 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env) {
   // exist with the same names and shapes; their bodies (the game's Java) do not run here, and the
   // answers below are what the shell can honestly give: the locale, that this is a tablet, the uptime
   // the engine times its animation with, and no stored values (the game's own preferences are not here).
+  // A Wi-Fi iPad has no cellular carrier. Turbo FAST expects a string even when offline.
+  java.DefineClass("com/pikpok/SIFCarrierDetect", "java/lang/Object");
+  java.DefineMethod("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;", true,
+                    [](TableJava& f, int, const std::vector<std::uint64_t>&) { return NewString(f, ""); });
+
   java.DefineClass("com/pikpok/Natives", "java/lang/Object");
   java.DefineMethod("com/pikpok/Natives", "GetDefaultLocale", "()Ljava/lang/String;", true,
                     [](TableJava& f, int, const std::vector<std::uint64_t>&) { return NewString(f, "en"); });

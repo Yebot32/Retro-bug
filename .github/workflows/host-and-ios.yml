@@ -159,7 +159,7 @@ jobs:
           submodules: recursive
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       # Configures and builds the engine archive, generates the Xcode project and packages Payload/*.app.
       # Signing is off: the artifact is for AltStore/SideStore/a personal team to sign.
