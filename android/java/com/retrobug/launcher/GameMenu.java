@@ -49,7 +49,8 @@ final class GameMenu {
     private final GameSettings settings;
     private final Dialog dialog;
     private final FrameLayout content;
-    private View headerView;
+    private final ScrollView detailPanel;
+    private TextView more;
     private final android.content.ComponentCallbacks configCallbacks;
     private TextView details;
     private final TextView[] tabViews = new TextView[TABS.length];
@@ -64,23 +65,28 @@ final class GameMenu {
         this.library = library;
         this.store = store;
         this.settings = store.get(g.packageName);
-        dialog = new Dialog(c, android.R.style.Theme_Holo_Dialog_NoActionBar);
+        dialog = new Dialog(c, android.R.style.Theme_Material_Dialog_NoActionBar);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(HoloTheme.PANEL);
-        headerView = header(art);
-        root.addView(headerView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, headerHeight()));
+        root.setBackground(HoloTheme.rect(HoloTheme.BG, 24, c));
+        root.setClipToOutline(true);
+        root.addView(header(art), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         details = HoloTheme.text(c, "", 13, HoloTheme.TEXT_2, android.graphics.Typeface.MONOSPACE);
         int dp16 = HoloTheme.dp(c, 16);
         details.setPadding(HoloTheme.dp(c, 20), dp16, HoloTheme.dp(c, 20), dp16);
         details.setBackgroundColor(HoloTheme.BG);
-        details.setVisibility(View.GONE);
+
         details.setTextIsSelectable(true);
-        root.addView(details);
+
         root.addView(tabs());
         content = new FrameLayout(c);
         root.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        detailPanel = new ScrollView(c);
+        detailPanel.addView(details);
+        detailPanel.setVisibility(View.GONE);
+        root.addView(detailPanel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         dialog.setContentView(root);
         select(0);
         applyWindowSize();
@@ -98,46 +104,54 @@ final class GameMenu {
         });
     }
 
-    private int headerHeight() {
-        int sh = c.getResources().getDisplayMetrics().heightPixels;
-        return Math.max(HoloTheme.dp(c, 200), (int) (sh * 0.88f * 0.38f));
-    }
-
     private void applyWindowSize() {
-        if (headerView != null) {
-            ViewGroup.LayoutParams lp = headerView.getLayoutParams();
-            if (lp != null) {
-                lp.height = headerHeight();
-                headerView.setLayoutParams(lp);
-            }
-        }
         Window w = dialog.getWindow();
         if (w == null) return;
-        w.setBackgroundDrawable(new ColorDrawable(HoloTheme.PANEL));
+        w.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
         int sw = c.getResources().getDisplayMetrics().widthPixels, sh = c.getResources().getDisplayMetrics().heightPixels;
-        w.setLayout(Math.min((int) (sw * 0.94f), HoloTheme.dp(c, 760)), (int) (sh * 0.88f));
+        w.setLayout(Math.min((int) (sw * 0.94f), HoloTheme.dp(c, 680)), (int) (sh * 0.90f));
     }
 
     // ------------------------------------------------------------------ header (the game's page)
 
     private View header(ArtCache art) {
-        FrameLayout h = new FrameLayout(c);
+        final LinearLayout col = new LinearLayout(c);
+        final LinearLayout row = new LinearLayout(c);
+        final LinearLayout buttons = new LinearLayout(c);
+        col.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout h = new FrameLayout(c) {
+            @Override protected void onMeasure(int width, int height) {
+                // An APK backdrop can be thousands of pixels tall. Only the controls size the header.
+                boolean compact = MeasureSpec.getSize(width) >= HoloTheme.dp(c, 560)
+                        && MeasureSpec.getSize(height) < HoloTheme.dp(c, 420);
+                col.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams info = (LinearLayout.LayoutParams) row.getLayoutParams();
+                info.width = compact ? 0 : LayoutParams.MATCH_PARENT;
+                info.weight = compact ? 1 : 0;
+                buttons.getLayoutParams().width = compact ? HoloTheme.dp(c, 234) : LayoutParams.MATCH_PARENT;
+                row.setPaddingRelative(row.getPaddingStart(), row.getPaddingTop(), compact ? 0 : HoloTheme.dp(c, 16),
+                        compact ? HoloTheme.dp(c, 10) : 0);
+                col.measure(width, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(col.getMeasuredHeight(), MeasureSpec.EXACTLY));
+            }
+        };
         final ImageView backdrop = new ImageView(c);
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
         backdrop.setBackgroundColor(0xFF000000);
         h.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         View shade = new View(c);
-        shade.setBackgroundColor(0x99000000);  // dimmed so the title reads over any art
+        shade.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{0xc51e203d, 0xdd28213d, HoloTheme.BG}));
         h.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         art.backdrop(game, new Consumer<Bitmap>() {
             @Override public void accept(Bitmap b) { if (b != null) backdrop.setImageBitmap(b); }  // softened by ArtCache
         });
 
-        LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        int p = HoloTheme.dp(c, 20);
-        row.setPadding(p, HoloTheme.dp(c, 64), p, p);
+        int p = HoloTheme.dp(c, 16);
+        row.setPadding(p, HoloTheme.dp(c, 12), p, 0);
         final ImageView icon = new ImageView(c);
         art.icon(game, new Consumer<Bitmap>() {
             @Override public void accept(Bitmap b) {
@@ -145,21 +159,31 @@ final class GameMenu {
                 else icon.setImageResource(android.R.drawable.sym_def_app_icon);
             }
         });
-        int is = HoloTheme.dp(c, 72);
+        int is = HoloTheme.dp(c, 56);
         row.addView(icon, new LinearLayout.LayoutParams(is, is));
         LinearLayout titles = new LinearLayout(c);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(HoloTheme.dp(c, 16), 0, HoloTheme.dp(c, 12), 0);
-        titles.addView(HoloTheme.text(c, game.label, 24, HoloTheme.TEXT, HoloTheme.LIGHT));
+        TextView name = HoloTheme.text(c, game.label.replaceAll("(?<=[a-z])(?=[A-Z])", "\u200B"), 20, HoloTheme.TEXT, HoloTheme.MEDIUM);
+        name.setMaxLines(2);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(name);
         titles.addView(HoloTheme.text(c, stateLine(), 13, HoloTheme.TEXT_2, HoloTheme.REGULAR));
-        TextView more = HoloTheme.text(c, "Details", 13, HoloTheme.accent(c), HoloTheme.MEDIUM);
-        more.setAllCaps(false);
-        more.setPadding(0, HoloTheme.dp(c, 8), HoloTheme.dp(c, 8), HoloTheme.dp(c, 4));
+        more = HoloTheme.buttonView(c, "Details", false);
+        more.setPadding(HoloTheme.dp(c, 6), 0, HoloTheme.dp(c, 6), 0);
         more.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleDetails(); }
         });
-        titles.addView(more);
+
         row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = HoloTheme.barAction(c, "×");
+        close.setTextSize(24);
+        close.setPadding(0, 0, 0, 0);
+        close.setContentDescription("Close game menu");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { dialog.dismiss(); }
+        });
+        row.addView(close, new LinearLayout.LayoutParams(HoloTheme.dp(c, 48), HoloTheme.dp(c, 48)));
         TextView action = HoloTheme.buttonView(c, actionLabel(), true);
         action.setEnabled(game.state != Game.State.CONVERTING && game.state != Game.State.UNREADABLE);
         action.setOnClickListener(new View.OnClickListener() {
@@ -170,35 +194,34 @@ final class GameMenu {
                 library.tap(current != null ? current : game);
             }
         });
-        boolean narrow = c.getResources().getConfiguration().screenWidthDp < 600;
-        View bottom = row;
-        if (narrow) {
-            // A phone in portrait: the action goes under the title, full width, so the name keeps its line.
-            LinearLayout col = new LinearLayout(c);
-            col.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(p, HoloTheme.dp(c, 48), p, HoloTheme.dp(c, 12));
-            col.addView(row);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(p, 0, p, p);
-            col.addView(action, lp);
-            bottom = col;
-        } else {
-            row.addView(action);
-        }
-        h.addView(bottom, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM));
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(row);
+        buttons.setPadding(p, HoloTheme.dp(c, 12), p, HoloTheme.dp(c, 8));
+        buttons.addView(more, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        LinearLayout.LayoutParams play = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f);
+        play.leftMargin = HoloTheme.dp(c, 10);
+        buttons.addView(action, play);
+        col.addView(buttons);
+        h.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return h;
+    }
+
+    private void showDetails(boolean show) {
+        detailPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        content.setVisibility(show ? View.GONE : View.VISIBLE);
+        more.setText(show ? "Back" : "Details");
+        for (int i = 0; i < tabViews.length; i++) tabViews[i].setSelected(!show && current == i);
     }
 
     /** The Details fold: package, version, size, the 32-bit libraries, and the end of the last conversion report. */
     private void toggleDetails() {
-        if (details.getVisibility() == View.VISIBLE) {
-            details.setVisibility(View.GONE);
+        if (detailPanel.getVisibility() == View.VISIBLE) {
+            showDetails(false);
             return;
         }
         details.setText("Reading…");
-        details.setVisibility(View.VISIBLE);
+        showDetails(true);
+        detailPanel.scrollTo(0, 0);
         final File reportDir = new File(c.getExternalFilesDir(null), "repack");
         new Thread(new Runnable() {  // the APK's zip directory can be large: read off the UI thread
             @Override public void run() {
@@ -281,18 +304,18 @@ final class GameMenu {
 
     private String actionLabel() {
         switch (game.state) {
-            case READY: return "Play";
+            case READY: return "▶  Play";
             case CONVERTING: return "Getting ready";
-            default: return "Make playable";
+            default: return "Set up";
         }
     }
 
     private String stateLine() {
         switch (game.state) {
-            case READY: return "Available";
+            case READY: return "Ready to play";
             case CONVERTING: return "Getting ready…";
             case UNREADABLE: return game.reason();
-            default: return "Not available";
+            default: return "Setup needed";
         }
     }
 
@@ -301,14 +324,24 @@ final class GameMenu {
     private View tabs() {
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(HoloTheme.PANEL_RAISED);
+        int gap = HoloTheme.dp(c, 6);
+        bar.setPadding(gap, gap, gap, gap);
         for (int i = 0; i < TABS.length; i++) {
             final int k = i;
-            TextView t = HoloTheme.text(c, TABS[i], 14, HoloTheme.TEXT_2, HoloTheme.MEDIUM);
+            TextView t = HoloTheme.text(c, TABS[i], 13, HoloTheme.TEXT_2, HoloTheme.MEDIUM);
             t.setFocusable(true);
             t.setMinimumHeight(HoloTheme.dp(c, 48));
             t.setGravity(Gravity.CENTER);
-            t.setPadding(0, HoloTheme.dp(c, 14), 0, HoloTheme.dp(c, 14));
+            t.setPadding(0, gap, 0, gap);
+            int accent = i == TABS.length - 1 ? 0xffffaaa3 : HoloTheme.accent(c);
+            t.setTextColor(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_selected}, {}},
+                    new int[]{accent, HoloTheme.TEXT_2}));
+            android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_focused}, HoloTheme.card(c));
+            bg.addState(new int[]{android.R.attr.state_selected}, HoloTheme.rect(HoloTheme.PANEL_RAISED, 14, c));
+            bg.addState(new int[]{}, HoloTheme.tile(c));
+            t.setBackground(bg);
             t.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { select(k); }
             });
@@ -319,20 +352,9 @@ final class GameMenu {
     }
 
     private void select(int k) {
-        for (int i = 0; i < tabViews.length; i++) {
-            TextView t = tabViews[i];
-            boolean on = i == k;
-            t.setSelected(on);
-            t.setTextColor(on ? HoloTheme.TEXT : HoloTheme.TEXT_3);
-            // Holo's tab indicator: a 3 dp accent bar under the selected tab.
-            android.graphics.drawable.LayerDrawable bg = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
-                    HoloTheme.tile(c), new ColorDrawable(on ? HoloTheme.accent(c) : 0)});
-            bg.setLayerGravity(1, Gravity.BOTTOM | Gravity.FILL_HORIZONTAL);
-            bg.setLayerHeight(1, HoloTheme.dp(c, 3));
-            t.setBackground(bg);
-        }
-        content.removeAllViews();
         current = k;
+        showDetails(false);
+        content.removeAllViews();
         View v;
         switch (k) {
             case 0: v = settingsTab(); break;
@@ -874,7 +896,7 @@ final class GameMenu {
     }
 
     private void confirm(String title, String body, String yes, final Runnable then) {
-        new AlertDialog.Builder(c, android.R.style.Theme_Holo_Dialog)
+        new AlertDialog.Builder(c, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle(title).setMessage(body)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton(yes, new DialogInterface.OnClickListener() {
@@ -892,6 +914,9 @@ final class GameMenu {
 
     private View scroll(View v) {
         ScrollView s = new ScrollView(c);
+        int pad = HoloTheme.dp(c, 12);
+        s.setPadding(pad, 0, pad, pad);
+        s.setClipToPadding(false);
         s.addView(v);
         return s;
     }
@@ -902,6 +927,8 @@ final class GameMenu {
         r.setGravity(Gravity.CENTER_VERTICAL);
         int p = HoloTheme.dp(c, 20);
         r.setPadding(p, HoloTheme.dp(c, 14), p, HoloTheme.dp(c, 14));
+        r.setBackground(HoloTheme.rect(HoloTheme.PANEL, 16, c));
+        r.setMinimumHeight(HoloTheme.dp(c, 54));
         LinearLayout texts = new LinearLayout(c);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.addView(HoloTheme.text(c, title, 17, enabled ? HoloTheme.TEXT : HoloTheme.TEXT_3, HoloTheme.REGULAR));
@@ -913,16 +940,14 @@ final class GameMenu {
     private View divided(View row) {
         LinearLayout w = list();
         w.addView(row);
-        View d = new View(c);
-        d.setBackgroundColor(HoloTheme.DIVIDER);
-        w.addView(d, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        w.setPadding(0, 0, 0, HoloTheme.dp(c, 6));
         return w;
     }
 
     private View row(String title, String sub, boolean enabled, View.OnClickListener click) {
         LinearLayout r = rowBase(title, sub, enabled);
         if (enabled && click != null) {
-            r.setBackground(HoloTheme.tile(c));
+            r.setBackground(HoloTheme.card(c));
             r.setOnClickListener(click);
         }
         return divided(r);
@@ -934,21 +959,24 @@ final class GameMenu {
         v.setPadding(HoloTheme.dp(c, 16), 0, 0, 0);
         valueOut[0] = v;
         r.addView(v);
-        r.setBackground(HoloTheme.tile(c));
+        r.setBackground(HoloTheme.card(c));
         r.setOnClickListener(click);
         return divided(r);
     }
 
     private View switchRow(String title, String sub, boolean on, CompoundButton.OnCheckedChangeListener l) {
         LinearLayout r = rowBase(title, sub, true);
-        final Switch s = new Switch(c);
-        s.setChecked(on);
+        final Switch s = SettingsScreen.toggle(c, "", on);
+        s.setPadding(0, 0, 0, 0);
+        s.setMinimumHeight(0);
+        s.setBackground(null);
+        s.setContentDescription(title);
         s.setOnCheckedChangeListener(l);
         r.addView(s);
         r.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { s.toggle(); }
         });
-        r.setBackground(HoloTheme.tile(c));
+        r.setBackground(HoloTheme.card(c));
         return divided(r);
     }
 }

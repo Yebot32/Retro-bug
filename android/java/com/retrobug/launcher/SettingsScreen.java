@@ -46,7 +46,7 @@ final class SettingsScreen extends LinearLayout {
 
     static boolean musicEnabled(Context c) { return prefs(c).getBoolean("menu_music", true); }
 
-    private static Switch toggle(Context c, String label, boolean checked) {
+    static Switch toggle(Context c, String label, boolean checked) {
         Switch control = new Switch(new android.view.ContextThemeWrapper(c, android.R.style.Theme_Material));
         control.setText(label);
         control.setTextColor(HoloTheme.TEXT);

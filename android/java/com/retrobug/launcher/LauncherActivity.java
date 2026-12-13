@@ -138,6 +138,7 @@ public class LauncherActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (library_ != null) library_.banner.finish();
         resumed = false;
         syncMusic();
         super.onPause();
@@ -386,6 +387,9 @@ public class LauncherActivity extends Activity {
             return library_;
         }
         library_ = new LibraryScreen(this, bg_, new LibraryScreen.Host() {
+            @Override public void speaking(boolean active) {
+                if (music != null) music.setSpeaking(active);
+            }
             @Override public void addApk() { addApkOrFolder(); }
             @Override public void openSettings() { show(Screen.PREFS); }
             @Override public void pickFile(Intent i, java.util.function.Consumer<Uri> done) { LauncherActivity.this.pickFile(i, done); }

@@ -19,7 +19,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.GridView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -34,6 +33,7 @@ final class LibraryScreen extends LinearLayout {
     interface Host {
         void addApk();
         void openSettings();
+        void speaking(boolean active);
         /** A document picker; `done` gets the chosen file (not called when the player backs out). */
         void pickFile(Intent intent, Consumer<android.net.Uri> done);
         /** A picked file's display name, or null. */
@@ -58,6 +58,7 @@ final class LibraryScreen extends LinearLayout {
     private final GridView grid;
     private boolean scanning = false, rescan = false;
     private final List<Game> visible = new ArrayList<>();
+    final BugBanner banner;
     private final EditText search;
     private final TextView count, add, more;
     private String query = "";
@@ -79,11 +80,8 @@ final class LibraryScreen extends LinearLayout {
         int gap = HoloTheme.dp(c, 12);
         setPadding(gap, gap, gap, 0);
         setFocusableInTouchMode(true);
-        ImageView banner = new ImageView(c);
-        banner.setImageResource(c.getResources().getIdentifier("dusk", "drawable", c.getPackageName()));
-        banner.setContentDescription("RetroBug");
-        banner.setAdjustViewBounds(true);
-        banner.setMaxHeight(HoloTheme.dp(c, 126));
+        TextView hint = HoloTheme.text(c, "Hold a game for settings and saves", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
+        banner = new BugBanner(c, hint, host);
         LinearLayout tools = new LinearLayout(c);
         tools.setOrientation(VERTICAL);
         LinearLayout top = new LinearLayout(c) {
@@ -139,7 +137,6 @@ final class LibraryScreen extends LinearLayout {
         LayoutParams fieldParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         fieldParams.topMargin = gap;
         tools.addView(field, fieldParams);
-        TextView hint = HoloTheme.text(c, "Hold a game for settings and saves", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
         hint.setPadding(gap / 2, gap, 0, gap);
         addView(hint);
         empty = HoloTheme.text(c, "Looking for your games…", 16, HoloTheme.TEXT_2, HoloTheme.LIGHT);

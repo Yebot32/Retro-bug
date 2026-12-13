@@ -21,6 +21,15 @@ final class MenuMusic implements AudioManager.OnAudioFocusChangeListener,
     private MediaPlayer player;
     private boolean focused;
     private int position;
+    private boolean speaking;
+
+    void setSpeaking(boolean active) {
+        speaking = active;
+        if (focused && player != null) {
+            float level = speaking ? 0.16f : 0.65f;
+            player.setVolume(level, level);
+        }
+    }
 
     MenuMusic(Context context) {
         this.context = context.getApplicationContext();
@@ -51,7 +60,7 @@ final class MenuMusic implements AudioManager.OnAudioFocusChangeListener,
             }
             focused = true;
             ready.setLooping(true);
-            ready.setVolume(0.52f, 0.52f);
+            setSpeaking(speaking);
             if (position > 0) ready.seekTo(position);
             ready.start();
         } catch (RuntimeException error) {
