@@ -1,11 +1,6 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The launcher, as the Android app draws it: a Holo action bar (RetroBug, ADD APK, SETTINGS over the
-// accent underline), the app-drawer grid of game tiles at 128 dp, a long press opening the game's page,
-// a tap playing it. Imports go through UIKit's document picker (`asCopy`), and every step is written to
-// Documents/retrobug.log — a failure the user can send us, not a silent no-op. The folder is also visible
-// in Files (UIFileSharingEnabled): drop an APK into RetroBug › Games.
-
+// Pixel dusk library. Imported APKs are stored in Documents/Games for Files and USB access.
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -22,6 +17,16 @@ struct LauncherView: View {
     private enum ActiveSheet: String, Identifiable {
         case importer, importerFolder, share, update
         var id: String { rawValue }
+    }
+
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var music = LibraryMusic()
+    @AppStorage("menuMusic") private var menuMusic = true
+    @State private var query = ""
+    private var audible: Bool { menuMusic && phase == .active && playing == nil && !booting }
+    private var matches: [ImportedGame] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? games : games.filter { $0.name.localizedCaseInsensitiveContains(term) }
     }
 
     @StateObject private var holo = HoloState()
@@ -49,16 +54,8 @@ struct LauncherView: View {
         ZStack {
             Holo.bg.ignoresSafeArea()
             VStack(spacing: 0) {
-                HoloActionBar(title: "RetroBug", accent: holo.accent) {
-                    HoloBarAction(label: importsInFlight == 0 ? "Add games" : "Importing…", accent: holo.accent) {
-                        AppLog.write("picker: source asked for")
-                        addSource = true
-                    }
-                    .disabled(importsInFlight != 0)
-                    HoloBarAction(label: "Settings", accent: holo.accent) {
-                        showSettings = true
-                    }
-                }
+                LibraryHeader(query: $query, accent: holo.accent, importing: importsInFlight != 0,
+                              add: { addSource = true }, settings: { showSettings = true })
                 if games.isEmpty {
                     empty
                 } else if !booting {
@@ -98,6 +95,8 @@ struct LauncherView: View {
                             onCancel: { pendingDelete = nil })
             }
         }
+        .onChange(of: audible) { music.update($0) }
+        .onDisappear { music.update(false) }
         .preferredColorScheme(.dark)
         .overlay(alignment: .bottom) {
             if let toast = toast {
@@ -134,6 +133,7 @@ struct LauncherView: View {
                      portrait: game.url.path.withCString { rb_ios_apk_prefers_portrait($0) != 0 })
         }
         .onAppear {
+            music.update(audible)
             prepare()
         }
         .task(id: booting) {
@@ -166,9 +166,9 @@ struct LauncherView: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 4, alignment: .top)],
-                      spacing: 4) {
-                ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: 12, alignment: .top)],
+                      spacing: 12) {
+                ForEach(Array(matches.enumerated()), id: \.element.id) { index, game in
                     GameTileView(game: game, icon: icons.icon(for: game.url),
                                  accent: holo.accent, index: index,
                                  onTap: { play(game) },
@@ -176,7 +176,10 @@ struct LauncherView: View {
                         .onAppear { if game.readable { icons.load(game.url) } }
                 }
             }
-            .padding(8)
+            .padding(16)
+            if matches.isEmpty {
+                Text("No matching games").foregroundColor(Holo.text2).padding()
+            }
         }
     }
 
@@ -412,10 +415,6 @@ struct GameTileView: View {
     @State private var suppressTap = false
     @State private var shown = false
 
-    private var badge: (String, Color) {
-        game.readable ? ("IMPORTED", accent) : ("CAN'T READ THIS FILE", Holo.danger)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             Group {
@@ -434,19 +433,17 @@ struct GameTileView: View {
                 .lineLimit(2)
                 .padding(.top, 8)
 
-            Text(badge.0)
-                .font(Holo.condensed(11))
-                .kerning(0.3)
-                .foregroundColor(badge.1)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.top, 2)
+                .frame(height: 46, alignment: .top)
+            if !game.readable {
+                Text("Unreadable APK").font(Holo.medium(12)).foregroundColor(Holo.danger)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 8)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .background(pressed ? accent.opacity(0.4) : Color.clear)
+        .background(pressed ? accent.opacity(0.28) : Holo.panel)
+        .cornerRadius(18)
         .contentShape(Rectangle())
         .opacity(shown ? 1 : 0)
         .offset(y: shown ? 0 : 24)

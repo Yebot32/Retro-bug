@@ -254,6 +254,28 @@ void vector_comparisons_produce_lane_masks() {
   CHECK(in.d[7] == 0);
 }
 
+void paired_add_and_integer_extrema() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VPADDL.{u8,s8,u16,s16,u32,s32} q1..q6,q0; VMIN.S32 q7,q0,q1; VMAX.U8 q8,q0,q1; BX LR.
+  const std::uint8_t program[] = {0xb0,0xff,0xc0,0x22, 0xb0,0xff,0x40,0x42, 0xb4,0xff,0xc0,0x62,
+                                  0xb4,0xff,0x40,0x82, 0xb8,0xff,0xc0,0xa2, 0xb8,0xff,0x40,0xc2,
+                                  0x20,0xef,0x52,0xe6, 0x40,0xff,0x42,0x06, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = UINT64_MAX;
+  in.d[1] = 0x0706050403020100ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x01fe01fe01fe01feull && in.d[3] == 0x000d000900050001ull);
+  CHECK(in.d[4] == 0xfffefffefffefffeull);
+  CHECK(in.d[6] == 0x0001fffe0001fffeull);
+  CHECK(in.d[8] == 0xfffffffefffffffeull);
+  CHECK(in.d[10] == 0x1fffffffeull);
+  CHECK(in.d[12] == 0xfffffffffffffffeull);
+  CHECK(in.d[14] == UINT64_MAX && in.d[15] == in.d[3]);
+  CHECK(in.d[16] == UINT64_MAX && in.d[17] == 0x070d050903050101ull);
+}
+
 void zip_and_unzip_use_the_correct_vector_width() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -292,6 +314,7 @@ void zip_and_unzip_use_the_correct_vector_width() {
 }  // namespace
 
 int main() {
+  paired_add_and_integer_extrema();
   vshl_i32_shifts_each_lane_left();
   vshl_i32_shift_amount_masks_the_lane();
   vshl_i16_shifts_both_halves_of_the_quad();

@@ -690,21 +690,29 @@ std::uint64_t ToFixed(double rounded, bool is_signed, unsigned dst_bits, std::ui
 unsigned LaneBits(Dynarmic::IR::Opcode op) {
   using Dynarmic::IR::Opcode;
   switch (op) {
+    case Opcode::VectorMinS8: case Opcode::VectorMaxS8:
+    case Opcode::VectorMinU8: case Opcode::VectorMaxU8:
     case Opcode::VectorAdd8: case Opcode::VectorSub8: case Opcode::VectorMultiply8:
     case Opcode::VectorGreaterS8: case Opcode::VectorEqual8:
     case Opcode::VectorAbs8: case Opcode::VectorGetElement8: case Opcode::VectorSetElement8:
     case Opcode::VectorBroadcastElement8:
       return 8;
+    case Opcode::VectorMinS16: case Opcode::VectorMaxS16:
+    case Opcode::VectorMinU16: case Opcode::VectorMaxU16:
     case Opcode::VectorAdd16: case Opcode::VectorSub16: case Opcode::VectorMultiply16:
     case Opcode::VectorGreaterS16: case Opcode::VectorEqual16:
     case Opcode::VectorAbs16: case Opcode::VectorGetElement16: case Opcode::VectorSetElement16:
     case Opcode::VectorBroadcastElement16:
       return 16;
+    case Opcode::VectorMinS32: case Opcode::VectorMaxS32:
+    case Opcode::VectorMinU32: case Opcode::VectorMaxU32:
     case Opcode::VectorAdd32: case Opcode::VectorSub32: case Opcode::VectorMultiply32:
     case Opcode::VectorGreaterS32: case Opcode::VectorEqual32:
     case Opcode::VectorAbs32: case Opcode::VectorGetElement32: case Opcode::VectorSetElement32:
     case Opcode::VectorBroadcast32: case Opcode::VectorBroadcastElement32:
       return 32;
+    case Opcode::VectorMinS64: case Opcode::VectorMaxS64:
+    case Opcode::VectorMinU64: case Opcode::VectorMaxU64:
     case Opcode::VectorAdd64: case Opcode::VectorSub64: case Opcode::VectorMultiply64:
     case Opcode::VectorGreaterS64: case Opcode::VectorEqual64:
     case Opcode::VectorAbs64: case Opcode::VectorGetElement64: case Opcode::VectorSetElement64:
@@ -2756,6 +2764,66 @@ bool BlockRunner::Step(const Inst* inst) {
       V a{};
       if (!W128(inst, 0, a)) return false;
       Put(inst, V{~a.lo, ~a.hi});
+      return true;
+    }
+
+    case Opcode::VectorMinS8: case Opcode::VectorMaxS8:
+    case Opcode::VectorMinU8: case Opcode::VectorMaxU8:
+    case Opcode::VectorMinS16: case Opcode::VectorMaxS16:
+    case Opcode::VectorMinU16: case Opcode::VectorMaxU16:
+    case Opcode::VectorMinS32: case Opcode::VectorMaxS32:
+    case Opcode::VectorMinU32: case Opcode::VectorMaxU32:
+    case Opcode::VectorMinS64: case Opcode::VectorMaxS64:
+    case Opcode::VectorMinU64: case Opcode::VectorMaxU64: {
+      V a{}, b{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const unsigned bits = LaneBits(op);
+      const std::uint64_t mask = bits == 64 ? UINT64_MAX : (1ull << bits) - 1;
+      const bool sign = op == Opcode::VectorMinS8 || op == Opcode::VectorMinS16 ||
+                        op == Opcode::VectorMinS32 || op == Opcode::VectorMinS64 ||
+                        op == Opcode::VectorMaxS8 || op == Opcode::VectorMaxS16 ||
+                        op == Opcode::VectorMaxS32 || op == Opcode::VectorMaxS64;
+      const bool larger = op == Opcode::VectorMaxU8 || op == Opcode::VectorMaxU16 ||
+                          op == Opcode::VectorMaxU32 || op == Opcode::VectorMaxU64 ||
+                          op == Opcode::VectorMaxS8 || op == Opcode::VectorMaxS16 ||
+                          op == Opcode::VectorMaxS32 || op == Opcode::VectorMaxS64;
+      const auto select = [&](std::uint64_t left, std::uint64_t right) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += bits) {
+          const auto x = (left >> shift) & mask;
+          const auto y = (right >> shift) & mask;
+          const bool greater = sign ? SignedAt(x, bits) > SignedAt(y, bits) : x > y;
+          result |= (greater == larger ? x : y) << shift;
+        }
+        return result;
+      };
+      Put(inst, V{select(a.lo, b.lo), select(a.hi, b.hi)});
+      return true;
+    }
+
+    case Opcode::VectorPairedAddUnsignedWiden8: case Opcode::VectorPairedAddSignedWiden8:
+    case Opcode::VectorPairedAddUnsignedWiden16: case Opcode::VectorPairedAddSignedWiden16:
+    case Opcode::VectorPairedAddUnsignedWiden32: case Opcode::VectorPairedAddSignedWiden32: {
+      // VPADDL widens each neighbouring pair before summing. zlib uses this in Adler-32.
+      V a{};
+      if (!W128(inst, 0, a)) return false;
+      const bool sign = op == Opcode::VectorPairedAddSignedWiden8 ||
+                        op == Opcode::VectorPairedAddSignedWiden16 || op == Opcode::VectorPairedAddSignedWiden32;
+      const unsigned bits = (op == Opcode::VectorPairedAddUnsignedWiden8 || op == Opcode::VectorPairedAddSignedWiden8) ? 8 :
+                            (op == Opcode::VectorPairedAddUnsignedWiden16 || op == Opcode::VectorPairedAddSignedWiden16) ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const std::uint64_t wide = (mask << bits) | mask;
+      const auto paired = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += 2 * bits) {
+          const auto x = (word >> shift) & mask;
+          const auto y = (word >> (shift + bits)) & mask;
+          const auto sum = sign ? static_cast<std::uint64_t>(SignedAt(x, bits) + SignedAt(y, bits)) : x + y;
+          result |= (sum & wide) << shift;
+        }
+        return result;
+      };
+      Put(inst, V{paired(a.lo), paired(a.hi)});
       return true;
     }
 

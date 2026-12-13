@@ -1,10 +1,6 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The look, ported from the Android launcher's HoloTheme: the same near-black surfaces, the same four
-// Holo accents, Roboto, the 56 dp action bar with its 3 dp accent underline, flat 2 dp buttons, the
-// 40 %-accent pressed state, and the 128 dp app-drawer grid. The constants are the Android ones, because
-// "looks like the Android app" means the same values, not a palette that resembles them.
-
+// Shared Pixel Dusk colors and controls.
 import SwiftUI
 import UIKit
 
@@ -17,20 +13,20 @@ extension Color {
 }
 
 enum Holo {
-    static let bg = Color(rgb: 0x101010)
-    static let panel = Color(rgb: 0x1B1B1B)
-    static let panelRaised = Color(rgb: 0x262626)
-    static let divider = Color(rgb: 0x2A2A2A)
-    static let text = Color.white
-    static let text2 = Color(rgb: 0xB3B3B3)
-    static let text3 = Color(rgb: 0x7A7A7A)
-    static let danger = Color(rgb: 0xFF4444)
+    static let bg = Color(rgb: 0x151831)
+    static let panel = Color(rgb: 0x242947)
+    static let panelRaised = Color(rgb: 0x34395D)
+    static let divider = Color(rgb: 0x41476C)
+    static let text = Color(rgb: 0xFFF6DA)
+    static let text2 = Color(rgb: 0xD3CCE1)
+    static let text3 = Color(rgb: 0xABAAC9)
+    static let danger = Color(rgb: 0xFFAAA3)
 
-    static let accentNames = ["Holo blue", "Holo green", "Holo orange", "Holo purple"]
-    static let accents = [Color(rgb: 0x33B5E5), Color(rgb: 0x99CC00), Color(rgb: 0xFFBB33), Color(rgb: 0xAA66CC)]
+    static let accentNames = ["Leaf", "Lagoon", "Apricot", "Lilac"]
+    static let accents = [Color(rgb: 0xBBE87A), Color(rgb: 0x8FDEDA), Color(rgb: 0xFFC187), Color(rgb: 0xD9B8FF)]
 
     /// Text that reads on any of the light Holo accents, as the Android theme uses.
-    static let darkOnAccent = Color(rgb: 0x101010)
+    static let darkOnAccent = Color(rgb: 0x151831)
 
     /// Roboto, the platform family the Android launcher asks for by name. Registered through UIAppFonts;
     /// a build that misses them falls back to the system font instead of failing.
@@ -252,7 +248,7 @@ struct HoloBootScreen: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Holo.bg.ignoresSafeArea()
             ZStack {
                 Text("RetroBug")
                     .font(Holo.light(56))
