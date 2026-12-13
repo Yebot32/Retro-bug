@@ -16,12 +16,12 @@ import android.widget.TextView;
 
 /** The static wordmark costs one bitmap draw. Only a tap schedules more frames. */
 final class BugBanner extends View implements View.OnClickListener {
-    private static final String[] LINES = {"Oh, hello! You found me!", "I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time."};
+    private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time."};
     // Mouth openings sampled from each clip's amplitude in 50 ms intervals.
     private static final String[] MOUTH = {
-        "0033331133321110000002300322211000000000",
-        "002333210121000000122000112212100021110002000000000",
-        "00133201331123123211000000233300233311210101221000000000"
+        "0033331333221100000001300222201000000000",
+        "002333321000002333310330000001331012231321003321011210000000",
+        "001332013301122103110000000013330033320210000121000000000"
     };
     private static final int GREEN = 0xffb8e76a, SHADE = 0xff88bd4d, INK = 0xff24384a;
     private final Paint paint = new Paint();
