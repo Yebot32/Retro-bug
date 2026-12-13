@@ -19,9 +19,9 @@ final class BugBanner extends View implements View.OnClickListener {
     private static final String[] LINES = {"Hello!", "I exist thanks to Yebot32!", "Enjoying RetroBug? Tell a friend."};
     // Mouth openings sampled from each clip's amplitude in 50 ms intervals.
     private static final String[] MOUTH = {
-        "000021123232111000",
-        "00122200033000013210000021220232000022020023210000",
-        "001210332311320012012332000000000033122013321100000"
+        "0033333333200000000",
+        "0023320133322002331012011012100333000000003301100103321000000",
+        "0033133333223020333003333100000113332310013322100000000"
     };
     private static final int GREEN = 0xffb8e76a, SHADE = 0xff88bd4d, INK = 0xff24384a;
     private final Paint paint = new Paint();
