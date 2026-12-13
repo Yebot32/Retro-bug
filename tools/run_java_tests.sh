@@ -102,6 +102,7 @@ java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.ApkScanTest "$(to_hos
 java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.ArtPickerTest
 java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.GameSettingsTest
 java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.LibraryRulesTest
+java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.ShakeDetectorTest
 # The Data tab: OBB names for the copy, and the copy's save export/import.
 java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.ObbRulesTest
 java -cp "$(to_host "$OUT/classes")" com.retrobug.launcher.ElfRepairTest

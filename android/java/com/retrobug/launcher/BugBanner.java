@@ -7,6 +7,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.net.Uri;
@@ -15,13 +19,17 @@ import android.view.View;
 import android.widget.TextView;
 
 /** The static wordmark costs one bitmap draw. Only a tap schedules more frames. */
-final class BugBanner extends View implements View.OnClickListener {
-    private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time."};
+final class BugBanner extends View implements View.OnClickListener, SensorEventListener {
+    private static final int TAP_COUNT = 3;
+    private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time.",
+            "Whoa, whoa, whoa! Stop that!", "Stop it already!"};
     // Mouth openings sampled from each clip's amplitude in 50 ms intervals.
     private static final String[] MOUTH = {
         "0033331333221100000001300222201000000000",
         "002333321000002333310330000001331012231321003321011210000000",
-        "001332013301122103110000000013330033320210000121000000000"
+        "001332013301122103110000000013330033320210000121000000000",
+        "0001333332210133332110132333322100000003330132210000000000000000000000000000000000000001111000000000000000000000",
+        "000000013330231033333221100000000000000000000000023233013202211000000000000000000000000000000000000000000000000000"
     };
     private static final int GREEN = 0xffb8e76a, SHADE = 0xff88bd4d, INK = 0xff24384a;
     private final Paint paint = new Paint();
@@ -36,9 +44,16 @@ final class BugBanner extends View implements View.OnClickListener {
     private MediaPlayer voice;
     private int scene = -1;
     private long start;
+    private final ShakeDetector detector = new ShakeDetector();
+    private final SensorManager sensors;
+    private final Sensor accelerometer;
+    private ShakeScene shake;
+    private boolean listening, nextAngry;
 
     BugBanner(Context c, TextView caption, LibraryScreen.Host host) {
         super(c);
+        sensors = c.getSystemService(SensorManager.class);
+        accelerometer = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         this.caption = caption;
         original = caption.getText();
         this.host = host;
@@ -50,14 +65,60 @@ final class BugBanner extends View implements View.OnClickListener {
     }
 
     @Override public void onClick(View v) {
-        if (scene < 0) react(java.util.concurrent.ThreadLocalRandom.current().nextInt(LINES.length));
+        if (scene < 0) react(java.util.concurrent.ThreadLocalRandom.current().nextInt(TAP_COUNT));
+    }
+
+    private void listen(boolean enable) {
+        if (enable == listening || accelerometer == null) return;
+        detector.reset();
+        if (enable) listening = sensors.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_GAME);
+        else {
+            sensors.unregisterListener(this);
+            listening = false;
+        }
+    }
+
+    private void updateListener() {
+        listen(isAttachedToWindow() && hasWindowFocus() && isShown() && getWindowVisibility() == VISIBLE);
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        updateListener();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) finish();
+        updateListener();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE) finish();
+        updateListener();
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        if (listening) motion(event.timestamp / 1000000L, event.values[0], event.values[1], event.values[2]);
+    }
+
+    private void motion(long ms, float x, float y, float z) {
+        if (scene >= 0 || !detector.sample(ms, x, y, z)) return;
+        react(nextAngry ? 4 : 3);
+        nextAngry = !nextAngry;
     }
 
     private void react(final int choice) {
+        if (choice >= TAP_COUNT && shake == null) shake = new ShakeScene(getContext());
         scene = choice;
+        detector.reset();
         caption.setText(LINES[choice]);
         caption.setTextColor(HoloTheme.accent(getContext()));
-        beginMotion();
+        start = 0;
+        postDelayed(fallback, 350);
         if (host != null) host.speaking(true);
         try {
             voice = new MediaPlayer();
@@ -72,7 +133,7 @@ final class BugBanner extends View implements View.OnClickListener {
             voice.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override public void onPrepared(MediaPlayer mp) {
                     if (mp != voice) return;
-                    beginMotion();
+                    if (start == 0) beginMotion();
                     mp.start();
                 }
             });
@@ -85,9 +146,20 @@ final class BugBanner extends View implements View.OnClickListener {
         }
     }
 
+    private final Runnable fallback = new Runnable() {
+        @Override public void run() {
+            if (scene >= 0 && start == 0) {
+                releaseVoice();
+                beginMotion();
+            }
+        }
+    };
+
     private void beginMotion() {
+        removeCallbacks(fallback);
         start = SystemClock.uptimeMillis();
         removeCallbacks(end);
+        if (scene >= TAP_COUNT) postDelayed(nextCaption, scene == 4 ? 2310 : 4270);
         postDelayed(end, MOUTH[scene].length() * 50L + 320L);
         invalidate();
     }
@@ -100,6 +172,8 @@ final class BugBanner extends View implements View.OnClickListener {
     void finish() {
         if (scene < 0) return;
         scene = -1;
+        removeCallbacks(nextCaption);
+        removeCallbacks(fallback);
         removeCallbacks(end);
         releaseVoice();
         if (host != null) host.speaking(false);
@@ -109,6 +183,7 @@ final class BugBanner extends View implements View.OnClickListener {
     }
 
     @Override protected void onDetachedFromWindow() {
+        listen(false);
         finish();
         super.onDetachedFromWindow();
     }
@@ -116,6 +191,7 @@ final class BugBanner extends View implements View.OnClickListener {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) finish();
+        updateListener();
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -123,17 +199,24 @@ final class BugBanner extends View implements View.OnClickListener {
         c.save();
         c.translate((getWidth() - scale * 960) / 2, (getHeight() - scale * 224) / 2);
         c.scale(scale, scale);
-        c.drawBitmap(art, 0, 0, paint);
-        if (scene >= 0) {
-            int ms = (int) (SystemClock.uptimeMillis() - start);
-            int duration = MOUTH[scene].length() * 50 + 320;
-            if (ms < duration) {
+        int ms = start == 0 ? -1 : (int) (SystemClock.uptimeMillis() - start);
+        int duration = scene < 0 ? 0 : MOUTH[scene].length() * 50 + 320;
+        if (scene >= TAP_COUNT && ms >= 0 && ms < duration) {
+            shake.draw(c, scene == 4, ms, headLift(ms));
+            postInvalidateOnAnimation();
+        } else {
+            c.drawBitmap(art, 0, 0, paint);
+            if (scene >= 0 && ms >= 0 && ms < duration) {
                 drawBug(c, ms, duration);
                 postInvalidateDelayed(40);
             }
         }
         c.restore();
     }
+
+    private final Runnable nextCaption = new Runnable() {
+        @Override public void run() { caption.setText(scene == 4 ? "See what you did?" : "Sigh…"); }
+    };
 
     private final Runnable end = new Runnable() {
         @Override public void run() { finish(); }

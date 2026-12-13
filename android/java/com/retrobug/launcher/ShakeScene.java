@@ -1,0 +1,190 @@
+// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+package com.retrobug.launcher;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+
+/** Time-based animation in the original banner's 960 x 224 coordinates. */
+final class ShakeScene {
+    private static final int GREEN = 0xffb8e76a, DARK = 0xff88bd4d, INK = 0xff24384a;
+    private static final int[] LEFT = {309,373,429,477,525,589,653,709,761};
+    private final Rect[] glyphs = new Rect[8];
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Bitmap hills, word;
+    private final Path clip = new Path();
+
+    ShakeScene(Context c) {
+        hills = load(c, "scenery");
+        word = load(c, "letters");
+        clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
+        // Keep transparent padding on both sides so filtered rotation cannot sample a neighbour.
+        for (int i = 0; i < glyphs.length; i++)
+            glyphs[i] = new Rect(LEFT[i]-2, 63, LEFT[i+1]-2, i == 7 ? 179 : 155);
+    }
+
+    private static Bitmap load(Context c, String name) {
+        return BitmapFactory.decodeResource(c.getResources(),
+                c.getResources().getIdentifier(name, "drawable", c.getPackageName()));
+    }
+
+    private static float progress(float t, float from, float to) {
+        return Math.min(1f, Math.max(0f, (t - from) / (to - from)));
+    }
+
+    private static float ease(float t, float from, float to) {
+        float f = progress(t, from, to);
+        return f * f * (3 - 2 * f);
+    }
+
+    private static float sin(float x) { return (float) Math.sin(x); }
+
+    private static float arc(float t, float from, float to) {
+        float f = progress(t, from, to);
+        return 4 * f * (1 - f);
+    }
+
+    private void rect(Canvas c, float x, float y, float w, float h, int color) {
+        paint.setColor(color);
+        c.drawRect(x, y, x+w, y+h, paint);
+    }
+
+    void draw(Canvas c, boolean angry, int ms, float mouth) {
+        float t = ms * .001f;
+        float impact = angry ? 1.82f : 2.96f;
+        float hit = arc(t, impact, impact + .16f);
+        float rumble = ease(t, 0, .13f) * (1 - ease(t, angry ? .78f : 1.50f, angry ? 1.52f : 2.65f));
+        float wave = sin(26*t) + .28f*sin(49*t);
+        c.save();
+        if (rumble > 0 || hit > 0) c.clipPath(clip);
+        c.save();
+        c.translate(11*wave*rumble, 5*sin(33*t)*rumble + 6*hit);
+        float zoom = 1 + .09f*rumble + .065f*hit;
+        c.scale(zoom, zoom, 480, 112);
+        c.drawBitmap(hills, 0, 0, paint);
+        c.restore();
+
+        for (int i = 1; i < glyphs.length; i++) {
+            Rect g = glyphs[i];
+            float ripple = arc(t, impact + .038f*i, impact + .038f*i + .28f);
+            float phase = t*24 - i*.74f;
+            c.save();
+            c.translate(-5*wave*rumble, 9*rumble*sin(phase) - 8*ripple);
+            c.rotate(6*rumble*sin(phase + .9f) + 3*ripple, g.centerX(), g.centerY());
+            c.drawBitmap(word, g, g, paint);
+            c.restore();
+        }
+
+        float topple = progress(t, 1.17f, 1.82f);
+        float right = ease(t, 3.68f, 4.94f);
+        float tilt = angry ? -84*topple*topple + 84*right + 6*arc(t, 1.82f, 1.98f)
+                - 2*arc(t, 1.98f, 2.12f) + 5*arc(t, 4.94f, 5.11f) - 2*arc(t, 5.11f, 5.29f) : 0;
+        float rAngle = tilt + 7*rumble*sin(24*t);
+        float rx = 309 - 5*wave*rumble, ry = 145 + 6*rumble*sin(22*t);
+        float fall = progress(t, angry ? 1.68f : 2.48f, impact);
+        float down = fall*fall - ease(t, angry ? 3.62f : 3.36f, angry ? 4.55f : 4.09f);
+        float recovery = angry ? arc(t, 3.62f, 4.55f) : arc(t, 3.36f, 4.09f);
+        float jump = angry ? arc(t, .38f, .75f) : arc(t,.11f,.56f) + arc(t,.61f,1.03f) + arc(t,1.05f,1.62f);
+        float push = angry ? ease(t, 3.56f, 4.51f) - ease(t, 4.97f, 5.53f) : 0;
+        float sigh = angry ? 0 : arc(t, 4.31f, 5.30f);
+        float x = 245 - 8*rumble*wave - (angry ? 12 : 48)*down + 24*push - (angry ? 17*recovery : 0);
+        float y = 104 + (angry ? 43 : 46)*down - 12*jump - 9*arc(t,impact,impact+.24f)
+                - 15*recovery + 5*sigh - 4*arc(t,4.09f,4.35f)*(angry ? 0 : 1);
+        float alarm = angry ? ease(t,.08f,.26f) - ease(t,1.45f,1.72f) : 0;
+        float angle = -88*down + 10*rumble*sin(14*t) + 9*push + 5*sigh
+                + (angry ? -8*alarm : 17*arc(t,2.14f,2.57f) + 9*arc(t,4.09f,4.36f));
+        float shadow = ease(t,0,.23f) - ease(t,5.11f,5.56f);
+        paint.setColor(0x55232146);
+        paint.setAlpha((int)(80*shadow));
+        c.drawOval(x-32-12*down, 168, x+32+12*down, 177, paint);
+        paint.setAlpha(255);
+        c.save();
+        c.translate(x,y);
+        c.rotate(angle);
+        float squash = hit*.18f + .13f*sigh + .12f*arc(t,3.21f,3.62f);
+        c.translate(0,39*squash);
+        c.scale(1+.4f*squash,1-squash);
+        float flap = 85*rumble + 51*jump + 22*down + 40*recovery;
+        arm(c,-1,flap+26*rumble*sin(25*t)+46*alarm+30*push);
+        float grip = angry ? ease(t,3.42f,3.72f) - ease(t,4.98f,5.35f) : 0;
+        float swing = flap-26*rumble*sin(25*t)+80*alarm+106*push;
+        if (grip == 0) arm(c,1,swing);
+        rect(c,-24,-9,48,36,GREEN);
+        rect(c,-24,21,48,6,DARK);
+        for (int side = -1; side <= 1; side += 2) {
+            c.save();
+            c.rotate(side*(27*jump+30*recovery)+rumble*20*sin(17*t),side*12,27);
+            rect(c,side*12-6,27,12,12,GREEN);
+            rect(c,side*12-6,33,12,6,DARK);
+            c.restore();
+        }
+        c.translate(0,-mouth);
+        c.rotate(-6*rumble*sin(14*t+.7f) + 8*sigh,0,-14);
+        rect(c,-24,-27,48,12,GREEN);
+        rect(c,-18,-33,36,6,GREEN);
+        rect(c,-12,-39,6,6,GREEN);
+        rect(c,6,-39,6,6,GREEN);
+        boolean closed = hit > .1f || sigh > .46f || (t > impact && t < impact+.32f);
+        for (int side = -1; side <= 1; side += 2) {
+            float eye = side*9;
+            if (closed) rect(c,eye-5,-24,10,3,INK);
+            else rect(c,eye-3,-27,6,6,INK);
+            if (alarm > 0) {
+                c.save();
+                c.rotate(-side*28*alarm,eye,-29);
+                rect(c,eye-6,-29-3*alarm,12,4*alarm,INK);
+                c.restore();
+            }
+        }
+        c.restore();
+
+        c.save();
+        c.translate(rx-309,ry-145);
+        c.rotate(rAngle,309,145);
+        c.drawBitmap(word,glyphs[0],glyphs[0],paint);
+        c.restore();
+
+        if (grip > 0) {
+            // Interpolate the right hand from its swinging position to a moving point on the R.
+            float a = rAngle * .017453293f, shoulder = angle * .017453293f;
+            float lever = 72 - 26*right;
+            float hx = rx + lever*sin(a), hy = ry - lever*(float)Math.cos(a);
+            float ax = x + 36*(float)Math.cos(shoulder) + 3*sin(shoulder);
+            float ay = y + 36*sin(shoulder) - 3*(float)Math.cos(shoulder);
+            float rest = shoulder - swing*.017453293f;
+            float handX = ax - 15*sin(rest)*(1-grip) + (hx-ax)*grip;
+            float handY = ay + 15*(float)Math.cos(rest)*(1-grip) + (hy-ay)*grip;
+            paint.setColor(GREEN);
+            paint.setStrokeWidth(11);
+            paint.setStrokeCap(Paint.Cap.SQUARE);
+            c.drawLine(ax,ay,handX,handY,paint);
+            rect(c,handX-7,handY-7,14,14,DARK);
+            rect(c,handX-6,handY-7,12,11,GREEN);
+        }
+        float burst = progress(t,impact,impact+.46f);
+        if (burst > 0 && burst < 1) {
+            for (int i=0;i<5;i++) {
+                float dx = (i-2)*(23+24*burst);
+                float dy = 115 - (50+11*(i%2))*arc(burst,0,1) + burst*25;
+                float size = 7*(1-burst);
+                rect(c,x+dx-size,dy-size/3,2*size,2*size/3,0xffffedb6);
+                rect(c,x+dx-size/3,dy-size,2*size/3,2*size,0xffffedb6);
+            }
+        }
+        c.restore();
+    }
+
+    private void arm(Canvas c,int side,float swing) {
+        c.save();
+        c.translate(side*36,-3);
+        c.rotate(-side*swing);
+        rect(c,-6,0,12,18,GREEN);
+        rect(c,side < 0 ? 0 : -6,-6,6,6,GREEN);
+        rect(c,side < 0 ? 0 : -6,18,6,6,GREEN);
+        c.restore();
+    }
+}
