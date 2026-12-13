@@ -85,7 +85,7 @@ struct GameMenuView: View {
             }
             .frame(maxWidth: 760)
             .background(Holo.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 2))
+            .clipShape(RoundedRectangle(cornerRadius: 22))
         }
     }
 
@@ -108,7 +108,7 @@ struct GameMenuView: View {
                         .lineLimit(2)
                     Spacer(minLength: 8)
                     Button(action: onClose) {
-                        Text("CLOSE")
+                        Text("Close")
                             .font(Holo.medium(13))
                             .kerning(0.5)
                             .foregroundColor(holo.accent)
@@ -117,11 +117,11 @@ struct GameMenuView: View {
                     }
                     .buttonStyle(HoloTileButtonStyle(accent: holo.accent))
                 }
-                Text("Ready to play")
+                Text(game.readable ? "Imported APK" : "Unreadable APK")
                     .font(Holo.regular(13))
                     .foregroundColor(Holo.text2)
                 Button(action: onPlay) {
-                    Text("PLAY")
+                    Text("Play")
                 }
                 .buttonStyle(HoloSlabButtonStyle(accent: holo.accent, primary: true))
                 .frame(width: 132)

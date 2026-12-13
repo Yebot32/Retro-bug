@@ -12,6 +12,7 @@ struct SettingsView: View {
     let onBack: () -> Void
     let onShareLog: () -> Void
 
+    @AppStorage("menuMusic") private var menuMusic = true
     @State private var taps = 0
     @State private var toast: String?
     @State private var jitAvailable = false
@@ -30,7 +31,12 @@ struct SettingsView: View {
             }
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    HoloSection(title: "Look", accent: holo.accent)
+                    HoloSection(title: "Library", accent: holo.accent)
+                    HoloRow(title: "Menu music", subtitle: "Pauses while you play or leave RetroBug.",
+                            accent: holo.accent, action: { menuMusic.toggle() }) {
+                        HoloValue(text: menuMusic ? "On" : "Off", accent: holo.accent)
+                    }
+                    HoloDivider()
                     HoloRow(title: "Accent colour",
                             subtitle: "The colour of highlights, buttons and the action bar's line",
                             accent: holo.accent,
