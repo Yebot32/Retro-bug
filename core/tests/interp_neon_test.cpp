@@ -254,6 +254,23 @@ void vector_comparisons_produce_lane_masks() {
   CHECK(in.d[7] == 0);
 }
 
+void reciprocal_square_root() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VRSQRTE.F32 d1,d0; VRSQRTS.F32 d2,d0,d0; BX LR
+  const std::uint8_t program[] = {0xbb,0xff,0x80,0x15, 0x20,0xef,0x10,0x2f, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x400000003f800000ull;  // 1 and 2
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  const auto one = static_cast<std::uint32_t>(in.d[1]);
+  const auto two = in.d[1] >> 32;
+  CHECK(one >= 0x3f7f0000u && one <= 0x3f800000u);
+  CHECK(two >= 0x3f340000u && two <= 0x3f360000u);
+  CHECK(in.d[2] == 0xbf0000003f800000ull);  // (3 - x*x) / 2
+  CHECK((in.fpscr & 2u) == 0);  // padding must not raise divide-by-zero
+}
+
 void reverse_lane_groups() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -329,6 +346,7 @@ void zip_and_unzip_use_the_correct_vector_width() {
 }  // namespace
 
 int main() {
+  reciprocal_square_root();
   reverse_lane_groups();
   paired_add_and_integer_extrema();
   vshl_i32_shifts_each_lane_left();
