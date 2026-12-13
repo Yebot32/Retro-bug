@@ -16,18 +16,20 @@ import android.widget.TextView;
 
 /** The static wordmark costs one bitmap draw. Only a tap schedules more frames. */
 final class BugBanner extends View implements View.OnClickListener {
-    private static final String[] LINES = {"Hello!", "I exist thanks to Yebot32!", "Please support us if you can!"};
+    private static final String[] LINES = {"Hello!", "I exist thanks to Yebot32!", "Enjoying RetroBug? Tell a friend."};
     // Mouth openings sampled from each clip's amplitude in 50 ms intervals.
     private static final String[] MOUTH = {
-        "000013233333333320000",
-        "00033330133320000333310001323312333000033233013333200000",
-        "00000233100131333320133000002301310333323300000"
+        "000021123232111000",
+        "00122200033000013210000021220232000022020023210000",
+        "001210332311320012012332000000000033122013321100000"
     };
     private static final int GREEN = 0xffb8e76a, SHADE = 0xff88bd4d, INK = 0xff24384a;
     private final Paint paint = new Paint();
     private final Bitmap art;
     private final Rect sky = new Rect(196, 64, 202, 144);
     private final Rect stage = new Rect(202, 64, 289, 144);
+    private final Rect letterSky = new Rect(299, 64, 305, 154);
+    private final Rect letterArea = new Rect(308, 64, 366, 154);
     private final TextView caption;
     private final CharSequence original;
     private final LibraryScreen.Host host;
@@ -142,31 +144,37 @@ final class BugBanner extends View implements View.OnClickListener {
         c.drawRect(x, y, x + w, y + h, paint);
     }
 
+    // Open the existing seam under the eyes by lifting the entire head.
+    private float headLift(int ms) {
+        int frame = ms / 50;
+        return frame < MOUTH[scene].length() ? (MOUTH[scene].charAt(frame) - '0') * 2f : 0f;
+    }
+
     private void drawBug(Canvas c, int ms, int duration) {
         // Extend the adjacent vertical strip of sky behind the moving sprite.
         c.drawBitmap(art, sky, stage, paint);
         float motion = Math.min(1f, Math.min(ms / 320f, (duration - ms) / 300f));
-        int slide = scene == 2 ? Math.round(41 * motion) : 0;
+        if (scene == 2) {
+            hug(c, ms, duration);
+            return;
+        }
         int bounce = (int) (motion * (3 + 3 * Math.sin(ms * .012)));
         c.save();
-        c.translate(203 + slide, 65 - bounce);
+        c.translate(203, 65 - bounce);
         c.scale(6, 6);
+        c.save();
+        c.translate(0, -headLift(ms) / 6f);
         box(c, 3, 2, 8, 3, GREEN);
         box(c, 4, 1, 6, 1, GREEN);
         box(c, 5, 0, 1, 1, GREEN);
         box(c, 8, 0, 1, 1, GREEN);
         box(c, 5, 2, 1, 1, INK);
         box(c, 8, 2, 1, 1, INK);
-        int frame = ms / 50;
-        int mouth = frame < MOUTH[scene].length() ? MOUTH[scene].charAt(frame) - '0' : 0;
-        if (mouth > 0) {
-            paint.setColor(INK);
-            c.drawRect(6, 3.35f, 8, 3.6f + mouth * .34f, paint);
-        }
-        if (scene == 2 || scene == 0) {
+        if (scene == 0) {
             box(c, 4, 3, 1, 1, 0xffffba85);
             box(c, 9, 3, 1, 1, 0xffffba85);
         }
+        c.restore();
         box(c, 3, 6, 8, 5, GREEN);
         box(c, 3, 10, 8, 1, SHADE);
         for (int x = 4; x <= 8; x += 4) {
@@ -179,22 +187,102 @@ final class BugBanner extends View implements View.OnClickListener {
             box(c, -1, 4, 2, 3, GREEN);
             box(c, hand / 2 - 1, 3, 2, 2, GREEN);
             box(c, hand - 1, 1, 2, 3, GREEN);
-        } else if (scene == 2 && slide > 35) {
-            // Both hands wrap around the left stem of the R.
-            box(c, 1, 6, 2, 4, SHADE);
-            box(c, 2, 9, 11, 2, SHADE);
-            box(c, 2, 8, 8, 2, GREEN);
-            box(c, 10, 8, 4, 2, GREEN);
-            box(c, 11, 5, 3, 2, GREEN);
-            box(c, 13, 4, 2, 2, SHADE);
-            box(c, 13, 8, 2, 2, SHADE);
-            int y = -4 - ((ms / 180) % 3);
-            box(c, 10, y, 1, 1, 0xffffa2a6);
-            box(c, 12, y, 1, 1, 0xffffa2a6);
-            box(c, 10, y + 1, 3, 1, 0xffffa2a6);
-            box(c, 11, y + 2, 1, 1, 0xffffa2a6);
         } else box(c, 0, 6, 2, 4, GREEN);
-        if (scene != 2 || slide <= 35) box(c, 12, 6, 2, 4, GREEN);
+        box(c, 12, 6, 2, 4, GREEN);
+        c.restore();
+    }
+
+    // Move the R independently so the contact and release are visible even at phone size.
+    private void letter(Canvas c, int color) {
+        box(c, 0, 0, 2, 10, color);
+        box(c, 0, 0, 6, 2, color);
+        box(c, 5, 1, 2, 4, color);
+        box(c, 0, 5, 6, 1, color);
+        for (int i = 0; i < 4; i++) box(c, 2 + i, 6 + i, 2, 1, color);
+    }
+
+    private void hug(Canvas c, int ms, int duration) {
+        float t = Math.min(1f, Math.min(ms / 510f, (duration - ms) / 370f));
+        float reach = t * t * (3 - 2 * t);
+        float squeeze = Math.max(0, (reach - .62f) / .38f);
+        float rock = (float) Math.sin((ms - 510) * .004) * squeeze;
+        int x = 203 + Math.round(26 * reach);
+        int y = 65 - Math.round(12 * (float) Math.sin(Math.PI * reach) + 2 * rock);
+        c.drawBitmap(art, letterSky, letterArea, paint);
+        c.save();
+        c.translate(x, y);
+        // Feet and torso. Lift the outside foot while leaning into the letter.
+        box(c, 48, 63, 12, 15, SHADE);
+        box(c, 24 - Math.round(7 * squeeze), 63 - Math.round(6 * squeeze), 14, 15, SHADE);
+        box(c, 18, 36, 48, 30, GREEN);
+        box(c, 18, 61, 48, 5, SHADE);
+        int far = 72 + Math.round(51 * reach);
+        box(c, 62, 33, far - 60, 12, SHADE);
+        box(c, far, 32, 12, 26, SHADE);
+        c.save();
+        c.rotate(12 * squeeze + rock, 48, 36);
+        c.translate(6 * squeeze, -headLift(ms));
+        box(c, 18, 12, 48, 19, GREEN);
+        box(c, 24, 6, 36, 6, GREEN);
+        box(c, 30, 0, 6, 6, GREEN);
+        box(c, 48, 0, 6, 6, GREEN);
+        for (int eye = 30; eye <= 48; eye += 18) {
+            if (squeeze > .5f) {
+                box(c, eye - 2, 16, 10, 3, INK);
+                box(c, eye, 13, 6, 3, INK);
+            } else box(c, eye, 12, 6, 6, INK);
+            box(c, eye - 1, 21, 7, 4, 0xffffac89);
+        }
+        c.restore();
+        c.restore();
+
+        c.save();
+        c.translate(309 - 8 * squeeze, 65);
+        c.rotate(-8 * squeeze + rock, 0, 80);
+        c.scale(8, 8);
+        c.translate(0, 1);
+        letter(c, 0xff282142);
+        c.translate(0, -1);
+        letter(c, 0xfffff6d9);
+        c.restore();
+
+        c.save();
+        c.translate(x, y);
+        // The near arm curls up across the front. The far hand curls back around the opposite edge.
+        int wrist = 5 + Math.round(75 * reach);
+        int handY = 48 - Math.round(16 * squeeze);
+        // Three overlapping stepped segments, with a dark outline against the green torso.
+        for (int pass = 0; pass < 2; pass++) {
+            int edge = pass == 0 ? 3 : 0;
+            int arm = pass == 0 ? INK : GREEN;
+            int elbow = 6 + Math.round(26 * reach);
+            int lift = Math.round(12 * squeeze);
+            box(c, 5 - edge, 35 - edge, 12 + 2 * edge, 19 + 2 * edge, arm);
+            box(c, 8 - edge, 44 - edge, elbow + 6 + 2 * edge, 11 + 2 * edge, arm);
+            box(c, elbow - edge, 47 - edge, Math.max(10, wrist - elbow + 2 - lift) + 2 * edge,
+                    11 + 2 * edge, arm);
+            box(c, wrist - lift - edge, handY + 6 - edge, lift + 8 + 2 * edge,
+                    51 - handY + 2 * edge, arm);
+            box(c, wrist - edge, handY - edge, 16 + 2 * edge, 13 + 2 * edge, arm);
+        }
+        box(c, wrist + 3, handY - 3, 8, 4, GREEN);
+        box(c, wrist + 9, handY + 6, 7, 2, SHADE);
+        if (squeeze > 0) {
+            int palm = far - Math.round(17 * squeeze);
+            box(c, palm, 21, far - palm + 11, 19, INK);
+            box(c, palm + 3, 24, far - palm + 5, 13, GREEN);
+            box(c, palm + 6, 21, 9, 4, GREEN);
+            box(c, palm + 3, 30, 8, 2, SHADE);
+        }
+        if (squeeze > .5f) {
+            int top = -18 - Math.round(4 * rock);
+            int pink = 0xffff9ca9;
+            box(c, 52, top, 8, 5, pink);
+            box(c, 64, top, 8, 5, pink);
+            box(c, 52, top + 5, 20, 5, pink);
+            box(c, 56, top + 10, 12, 4, pink);
+            box(c, 60, top + 14, 4, 4, pink);
+        }
         c.restore();
     }
 }
