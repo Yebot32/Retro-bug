@@ -122,34 +122,40 @@ public class LauncherActivity extends Activity {
     private Screen screen_ = Screen.HOME;
     private String reportTitle_ = "";
 
+    private MenuMusic music;
+    private boolean resumed;
+
+    private void syncMusic() {
+        if (music == null) return;
+        if (resumed && screen_ != Screen.RUN && SettingsScreen.musicEnabled(this)) music.start();
+        else music.stop();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        syncMusic();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        syncMusic();
+        super.onPause();
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(HoloTheme.PANEL);
-        getWindow().setNavigationBarColor(0xFF000000);
+        getWindow().setStatusBarColor(HoloTheme.BG);
+        getWindow().setNavigationBarColor(HoloTheme.BG);
         boolean scripted = diagnosticsAllowed() && getIntent() != null && getIntent().getExtras() != null
                 && !getIntent().getExtras().isEmpty();
+        if (!scripted) music = new MenuMusic(this);
+        show(Screen.HOME);
         if (saved == null && !scripted) {
-            // A player's start: the boot animation over the library, which is already scanning under it; the animation
-            // lifts off when it ends. Scripted starts (`-e ...`) skip it.
-            final android.widget.FrameLayout stack = new android.widget.FrameLayout(this);
-            stack.addView(library());
-            final View[] boot = new View[1];
-            boot[0] = new BootScreen(this, new Runnable() {
-                @Override public void run() {
-                    boot[0].animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
-                        @Override public void run() { stack.removeView(boot[0]); }
-                    });
-                }
-            });
-            stack.addView(boot[0]);
-            screen_ = Screen.HOME;
-            setContentView(stack);
             ReleaseUpdate.check(this, new ReleaseUpdate.Visibility() {
                 @Override public boolean canShow() { return screen_ == Screen.HOME && hasWindowFocus(); }
             });
-        } else {
-            show(Screen.HOME);
         }
         /*
          * An unattended run, so that a test does not depend on tapping the right pixel.
@@ -332,6 +338,7 @@ public class LauncherActivity extends Activity {
 
     private void show(Screen which) {
         screen_ = which;
+        syncMusic();
         View next;
         switch (which) {
             case HOME: next = library(); break;
@@ -383,6 +390,7 @@ public class LauncherActivity extends Activity {
         return new SettingsScreen(this, new SettingsScreen.Host() {
             @Override public void back() { show(Screen.HOME); }
             @Override public void openDeveloper() { show(Screen.DEV); }
+            @Override public void musicChanged() { syncMusic(); }
             @Override public void restyle() { show(Screen.PREFS); }
         });
     }
@@ -1194,7 +1202,7 @@ public class LauncherActivity extends Activity {
     /// The add button asks for a file or a folder first: restoring a library is tens of APKs in one
     /// folder, and picking them one at a time is not a workflow.
     private void addApkOrFolder() {
-        new android.app.AlertDialog.Builder(this)
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Add games")
                 .setItems(new CharSequence[]{"APK file", "Folder of APKs"},
                         new android.content.DialogInterface.OnClickListener() {

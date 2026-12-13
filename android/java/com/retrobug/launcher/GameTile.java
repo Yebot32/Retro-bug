@@ -20,6 +20,9 @@ final class GameTile extends LinearLayout {
     private final ProgressBar ring;
     private final TextView name, badge;
     Game game;
+    private int lastAccent;
+    private static final java.util.regex.Pattern WORD_BREAK =
+            java.util.regex.Pattern.compile("(?<=[a-z])(?=[A-Z])");
 
     GameTile(Context c) {
         super(c);
@@ -27,7 +30,7 @@ final class GameTile extends LinearLayout {
         setGravity(Gravity.CENTER_HORIZONTAL);
         int pad = HoloTheme.dp(c, 8);
         setPadding(pad, HoloTheme.dp(c, 14), pad, HoloTheme.dp(c, 12));
-        setBackground(HoloTheme.tile(c));
+
         FrameLayout art = new FrameLayout(c);
         icon = new ImageView(c);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -40,20 +43,25 @@ final class GameTile extends LinearLayout {
         addView(art, new LayoutParams(size, size));
         name = HoloTheme.text(c, "", 14, HoloTheme.TEXT, HoloTheme.REGULAR);
         name.setGravity(Gravity.CENTER);
-        name.setMaxLines(2);
+        name.setLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         lp.topMargin = HoloTheme.dp(c, 8);
         addView(name, lp);
-        badge = HoloTheme.text(c, "", 11, HoloTheme.TEXT_3, HoloTheme.CONDENSED);
+        badge = HoloTheme.text(c, "", 13, HoloTheme.TEXT_3, HoloTheme.MEDIUM);
         badge.setGravity(Gravity.CENTER);
-        badge.setAllCaps(true);
+        badge.setMinLines(1);
         addView(badge, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
     void bind(Game g) {
+        if (game != g) name.setText(WORD_BREAK.matcher(g.label).replaceAll("\u200B"));
         game = g;
-        name.setText(g.label);
+        int accent = HoloTheme.accent(getContext());
+        if (accent != lastAccent) {
+            setBackground(HoloTheme.card(getContext()));
+            lastAccent = accent;
+        }
         update();
     }
 
@@ -69,7 +77,7 @@ final class GameTile extends LinearLayout {
         icon.setAlpha(game.state == Game.State.CONVERTING ? 0.35f : 1f);
         switch (game.state) {
             case READY:
-                badge.setText("Available");
+                badge.setText("▶  Play");
                 badge.setTextColor(HoloTheme.accent(c));
                 break;
             case CONVERTING:
@@ -78,10 +86,10 @@ final class GameTile extends LinearLayout {
                 break;
             case UNREADABLE:
                 badge.setText(game.why != null ? "Can't play here" : "Can't read this file");
-                badge.setTextColor(0xFFFF4444);
+                badge.setTextColor(0xFFFFAB9B);
                 break;
             default:
-                badge.setText("Not available");
+                badge.setText("Set up");
                 badge.setTextColor(HoloTheme.TEXT_3);
                 break;
         }

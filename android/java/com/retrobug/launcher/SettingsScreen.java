@@ -25,10 +25,11 @@ final class SettingsScreen extends LinearLayout {
         void openDeveloper();
         /** The accent changed: the screens are rebuilt in it. */
         void restyle();
+        void musicChanged();
     }
 
     static final String[] SHOW = {"both", "installed", "added"};
-    static final String[] SHOW_LABELS = {"Installed games and added APKs", "Installed games only", "Added APKs only"};
+    static final String[] SHOW_LABELS = {"All games", "Installed", "Added APKs"};
     private static final String OVERLAY = "performance_overlay";
 
     static String libraryShows(Context c) {
@@ -42,6 +43,27 @@ final class SettingsScreen extends LinearLayout {
     static boolean performanceOverlay(Context c) { return prefs(c).getBoolean(OVERLAY, false); }
 
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("ui", Context.MODE_PRIVATE); }
+
+    static boolean musicEnabled(Context c) { return prefs(c).getBoolean("menu_music", true); }
+
+    private static Switch toggle(Context c, String label, boolean checked) {
+        Switch control = new Switch(new android.view.ContextThemeWrapper(c, android.R.style.Theme_Material));
+        control.setText(label);
+        control.setTextColor(HoloTheme.TEXT);
+        control.setTextSize(17);
+        int pad = HoloTheme.dp(c, 18);
+        control.setPadding(pad, 0, pad, 0);
+        control.setMinimumHeight(HoloTheme.dp(c, 54));
+        control.setSwitchPadding(HoloTheme.dp(c, 8));
+        control.setBackground(HoloTheme.card(c));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        control.setThumbTintList(new android.content.res.ColorStateList(states,
+                new int[]{HoloTheme.accent(c), HoloTheme.TEXT_2}));
+        control.setTrackTintList(new android.content.res.ColorStateList(states,
+                new int[]{HoloTheme.pressed(c), HoloTheme.DIVIDER}));
+        control.setChecked(checked);
+        return control;
+    }
 
     private final Host host;
     private int taps = 0;
@@ -59,12 +81,14 @@ final class SettingsScreen extends LinearLayout {
         LinearLayout list = new LinearLayout(c);
         list.setOrientation(VERTICAL);
         ScrollView scroll = new ScrollView(c);
+        int inset = HoloTheme.dp(c, 12);
+        list.setPadding(inset, 0, inset, inset);
         scroll.addView(list);
         addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        list.addView(header(c, "Look"));
+        list.addView(header(c, "Personalise"));
         final TextView accentValue = value(c, HoloTheme.ACCENT_NAMES[HoloTheme.accentIndex(c)]);
-        list.addView(row(c, "Accent colour", "The colour of highlights, buttons and the action bar's line", accentValue,
+        list.addView(row(c, "Accent colour", "Tap to change the highlight colour", accentValue,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
                         int next = (HoloTheme.accentIndex(c) + 1) % HoloTheme.ACCENTS.length;
@@ -72,9 +96,22 @@ final class SettingsScreen extends LinearLayout {
                         host.restyle();
                     }
                 }));
+        Switch music = toggle(c, "Menu music", musicEnabled(c));
+        music.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton button, boolean enabled) {
+                prefs(c).edit().putBoolean("menu_music", enabled).apply();
+                host.musicChanged();
+            }
+        });
+        list.addView(music);
+        TextView help = HoloTheme.text(c, "Stops when you open a game or leave RetroBug.",
+                13, HoloTheme.TEXT_2, HoloTheme.REGULAR);
+        int padding = HoloTheme.dp(c, 10);
+        help.setPadding(padding, padding, padding, 0);
+        list.addView(help);
         list.addView(header(c, "Library"));
         final TextView showValue = value(c, SHOW_LABELS[indexOf(libraryShows(c))]);
-        list.addView(row(c, "Library shows", null, showValue, new OnClickListener() {
+        list.addView(row(c, "Show in library", null, showValue, new OnClickListener() {
             @Override public void onClick(View v) {
                 int next = (indexOf(libraryShows(c)) + 1) % SHOW.length;
                 prefs(c).edit().putString("show", SHOW[next]).apply();
@@ -82,13 +119,7 @@ final class SettingsScreen extends LinearLayout {
             }
         }));
         list.addView(header(c, "Gameplay"));
-        Switch overlay = new Switch(c);
-        overlay.setText("Performance overlay");
-        overlay.setTextColor(HoloTheme.TEXT);
-        overlay.setTextSize(17);
-        int padding = HoloTheme.dp(c, 20);
-        overlay.setPadding(padding, HoloTheme.dp(c, 14), padding, HoloTheme.dp(c, 8));
-        overlay.setChecked(performanceOverlay(c));
+        Switch overlay = toggle(c, "Performance overlay", performanceOverlay(c));
         overlay.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(CompoundButton button, boolean enabled) {
                 prefs(c).edit().putBoolean(OVERLAY, enabled).apply();
@@ -98,12 +129,11 @@ final class SettingsScreen extends LinearLayout {
         TextView overlayHelp = HoloTheme.text(c,
                 "Shows FPS, translation speed and CPU mode in supported games. Restart the game to apply.",
                 13, HoloTheme.TEXT_2, HoloTheme.REGULAR);
-        overlayHelp.setPadding(padding, 0, padding, HoloTheme.dp(c, 8));
+        overlayHelp.setPadding(padding, padding, padding, HoloTheme.dp(c, 8));
         list.addView(overlayHelp);
 
         list.addView(header(c, "About"));
-        list.addView(row(c, "RetroBug", "Plays 32-bit Android games on 64-bit phones by running their ARM code in an emulator, "
-                + "while Android runs the rest of the game as usual.", null, null));
+        list.addView(row(c, "RetroBug", "Play classic 32-bit Android games on a 64-bit phone or tablet.", null, null));
         String version = "1";
         try {
             version = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
@@ -152,21 +182,10 @@ final class SettingsScreen extends LinearLayout {
         return 0;
     }
 
-    /** A Holo section header: the accent, small caps, with the accent rule under it. */
     private static View header(Context c, String title) {
-        TextView t = HoloTheme.text(c, title, 14, HoloTheme.accent(c), HoloTheme.MEDIUM);
-        t.setAllCaps(true);
-        int p = HoloTheme.dp(c, 20);
-        t.setPadding(p, HoloTheme.dp(c, 24), p, HoloTheme.dp(c, 6));
-        LinearLayout w = new LinearLayout(c);
-        w.setOrientation(VERTICAL);
-        w.addView(t);
-        View rule = new View(c);
-        rule.setBackgroundColor((HoloTheme.accent(c) & 0x00FFFFFF) | 0x88000000);
-        LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, HoloTheme.dp(c, 1));
-        lp.setMargins(HoloTheme.dp(c, 16), 0, HoloTheme.dp(c, 16), 0);
-        w.addView(rule, lp);
-        return w;
+        TextView t = HoloTheme.text(c, title, 16, HoloTheme.accent(c), HoloTheme.MEDIUM);
+        t.setPadding(HoloTheme.dp(c, 8), HoloTheme.dp(c, 20), 0, HoloTheme.dp(c, 8));
+        return t;
     }
 
     private static TextView value(Context c, String s) {
@@ -190,6 +209,10 @@ final class SettingsScreen extends LinearLayout {
     private static View row(Context c, String title, String sub, TextView value, OnClickListener click) {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(HORIZONTAL);
+        LayoutParams rowParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = HoloTheme.dp(c, 4);
+        r.setLayoutParams(rowParams);
+        r.setBackground(HoloTheme.rect(HoloTheme.PANEL, 16, c));
         r.setGravity(Gravity.CENTER_VERTICAL);
         int p = HoloTheme.dp(c, 20);
         r.setPadding(p, HoloTheme.dp(c, 14), p, HoloTheme.dp(c, 14));
@@ -200,7 +223,8 @@ final class SettingsScreen extends LinearLayout {
         r.addView(texts, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (value != null) r.addView(value);
         if (click != null) {
-            r.setBackground(HoloTheme.tile(c));
+            r.setBackground(HoloTheme.card(c));
+            r.setFocusable(true);
             r.setOnClickListener(click);
         }
         return r;

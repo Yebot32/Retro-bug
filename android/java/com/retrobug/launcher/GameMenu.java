@@ -1,7 +1,7 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // A game's menu, opened by a long press on its tile. The header is the game's page: its best artwork from inside the
-// APK, dimmed and softened, with the icon, title and the one action a tap would take. Below it, five Holo tabs —
+// APK, dimmed and softened, with the icon, title and the one action a tap would take. Below it, five tabs —
 // Settings (per game), Mods and Patches (empty until M6 fills them), Data (the OBB, save export and import), Delete
 // (the converted copy, or the added APK; the original installed game is never touched).
 package com.retrobug.launcher;
@@ -74,7 +74,7 @@ final class GameMenu {
         details = HoloTheme.text(c, "", 13, HoloTheme.TEXT_2, android.graphics.Typeface.MONOSPACE);
         int dp16 = HoloTheme.dp(c, 16);
         details.setPadding(HoloTheme.dp(c, 20), dp16, HoloTheme.dp(c, 20), dp16);
-        details.setBackgroundColor(0xFF151515);
+        details.setBackgroundColor(HoloTheme.BG);
         details.setVisibility(View.GONE);
         details.setTextIsSelectable(true);
         root.addView(details);
@@ -153,7 +153,7 @@ final class GameMenu {
         titles.addView(HoloTheme.text(c, game.label, 24, HoloTheme.TEXT, HoloTheme.LIGHT));
         titles.addView(HoloTheme.text(c, stateLine(), 13, HoloTheme.TEXT_2, HoloTheme.REGULAR));
         TextView more = HoloTheme.text(c, "Details", 13, HoloTheme.accent(c), HoloTheme.MEDIUM);
-        more.setAllCaps(true);
+        more.setAllCaps(false);
         more.setPadding(0, HoloTheme.dp(c, 8), HoloTheme.dp(c, 8), HoloTheme.dp(c, 4));
         more.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleDetails(); }
@@ -301,11 +301,12 @@ final class GameMenu {
     private View tabs() {
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(0xFF222222);
+        bar.setBackgroundColor(HoloTheme.PANEL_RAISED);
         for (int i = 0; i < TABS.length; i++) {
             final int k = i;
             TextView t = HoloTheme.text(c, TABS[i], 14, HoloTheme.TEXT_2, HoloTheme.MEDIUM);
-            t.setAllCaps(true);
+            t.setFocusable(true);
+            t.setMinimumHeight(HoloTheme.dp(c, 48));
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, HoloTheme.dp(c, 14), 0, HoloTheme.dp(c, 14));
             t.setOnClickListener(new View.OnClickListener() {
@@ -321,6 +322,7 @@ final class GameMenu {
         for (int i = 0; i < tabViews.length; i++) {
             TextView t = tabViews[i];
             boolean on = i == k;
+            t.setSelected(on);
             t.setTextColor(on ? HoloTheme.TEXT : HoloTheme.TEXT_3);
             // Holo's tab indicator: a 3 dp accent bar under the selected tab.
             android.graphics.drawable.LayerDrawable bg = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
@@ -715,7 +717,7 @@ final class GameMenu {
 
     private View section(String title) {
         TextView t = HoloTheme.text(c, title, 14, HoloTheme.accent(c), HoloTheme.MEDIUM);
-        t.setAllCaps(true);
+        t.setAllCaps(false);
         t.setPadding(HoloTheme.dp(c, 20), HoloTheme.dp(c, 20), HoloTheme.dp(c, 20), HoloTheme.dp(c, 6));
         return t;
     }
