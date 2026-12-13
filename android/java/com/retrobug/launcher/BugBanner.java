@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -22,22 +21,17 @@ import android.widget.TextView;
 final class BugBanner extends View implements View.OnClickListener, SensorEventListener {
     private static final int TAP_COUNT = 3;
     private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time.",
-            "Whoa, whoa, whoa! Stop that!", "Stop it already!"};
+            "Hey! Stop shaking me. I mean it.", "I said stop!"};
     // Mouth openings sampled from each clip's amplitude in 50 ms intervals.
     private static final String[] MOUTH = {
-        "0033331333221100000001300222201000000000",
-        "002333321000002333310330000001331012231321003321011210000000",
-        "001332013301122103110000000013330033320210000121000000000",
-        "0001333332210133332110132333322100000003330132210000000000000000000000000000000000000001111000000000000000000000",
-        "000000013330231033333221100000000000000000000000023233013202211000000000000000000000000000000000000000000000000000"
+        "00333311333211000000012102222110000000000",
+        "0033333210000013333103310000003310022323210022110102100000000",
+        "0013320133010222032100000000033310033311210000211000000000",
+        "0000333310003310113202211000000033333332011000000000000000000000000000000000000000000000000000000000000000000000",
+        "000033003320002321100000000000000000000000000233010133221000133103200110000000000000000000000000000000000000000000"
     };
-    private static final int GREEN = 0xffb8e76a, SHADE = 0xff88bd4d, INK = 0xff24384a;
-    private final Paint paint = new Paint();
+    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Bitmap art;
-    private final Rect sky = new Rect(196, 64, 202, 144);
-    private final Rect stage = new Rect(202, 64, 289, 144);
-    private final Rect letterSky = new Rect(299, 64, 305, 154);
-    private final Rect letterArea = new Rect(308, 64, 366, 154);
     private final TextView caption;
     private final CharSequence original;
     private final LibraryScreen.Host host;
@@ -47,7 +41,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
     private final ShakeDetector detector = new ShakeDetector();
     private final SensorManager sensors;
     private final Sensor accelerometer;
-    private ShakeScene shake;
+    private BannerScene animation;
     private boolean listening, nextAngry;
 
     BugBanner(Context c, TextView caption, LibraryScreen.Host host) {
@@ -112,7 +106,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
     }
 
     private void react(final int choice) {
-        if (choice >= TAP_COUNT && shake == null) shake = new ShakeScene(getContext());
+        if (animation == null) animation = new BannerScene(getContext());
         scene = choice;
         detector.reset();
         caption.setText(LINES[choice]);
@@ -159,7 +153,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         removeCallbacks(fallback);
         start = SystemClock.uptimeMillis();
         removeCallbacks(end);
-        if (scene >= TAP_COUNT) postDelayed(nextCaption, scene == 4 ? 2310 : 4270);
+        if (scene >= TAP_COUNT) postDelayed(nextCaption, scene == 4 ? 2250 : 4270);
         postDelayed(end, MOUTH[scene].length() * 50L + 320L);
         invalidate();
     }
@@ -201,171 +195,32 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         c.scale(scale, scale);
         int ms = start == 0 ? -1 : (int) (SystemClock.uptimeMillis() - start);
         int duration = scene < 0 ? 0 : MOUTH[scene].length() * 50 + 320;
-        if (scene >= TAP_COUNT && ms >= 0 && ms < duration) {
-            shake.draw(c, scene == 4, ms, headLift(ms));
-            postInvalidateOnAnimation();
+        if (ms > 0 && ms < duration) {
+            if (scene >= TAP_COUNT) animation.draw(c, scene == 4, ms, headLift(ms));
+            else animation.tap(c, scene, ms, duration, headLift(ms));
         } else {
             c.drawBitmap(art, 0, 0, paint);
-            if (scene >= 0 && ms >= 0 && ms < duration) {
-                drawBug(c, ms, duration);
-                postInvalidateDelayed(40);
-            }
         }
+        if (scene >= 0 && start != 0 && ms < duration) postInvalidateOnAnimation();
         c.restore();
     }
 
     private final Runnable nextCaption = new Runnable() {
-        @Override public void run() { caption.setText(scene == 4 ? "See what you did?" : "Sigh…"); }
+        @Override public void run() { caption.setText(scene == 4 ? "Next time, you fix it." : "Sigh…"); }
     };
 
     private final Runnable end = new Runnable() {
         @Override public void run() { finish(); }
     };
 
-    private void box(Canvas c, int x, int y, int w, int h, int color) {
-        paint.setColor(color);
-        c.drawRect(x, y, x + w, y + h, paint);
-    }
-
-    // Open the existing seam under the eyes by lifting the entire head.
+    // Interpolate adjacent 50 ms speech samples at the display refresh rate.
     private float headLift(int ms) {
-        int frame = ms / 50;
-        return frame < MOUTH[scene].length() ? (MOUTH[scene].charAt(frame) - '0') * 2f : 0f;
-    }
-
-    private void drawBug(Canvas c, int ms, int duration) {
-        // Extend the adjacent vertical strip of sky behind the moving sprite.
-        c.drawBitmap(art, sky, stage, paint);
-        float motion = Math.min(1f, Math.min(ms / 320f, (duration - ms) / 300f));
-        if (scene == 2) {
-            hug(c, ms, duration);
-            return;
-        }
-        int bounce = (int) (motion * (3 + 3 * Math.sin(ms * .012)));
-        c.save();
-        c.translate(203, 65 - bounce);
-        c.scale(6, 6);
-        c.save();
-        c.translate(0, -headLift(ms) / 6f);
-        box(c, 3, 2, 8, 3, GREEN);
-        box(c, 4, 1, 6, 1, GREEN);
-        box(c, 5, 0, 1, 1, GREEN);
-        box(c, 8, 0, 1, 1, GREEN);
-        box(c, 5, 2, 1, 1, INK);
-        box(c, 8, 2, 1, 1, INK);
-        if (scene == 0) {
-            box(c, 4, 3, 1, 1, 0xffffba85);
-            box(c, 9, 3, 1, 1, 0xffffba85);
-        }
-        c.restore();
-        box(c, 3, 6, 8, 5, GREEN);
-        box(c, 3, 10, 8, 1, SHADE);
-        for (int x = 4; x <= 8; x += 4) {
-            box(c, x, 11, 2, 2, GREEN);
-            box(c, x, 12, 2, 1, SHADE);
-        }
-        if (scene == 0 && motion > .3f) {
-            int hand = (int) Math.round(2 * Math.sin(ms * .018));
-            box(c, 0, 6, 3, 2, GREEN);
-            box(c, -1, 4, 2, 3, GREEN);
-            box(c, hand / 2 - 1, 3, 2, 2, GREEN);
-            box(c, hand - 1, 1, 2, 3, GREEN);
-        } else box(c, 0, 6, 2, 4, GREEN);
-        box(c, 12, 6, 2, 4, GREEN);
-        c.restore();
-    }
-
-    // Move the R independently so the contact and release are visible even at phone size.
-    private void letter(Canvas c, int color) {
-        box(c, 0, 0, 2, 10, color);
-        box(c, 0, 0, 6, 2, color);
-        box(c, 5, 1, 2, 4, color);
-        box(c, 0, 5, 6, 1, color);
-        for (int i = 0; i < 4; i++) box(c, 2 + i, 6 + i, 2, 1, color);
-    }
-
-    private void hug(Canvas c, int ms, int duration) {
-        float t = Math.min(1f, Math.min(ms / 510f, (duration - ms) / 370f));
-        float reach = t * t * (3 - 2 * t);
-        float squeeze = Math.max(0, (reach - .62f) / .38f);
-        float rock = (float) Math.sin((ms - 510) * .004) * squeeze;
-        int x = 203 + Math.round(26 * reach);
-        int y = 65 - Math.round(12 * (float) Math.sin(Math.PI * reach) + 2 * rock);
-        c.drawBitmap(art, letterSky, letterArea, paint);
-        c.save();
-        c.translate(x, y);
-        // Feet and torso. Lift the outside foot while leaning into the letter.
-        box(c, 48, 63, 12, 15, SHADE);
-        box(c, 24 - Math.round(7 * squeeze), 63 - Math.round(6 * squeeze), 14, 15, SHADE);
-        box(c, 18, 36, 48, 30, GREEN);
-        box(c, 18, 61, 48, 5, SHADE);
-        int far = 72 + Math.round(51 * reach);
-        box(c, 62, 33, far - 60, 12, SHADE);
-        box(c, far, 32, 12, 26, SHADE);
-        c.save();
-        c.rotate(12 * squeeze + rock, 48, 36);
-        c.translate(6 * squeeze, -headLift(ms));
-        box(c, 18, 12, 48, 19, GREEN);
-        box(c, 24, 6, 36, 6, GREEN);
-        box(c, 30, 0, 6, 6, GREEN);
-        box(c, 48, 0, 6, 6, GREEN);
-        for (int eye = 30; eye <= 48; eye += 18) {
-            if (squeeze > .5f) {
-                box(c, eye - 2, 16, 10, 3, INK);
-                box(c, eye, 13, 6, 3, INK);
-            } else box(c, eye, 12, 6, 6, INK);
-            box(c, eye - 1, 21, 7, 4, 0xffffac89);
-        }
-        c.restore();
-        c.restore();
-
-        c.save();
-        c.translate(309 - 8 * squeeze, 65);
-        c.rotate(-8 * squeeze + rock, 0, 80);
-        c.scale(8, 8);
-        c.translate(0, 1);
-        letter(c, 0xff282142);
-        c.translate(0, -1);
-        letter(c, 0xfffff6d9);
-        c.restore();
-
-        c.save();
-        c.translate(x, y);
-        // The near arm curls up across the front. The far hand curls back around the opposite edge.
-        int wrist = 5 + Math.round(75 * reach);
-        int handY = 48 - Math.round(16 * squeeze);
-        // Three overlapping stepped segments, with a dark outline against the green torso.
-        for (int pass = 0; pass < 2; pass++) {
-            int edge = pass == 0 ? 3 : 0;
-            int arm = pass == 0 ? INK : GREEN;
-            int elbow = 6 + Math.round(26 * reach);
-            int lift = Math.round(12 * squeeze);
-            box(c, 5 - edge, 35 - edge, 12 + 2 * edge, 19 + 2 * edge, arm);
-            box(c, 8 - edge, 44 - edge, elbow + 6 + 2 * edge, 11 + 2 * edge, arm);
-            box(c, elbow - edge, 47 - edge, Math.max(10, wrist - elbow + 2 - lift) + 2 * edge,
-                    11 + 2 * edge, arm);
-            box(c, wrist - lift - edge, handY + 6 - edge, lift + 8 + 2 * edge,
-                    51 - handY + 2 * edge, arm);
-            box(c, wrist - edge, handY - edge, 16 + 2 * edge, 13 + 2 * edge, arm);
-        }
-        box(c, wrist + 3, handY - 3, 8, 4, GREEN);
-        box(c, wrist + 9, handY + 6, 7, 2, SHADE);
-        if (squeeze > 0) {
-            int palm = far - Math.round(17 * squeeze);
-            box(c, palm, 21, far - palm + 11, 19, INK);
-            box(c, palm + 3, 24, far - palm + 5, 13, GREEN);
-            box(c, palm + 6, 21, 9, 4, GREEN);
-            box(c, palm + 3, 30, 8, 2, SHADE);
-        }
-        if (squeeze > .5f) {
-            int top = -18 - Math.round(4 * rock);
-            int pink = 0xffff9ca9;
-            box(c, 52, top, 8, 5, pink);
-            box(c, 64, top, 8, 5, pink);
-            box(c, 52, top + 5, 20, 5, pink);
-            box(c, 56, top + 10, 12, 4, pink);
-            box(c, 60, top + 14, 4, 4, pink);
-        }
-        c.restore();
+        String samples = MOUTH[scene];
+        int i = ms / 50;
+        if (i >= samples.length()) return 0;
+        float a = samples.charAt(i) - '0';
+        float b = i + 1 < samples.length() ? samples.charAt(i+1) - '0' : 0;
+        float f = ms % 50 / 50f;
+        return 2f * (a + (b-a)*f*f*(3-2*f));
     }
 }

@@ -10,7 +10,7 @@ import android.graphics.Path;
 import android.graphics.Rect;
 
 /** Time-based animation in the original banner's 960 x 224 coordinates. */
-final class ShakeScene {
+final class BannerScene {
     private static final int GREEN = 0xffb8e76a, DARK = 0xff88bd4d, INK = 0xff24384a;
     private static final int[] LEFT = {309,373,429,477,525,589,653,709,761};
     private final Rect[] glyphs = new Rect[8];
@@ -18,7 +18,7 @@ final class ShakeScene {
     private final Bitmap hills, word;
     private final Path clip = new Path();
 
-    ShakeScene(Context c) {
+    BannerScene(Context c) {
         hills = load(c, "scenery");
         word = load(c, "letters");
         clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
@@ -53,16 +53,108 @@ final class ShakeScene {
         c.drawRect(x, y, x+w, y+h, paint);
     }
 
+    /** All three taps start and finish in the exact pixel pose of the idle logo. */
+    void tap(Canvas c, int scene, int ms, int duration, float mouth) {
+        float t = ms * .001f, left = (duration - ms) * .001f;
+        float active = ease(t,0,.36f) * ease(left,0,.42f);
+        boolean hug = scene == 2;
+        float reach = hug ? ease(t,0,.65f) * ease(left,0,.67f) : 0;
+        float hold = ease(reach,.50f,1);
+        float rock = sin((t-.65f)*4)*hold;
+        float wave = scene == 0 ? ease(t,0,.43f)*ease(left,0,.51f) : 0;
+        float nod = active * sin(t*7);
+        float x = 245 + 26*reach;
+        float y = 104 - 10*sin(reach*3.14159265f) - 2*rock - 2*nod;
+        c.drawBitmap(hills,0,0,paint);
+        for (int i=1; i<glyphs.length; i++) c.drawBitmap(word,glyphs[i],glyphs[i],paint);
+
+        c.save();
+        c.translate(x,y);
+        // The far arm reaches behind the letter before the near hand curls around it.
+        c.save();
+        c.translate(51*reach,0);
+        arm(c,1,hold*12);
+        c.restore();
+        rect(c,20,-6,16+51*reach,10,(0x00ffffff & DARK) | ((int)(255*reach)<<24));
+        rect(c,-24,-9,48,36,GREEN);
+        rect(c,-24,21,48,6,DARK);
+        for (int side=-1; side<=1; side+=2) {
+            c.save();
+            if (side < 0) c.rotate(34*hold,-12,27);
+            rect(c,side*12-6,27,12,12,GREEN);
+            rect(c,side*12-6,33,12,6,DARK);
+            c.restore();
+        }
+        c.save();
+        c.translate(6*hold,-mouth);
+        c.rotate(12*hold + rock + (hug ? 0 : 3*nod),6,-3);
+        rect(c,-24,-27,48,12,GREEN);
+        rect(c,-18,-33,36,6,GREEN);
+        rect(c,-12,-39,6,6,GREEN);
+        rect(c,6,-39,6,6,GREEN);
+        for (int side=-1; side<=1; side+=2) {
+            float eye = side*9;
+            rect(c,eye-3,-27,6,6-3*hold,INK);
+            if (hold>0) rect(c,eye-5*hold,-24,10*hold,3*hold,INK);
+            float blush = hug ? hold : wave;
+            rect(c,side*15-3,-21,6,4,((int)(255*blush)<<24) | 0x00ffba85);
+        }
+        c.restore();
+        c.restore();
+
+        c.save();
+        paint.setAlpha(255); // The cheek fade must never change the opacity of the wordmark.
+        c.translate(-8*hold,0);
+        c.rotate(-8*hold+rock,309,145);
+        c.drawBitmap(word,glyphs[0],glyphs[0],paint);
+        c.restore();
+
+        c.save();
+        c.translate(x,y);
+        if (!hug) {
+            // Raise the same arm that waves, then lower it along the reverse arc.
+            arm(c,-1,wave*(141 + 22*sin(14*t)));
+        } else {
+            // Bend at the elbow as the forearm comes across the front of the R.
+            float elbowX = -36+32*reach, elbowY = 7+9*reach;
+            float handX = -36+84*reach, handY = 9-11*hold;
+            paint.setStrokeWidth(12);
+            paint.setStrokeCap(Paint.Cap.SQUARE);
+            paint.setColor(GREEN);
+            c.drawLine(-36,3,elbowX,elbowY,paint);
+            c.drawLine(elbowX,elbowY,handX,handY,paint);
+            rect(c,-36,-9,6,6,GREEN);
+            rect(c,handX,handY+6,6,6,GREEN);
+            if (hold>0) {
+                float a = hold*hold;
+                int outline = ((int)(255*a)<<24) | (INK & 0xffffff);
+                int hand = ((int)(255*a)<<24) | (GREEN & 0xffffff);
+                rect(c,37,-12,21,19,outline);
+                rect(c,40,-9,15,13,hand);
+                rect(c,65,-18,28,19,outline);
+                rect(c,68,-15,22,13,hand);
+                float top = -57 - 5*rock;
+                int pink = ((int)(255*a)<<24) | 0x00ff9ca9;
+                rect(c,10,top,8,5,pink);
+                rect(c,22,top,8,5,pink);
+                rect(c,10,top+5,20,5,pink);
+                rect(c,14,top+10,12,4,pink);
+                rect(c,18,top+14,4,4,pink);
+            }
+        }
+        c.restore();
+    }
+
     void draw(Canvas c, boolean angry, int ms, float mouth) {
-        float t = ms * .001f;
+        float t = Math.max(0, ms - 12) * .001f;
         float impact = angry ? 1.82f : 2.96f;
         float hit = arc(t, impact, impact + .16f);
-        float rumble = ease(t, 0, .13f) * (1 - ease(t, angry ? .78f : 1.50f, angry ? 1.52f : 2.65f));
-        float wave = sin(26*t) + .28f*sin(49*t);
+        float rumble = ease(t, 0, .23f) * (1 - ease(t, angry ? .78f : 1.50f, angry ? 1.52f : 2.65f));
+        float wave = sin(20*t) + .18f*sin(32*t);
         c.save();
         if (rumble > 0 || hit > 0) c.clipPath(clip);
         c.save();
-        c.translate(11*wave*rumble, 5*sin(33*t)*rumble + 6*hit);
+        c.translate(11*wave*rumble, 5*sin(24*t)*rumble + 6*hit);
         float zoom = 1 + .09f*rumble + .065f*hit;
         c.scale(zoom, zoom, 480, 112);
         c.drawBitmap(hills, 0, 0, paint);
@@ -71,7 +163,7 @@ final class ShakeScene {
         for (int i = 1; i < glyphs.length; i++) {
             Rect g = glyphs[i];
             float ripple = arc(t, impact + .038f*i, impact + .038f*i + .28f);
-            float phase = t*24 - i*.74f;
+            float phase = t*19 - i*.74f;
             c.save();
             c.translate(-5*wave*rumble, 9*rumble*sin(phase) - 8*ripple);
             c.rotate(6*rumble*sin(phase + .9f) + 3*ripple, g.centerX(), g.centerY());
@@ -83,7 +175,7 @@ final class ShakeScene {
         float right = ease(t, 3.68f, 4.94f);
         float tilt = angry ? -84*topple*topple + 84*right + 6*arc(t, 1.82f, 1.98f)
                 - 2*arc(t, 1.98f, 2.12f) + 5*arc(t, 4.94f, 5.11f) - 2*arc(t, 5.11f, 5.29f) : 0;
-        float rAngle = tilt + 7*rumble*sin(24*t);
+        float rAngle = tilt + 7*rumble*sin(19*t);
         float rx = 309 - 5*wave*rumble, ry = 145 + 6*rumble*sin(22*t);
         float fall = progress(t, angry ? 1.68f : 2.48f, impact);
         float down = fall*fall - ease(t, angry ? 3.62f : 3.36f, angry ? 4.55f : 4.09f);
@@ -128,11 +220,11 @@ final class ShakeScene {
         rect(c,-18,-33,36,6,GREEN);
         rect(c,-12,-39,6,6,GREEN);
         rect(c,6,-39,6,6,GREEN);
-        boolean closed = hit > .1f || sigh > .46f || (t > impact && t < impact+.32f);
+        float blink = ease(t,impact-.045f,impact+.04f) - ease(t,impact+.27f,impact+.38f);
+        float closed = Math.max(blink,ease(sigh,.24f,.58f));
         for (int side = -1; side <= 1; side += 2) {
             float eye = side*9;
-            if (closed) rect(c,eye-5,-24,10,3,INK);
-            else rect(c,eye-3,-27,6,6,INK);
+            rect(c,eye-3-2*closed,-27+3*closed,6+4*closed,6-3*closed,INK);
             if (alarm > 0) {
                 c.save();
                 c.rotate(-side*28*alarm,eye,-29);
@@ -170,7 +262,7 @@ final class ShakeScene {
             for (int i=0;i<5;i++) {
                 float dx = (i-2)*(23+24*burst);
                 float dy = 115 - (50+11*(i%2))*arc(burst,0,1) + burst*25;
-                float size = 7*(1-burst);
+                float size = 7*(1-burst)*ease(burst,0,.12f);
                 rect(c,x+dx-size,dy-size/3,2*size,2*size/3,0xffffedb6);
                 rect(c,x+dx-size/3,dy-size,2*size/3,2*size,0xffffedb6);
             }
