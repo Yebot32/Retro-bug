@@ -148,8 +148,7 @@ public class LauncherActivity extends Activity {
         super.onCreate(saved);
         getWindow().setStatusBarColor(HoloTheme.BG);
         getWindow().setNavigationBarColor(HoloTheme.BG);
-        boolean scripted = diagnosticsAllowed() && getIntent() != null && getIntent().getExtras() != null
-                && !getIntent().getExtras().isEmpty();
+        boolean scripted = diagnosticsAllowed() && isDiagnosticLaunch(getIntent());
         if (!scripted) music = new MenuMusic(this);
         show(Screen.HOME);
         if (saved == null && !scripted) {
@@ -332,6 +331,15 @@ public class LauncherActivity extends Activity {
 
     /// The `-e` paths (stage/repack/run/bootcheck/...) exist for the tools. They are honoured only in a debuggable
     /// build: the activity is exported, and a release build must not let any caller repack or run a game for it.
+    private static boolean isDiagnosticLaunch(Intent intent) {
+        // Home launchers can supply their own extras on an ordinary icon tap.
+        if (intent == null) return false;
+        for (String key : new String[]{"shimcheck", "stage", "unstage", "repack", "stubcheck", "bootcheck", "run"}) {
+            if (intent.getStringExtra(key) != null) return true;
+        }
+        return false;
+    }
+
     private boolean diagnosticsAllowed() {
         return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }

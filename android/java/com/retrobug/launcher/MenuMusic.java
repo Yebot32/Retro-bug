@@ -51,7 +51,7 @@ final class MenuMusic implements AudioManager.OnAudioFocusChangeListener,
             }
             focused = true;
             ready.setLooping(true);
-            ready.setVolume(0.26f, 0.26f);
+            ready.setVolume(0.52f, 0.52f);
             if (position > 0) ready.seekTo(position);
             ready.start();
         } catch (RuntimeException error) {
