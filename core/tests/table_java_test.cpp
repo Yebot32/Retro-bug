@@ -157,6 +157,9 @@ void context_and_activity_answer() {
   CHECK_CTX(r.StringArg(parent) == "/data/com.test.game", r.StringArg(parent));
   const auto app = static_cast<TableJava::Ref>(r.CallVirtual(activity, "getApplicationContext", "()Landroid/content/Context;"));
   CHECK_CTX(app != 0 && r.java.IsSameObject(app, activity), "getApplicationContext is not the activity");
+  CHECK(r.CallVirtual(activity, "getContentResolver", "()Landroid/content/ContentResolver;") != 0);
+  const auto storage = r.CallStatic("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;");
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(storage)) == "mounted");
   CHECK(r.CallVirtual(activity, "getAssets", "()Landroid/content/res/AssetManager;") != 0);
 }
 

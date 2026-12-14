@@ -271,6 +271,24 @@ void reciprocal_square_root() {
   CHECK((in.fpscr & 2u) == 0);  // padding must not raise divide-by-zero
 }
 
+void widening_products_and_pair_sums() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VMULL.{u16,s16,u32,s8} q1..q4,d0,d1; VPADD.I32 d10,d0,d1; BX LR.
+  const std::uint8_t program[] = {0x90,0xff,0x01,0x2c, 0x90,0xef,0x01,0x4c,
+                                  0xa0,0xff,0x01,0x6c, 0x80,0xef,0x01,0x8c, 0x20,0xef,0x11,0xab, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = UINT64_MAX;
+  in.d[1] = 0x0004000300020001ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x0001fffe0000ffffull && in.d[3] == 0x0003fffc0002fffdull);
+  CHECK(in.d[4] == 0xfffffffeffffffffull && in.d[5] == 0xfffffffcfffffffdull);
+  CHECK(in.d[6] == 0xffffffffull * 0x20001 && in.d[7] == 0xffffffffull * 0x40003);
+  CHECK(in.d[8] == 0x0000fffe0000ffffull && in.d[9] == 0x0000fffc0000fffdull);
+  CHECK(in.d[10] == 0x00060004fffffffeull);
+}
+
 void reverse_lane_groups() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -347,6 +365,7 @@ void zip_and_unzip_use_the_correct_vector_width() {
 
 int main() {
   reciprocal_square_root();
+  widening_products_and_pair_sums();
   reverse_lane_groups();
   paired_add_and_integer_extrema();
   vshl_i32_shifts_each_lane_left();

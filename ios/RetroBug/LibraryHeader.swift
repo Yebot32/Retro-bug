@@ -1,6 +1,7 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 import SwiftUI
 import AVFoundation
+import UIKit
 
 final class LibraryMusic: ObservableObject {
     private var player: AVAudioPlayer?
@@ -25,6 +26,12 @@ final class LibraryMusic: ObservableObject {
 }
 
 struct LibraryHeader: View {
+    private static let landscape: UIImage? = {
+        let image = UIImage(named: "LibraryLandscape")
+        AppLog.write(image == nil ? "library: missing banner image" : "library: banner loaded")
+        return image
+    }()
+
     @Binding var query: String
     let accent: Color
     let importing: Bool
@@ -36,8 +43,15 @@ struct LibraryHeader: View {
     var body: some View {
         VStack(spacing: 12) {
             if height != .compact && !searching {
-                Image("dusk").resizable().interpolation(.none).scaledToFit()
-                    .frame(maxHeight: 136).accessibilityLabel("RetroBug")
+                if let landscape = Self.landscape {
+                    Image(uiImage: landscape).renderingMode(.original).resizable()
+                        .interpolation(.none).aspectRatio(960.0 / 224.0, contentMode: .fit)
+                        .frame(maxWidth: 584, maxHeight: 136)
+                        .accessibilityLabel("RetroBug")
+                } else {
+                    Text("RetroBug").font(.system(size: 36, weight: .bold, design: .rounded))
+                        .foregroundColor(Holo.text)
+                }
             }
             HStack(spacing: 10) {
                 HStack {
