@@ -17,6 +17,6 @@ namespace rb::java {
 
 /// Defines `com/pikpok/MabActivity` (an `android/app/Activity` subclass) and its path getters. Call after
 /// the base profile.
-void InstallPikPok(TableJava& java, const AndroidEnv& env);
+void InstallPikPok(TableJava& java, const AndroidEnv& env, int density_dpi = 160);
 
 }  // namespace rb::java

@@ -120,7 +120,9 @@ void clocks_come_from_the_supplied_functions() {
 
 void strings_behave() {
   Rig r;
-  rb::java::InstallPikPok(r.java, rb::java::AndroidEnv{});
+  rb::java::InstallPikPok(r.java, rb::java::AndroidEnv{}, 320);
+  const auto mab = r.java.NewInstance("com/pikpok/MabActivity");
+  CHECK(r.CallVirtual(mab, "GetScreenDPI", "()I") == 320);
   const auto carrier = r.CallStatic("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;");
   CHECK(carrier != 0 && r.StringArg(static_cast<TableJava::Ref>(carrier)).empty());
   const auto uri = r.java.NewString(u"x /+~\u00e9\U0001f41e");

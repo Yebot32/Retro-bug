@@ -647,7 +647,7 @@ bool RbIosSession::Boot(std::string* err) {
     rb::java::InstallCocos2dx(*java, env);
     rb::java::InstallDlgl(*java, env);
     rb::java::InstallBlockyroads(*java, env);
-    rb::java::InstallPikPok(*java, env);
+    rb::java::InstallPikPok(*java, env, self->display_density);
     rb::java::InstallHalfbrick(*java, env.model, env.manufacturer, env.package_name,
                                self->apk_identity.version_name, env.sdk_int);
     java->DefineMethod("com/halfbrick/mortar/HBSupport", "GetUUID", "()Ljava/lang/String;", true,

@@ -36,6 +36,10 @@ on:
       - '*.txt'
   workflow_dispatch:
     inputs:
+      intel_checks:
+        description: Use Intel macOS for host tests and iOS cross-compilation when ARM runners are busy
+        type: boolean
+        default: false
       skip_ipa:
         description: Run host tests and the iOS compile check without packaging an IPA
         type: boolean
@@ -94,7 +98,7 @@ jobs:
   darwin-host:
     name: macOS host — platform seam + boot compile + layering
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -133,7 +137,7 @@ jobs:
   ios-compile:
     name: iOS — the same core compiles for arm64
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
