@@ -722,15 +722,19 @@ unsigned LaneBits(Dynarmic::IR::Opcode op) {
       return 64;
     case Opcode::VectorBroadcast8: return 8;
     case Opcode::VectorBroadcast16: return 16;
+    case Opcode::VectorArithmeticShiftRight8:
     case Opcode::VectorLogicalShiftRight8: case Opcode::VectorLogicalShiftLeft8:
     case Opcode::VectorLogicalVShift8: case Opcode::VectorArithmeticVShift8:
       return 8;
+    case Opcode::VectorArithmeticShiftRight16:
     case Opcode::VectorLogicalShiftRight16: case Opcode::VectorLogicalShiftLeft16:
     case Opcode::VectorLogicalVShift16: case Opcode::VectorArithmeticVShift16:
       return 16;
+    case Opcode::VectorArithmeticShiftRight32:
     case Opcode::VectorLogicalShiftRight32: case Opcode::VectorLogicalShiftLeft32:
     case Opcode::VectorLogicalVShift32: case Opcode::VectorArithmeticVShift32:
       return 32;
+    case Opcode::VectorArithmeticShiftRight64:
     case Opcode::VectorLogicalShiftRight64: case Opcode::VectorLogicalShiftLeft64:
     case Opcode::VectorLogicalVShift64: case Opcode::VectorArithmeticVShift64:
       return 64;
@@ -2956,21 +2960,31 @@ bool BlockRunner::Step(const Inst* inst) {
       return true;
     }
 
+    case Opcode::VectorArithmeticShiftRight8: case Opcode::VectorArithmeticShiftRight16:
+    case Opcode::VectorArithmeticShiftRight32: case Opcode::VectorArithmeticShiftRight64:
     case Opcode::VectorLogicalShiftRight8: case Opcode::VectorLogicalShiftRight16:
     case Opcode::VectorLogicalShiftRight32: case Opcode::VectorLogicalShiftRight64: {
-      // Per-lane unsigned shift by a constant (USHR): what the high-narrowing ops (VADDHN and family)
-      // emit before VectorNarrow, and Tier I had none of the four when VADDHN was added.
+      // Immediate VSHR may shift by the full lane width, including 64.
+      const auto op = inst->GetOpcode();
+      const bool arithmetic = op == Opcode::VectorArithmeticShiftRight8 ||
+                              op == Opcode::VectorArithmeticShiftRight16 ||
+                              op == Opcode::VectorArithmeticShiftRight32 ||
+                              op == Opcode::VectorArithmeticShiftRight64;
       const unsigned bits = LaneBits(inst->GetOpcode());
       V a{};
       std::uint8_t shift = 0;
       if (!W128(inst, 0, a) || !ByteArg(inst, 1, shift)) return false;
-      if (bits == 0 || bits > 64) return Fail(inst, "unrecognised lane width in VectorLogicalShiftRight");
+      if (bits == 0 || bits > 64) return Fail(inst, "unrecognised lane width in VSHR");
       const std::uint64_t mask = bits == 64 ? ~0ull : ((1ull << bits) - 1ull);
       const unsigned s = shift >= bits ? bits : shift;
       const auto shr = [&](std::uint64_t w) {
         std::uint64_t r = 0;
         for (unsigned off = 0; off < 64; off += bits) {
-          r |= ((((w >> off) & mask) >> s) & mask) << off;
+          const auto lane = (w >> off) & mask;
+          const auto shifted = s == bits ? 0ull : lane >> s;
+          const auto fill = arithmetic && (lane & (1ull << (bits - 1)))
+                                ? (s == bits ? mask : mask ^ (mask >> s)) : 0ull;
+          r |= (shifted | fill) << off;
         }
         return r;
       };
