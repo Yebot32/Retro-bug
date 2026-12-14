@@ -161,6 +161,11 @@ void context_and_activity_answer() {
   CHECK_CTX(app != 0 && r.java.IsSameObject(app, activity), "getApplicationContext is not the activity");
   CHECK(r.CallVirtual(activity, "getContentResolver", "()Landroid/content/ContentResolver;") != 0);
   const auto storage = r.CallStatic("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;");
+  const auto mounted = r.StaticStringField("android/os/Environment", "MEDIA_MOUNTED");
+  const auto unmounted = r.StaticStringField("android/os/Environment", "MEDIA_UNMOUNTED");
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(mounted)) == "mounted");
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(unmounted)) == "unmounted");
+  CHECK(!r.java.ExceptionCheck());
   CHECK(r.StringArg(static_cast<TableJava::Ref>(storage)) == "mounted");
   CHECK(r.CallVirtual(activity, "getAssets", "()Landroid/content/res/AssetManager;") != 0);
 }

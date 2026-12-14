@@ -620,6 +620,11 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   j.DefineMethod("android/content/res/AssetManager", "Destroy", "()V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });
   j.DefineClass("android/os/Environment", "java/lang/Object");
+  // Unity compares the returned state with the Android constants through JNI.
+  j.DefineField("android/os/Environment", "MEDIA_MOUNTED", "Ljava/lang/String;", true);
+  j.DefineField("android/os/Environment", "MEDIA_UNMOUNTED", "Ljava/lang/String;", true);
+  SetStaticString(j, "android/os/Environment", "MEDIA_MOUNTED", "mounted");
+  SetStaticString(j, "android/os/Environment", "MEDIA_UNMOUNTED", "unmounted");
   j.DefineMethod("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;", true,
                  [path = env.files_dir](TableJava& f, int, const auto&) {
                    return f.NewString(path.empty() ? u"unmounted" : u"mounted");
