@@ -162,7 +162,7 @@ void iids_are_guest_pointers_to_distinct_guids() {
   CHECK(r.ok);
   if (!r.ok) return;
   const char* const names[] = {"SL_IID_ENGINE", "SL_IID_PLAY", "SL_IID_BUFFERQUEUE",
-                               "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"};
+                               "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_ANDROIDCONFIGURATION"};
   std::vector<std::uint32_t> guids;
   for (const char* name : names) {
     const auto cell = r.data.find(name);
@@ -268,6 +268,9 @@ void unknown_interface_is_named_and_does_not_write_out() {
   const unsigned char junk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   r.mem->Write(bogus, junk, sizeof junk);
   r.Put(kScratch + 12, 0x1234);
+  CHECK(r.Method(player, kGetInterface, {r.Iid("SL_IID_ANDROIDCONFIGURATION"), kScratch + 12}) ==
+        kFeatureUnsupported);
+  CHECK(r.U32(kScratch + 12) == 0x1234);
   CHECK(r.Method(player, kGetInterface, {bogus, kScratch + 12}) == kFeatureUnsupported);
   CHECK(r.U32(kScratch + 12) == 0x1234);
 
