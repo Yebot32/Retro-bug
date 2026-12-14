@@ -16,8 +16,12 @@ std::uint64_t NewString(TableJava& f, const std::string& s) {
 
 }  // namespace
 
-void InstallPikPok(TableJava& java, const AndroidEnv& env) {
+void InstallPikPok(TableJava& java, const AndroidEnv& env, int density_dpi) {
   java.DefineClass("com/pikpok/MabActivity", "android/app/Activity");
+  java.DefineMethod("com/pikpok/MabActivity", "GetScreenDPI", "()I", false,
+                    [density_dpi](TableJava&, int, const std::vector<std::uint64_t>&) {
+                      return static_cast<std::uint64_t>(density_dpi > 0 ? density_dpi : 160);
+                    });
   // The engine's own renderer/input classes: static natives only, so the class exists to be the jclass a
   // static JNI call receives, and to name failed lookups in the trace.
   java.DefineClass("com/pikpok/MabRenderer", "java/lang/Object");
