@@ -1,9 +1,9 @@
-# RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+# RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 #
 # CI for the shared engine and the iOS port. Two lanes:
 #
-#   * linux-host (every push): the host-only suites — the platform seam, the zip reader, the Java profiles,
-#     the APK asset view — plus the layering gate. Standard Linux runners bill at 1x, so this is the cheap
+#   * linux-host (every push): the host-only suites â€” the platform seam, the zip reader, the Java profiles,
+#     the APK asset view â€” plus the layering gate. Standard Linux runners bill at 1x, so this is the cheap
 #     always-on check.
 #   * macOS / iOS / IPA (manual only): Darwin compile proof and the unsigned IPA need macOS runners, which
 #     bill at 10x. They are `workflow_dispatch` so an ordinary push cannot burn the monthly minute
@@ -56,12 +56,12 @@ on:
         default: "aot/kitkat"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.skip_ipa && 'checks' || 'build' }}
   cancel-in-progress: true
 
 jobs:
   linux-host:
-    name: Linux host — seam, zip, Java, assets, audio, layering
+    name: Linux host â€” seam, zip, Java, assets, audio, layering
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,7 +96,7 @@ jobs:
         run: bash tools/check_layering.sh
 
   darwin-host:
-    name: macOS host — platform seam + boot compile + layering
+    name: macOS host â€” platform seam + boot compile + layering
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
@@ -110,7 +110,7 @@ jobs:
       - name: Build and run the platform seam test
         run: |
           set -euo pipefail
-          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_host_boot_tests rb_guest_memory_tests rb_thunk_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
+          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_guest_memory_tests rb_thunk_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
           ./build/host/core/tests/rb_platform_tests
           ./build/host/core/tests/rb_zip_tests
           ./build/host/core/tests/rb_apk_assets_tests
@@ -126,16 +126,19 @@ jobs:
           # Informational: prints the Tier I rate and always exits 0 on a correct result.
           ./build/host/core/tests/rb_sha256_tests
           ./build/host/core/tests/rb_interp_bench
-          # The boot lane needs the tablet's libc and the gate's fixtures, which a CI runner does not have:
-          # it reports "skipped" and exits 0. Building it here is the point — the shared boot compiles for
-          # Darwin and links the same core the Android app does.
-          ./build/host/core/tests/rb_host_boot_tests
+          # CMake only defines the guest boot test when the arm64 inbound trampolines exist.
+          if [[ "$(uname -m)" == arm64 ]]; then
+            cmake --build build/host --target rb_host_boot_tests -j 4
+            ./build/host/core/tests/rb_host_boot_tests
+          else
+            echo "Skipping ARM-only guest boot test on Intel. The iOS job cross-compiles rb_host."
+          fi
 
       - name: Layering gate
         run: bash tools/check_layering.sh
 
   ios-compile:
-    name: iOS — the same core compiles for arm64
+    name: iOS â€” the same core compiles for arm64
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
@@ -157,7 +160,7 @@ jobs:
         run: cmake --build build/ios --target rb_platform rb_mem rb_loader rb_syscall rb_gfx rb_java rb_host rb_ios -j 4
 
   ios-ipa:
-    name: iOS — unsigned IPA
+    name: iOS â€” unsigned IPA
     if: github.event_name == 'workflow_dispatch' && !inputs.skip_ipa
     # Use the runner that produced the v0.1.1 IPA.
     runs-on: macos-26-intel
