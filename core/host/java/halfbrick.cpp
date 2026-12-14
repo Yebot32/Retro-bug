@@ -8,6 +8,14 @@ namespace rb::java {
 
 void InstallHalfbrick(TableJava& java, const std::string& model, const std::string& manufacturer,
                       const std::string& package, const std::u16string& version, int sdk) {
+  // Mortar starts its worker through a static Java method backed by RegisterNatives.
+  // Re-enter the registered guest function on the caller's thread with the original token.
+  java.DefineClass("com/halfbrick/mortar/NativeGameLib", "java/lang/Object");
+  java.DefineMethod("com/halfbrick/mortar/NativeGameLib", "native_threadEntry", "(I)V", true,
+                    [](TableJava& f, int, const auto& args) {
+    f.CallNative("com/halfbrick/mortar/NativeGameLib", "native_threadEntry(I)V", args);
+    return 0u;
+  });
   java.DefineClass("com/halfbrick/mortar/HBSupport", "java/lang/Object");
   const auto add_string = [&](const char* name, std::u16string value) {
     java.DefineMethod("com/halfbrick/mortar/HBSupport", name, "()Ljava/lang/String;", true,

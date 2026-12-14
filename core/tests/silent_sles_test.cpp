@@ -265,6 +265,25 @@ void unknown_interface_is_named_and_does_not_write_out() {
   CHECK(player != 0);
   if (player == 0) return;
 
+  constexpr auto key = kScratch + 0x600, val = kScratch + 0x640, size = kScratch + 0x644;
+  constexpr char stream[] = "androidPlaybackStreamType";
+  CHECK(r.mem->Write(key, stream, sizeof stream));
+  CHECK(r.Method(player, kGetInterface, {r.Iid("SL_IID_ANDROIDCONFIGURATION"), kScratch + 12}) == kSuccess);
+  const auto config = r.U32(kScratch + 12);
+  CHECK(config != 0);
+  if (!config) return;
+  r.Put(val, 3);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kSuccess);
+  CHECK(r.Method(config, 0, {key, val, 2}) == 2);
+  CHECK(r.Method(config, 0, {0, val, 4}) == 2);
+  r.Put(val, 4);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kFeatureUnsupported);
+  CHECK(r.Method(config, 1, {key, size, 0}) == kSuccess && r.U32(size) == 4);
+  CHECK(r.Method(config, 1, {key, size, val}) == kSuccess && r.U32(val) == 3);
+  CHECK(r.Method(config, 2, {0, 0}) == kFeatureUnsupported);
+  CHECK(r.Method(player, kRealize, {0}) == kSuccess);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kPreconditions);
+
   const std::uint32_t bogus = kScratch + 0x800;
   const unsigned char junk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   r.mem->Write(bogus, junk, sizeof junk);
@@ -272,7 +291,7 @@ void unknown_interface_is_named_and_does_not_write_out() {
   // FMOD resolves the recording ID even for playback-only sessions.
   CHECK(r.Method(engine_itf, kCreateAudioRecorder, {kScratch + 12, 0, 0, 0}) == kFeatureUnsupported);
   CHECK(r.U32(kScratch + 12) == 0x1234);
-  for (const char* id : {"SL_IID_RECORD", "SL_IID_ANDROIDCONFIGURATION", "SL_IID_SEEK", "SL_IID_VOLUME"}) {
+  for (const char* id : {"SL_IID_RECORD", "SL_IID_SEEK", "SL_IID_VOLUME"}) {
     CHECK(r.Method(player, kGetInterface, {r.Iid(id), kScratch + 12}) == kFeatureUnsupported);
     CHECK(r.U32(kScratch + 12) == 0x1234);
   }

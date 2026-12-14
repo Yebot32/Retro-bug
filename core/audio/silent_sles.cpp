@@ -32,9 +32,9 @@ constexpr std::uint32_t kFeatureUnsupported = 12;
 constexpr std::uint32_t kObjectStateRealized = 1;
 constexpr std::uint32_t kPlayStateStopped = 1;
 
-enum class Facet : unsigned { Object, Engine, Play, BufferQueue, SimpleBufferQueue, Count };
+enum class Facet : unsigned { Object, Engine, Play, BufferQueue, SimpleBufferQueue, Configuration, Count };
 enum class ObjKind : unsigned { Engine, OutputMix, Player };
-enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, Unsupported };
+enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, Configuration, Unsupported };
 
 struct FacetDesc {
   const char* name;
@@ -61,6 +61,9 @@ const char* const kPlayMethods[] = {
 const char* const kBufferQueueMethods[] = {"Enqueue", "Clear", "GetState", "RegisterCallback"};
 const char* const kSimpleBufferQueueMethods[] = {"Enqueue", "Clear", "GetState", "RegisterCallback"};
 
+const char* const kConfigurationMethods[] = {
+    "SetConfiguration", "GetConfiguration", "AcquireJavaProxy", "ReleaseJavaProxy"};
+
 const FacetDesc& Desc(Facet f) {
   static const FacetDesc k[] = {
       {"Object", kObjectMethods, 10},
@@ -68,6 +71,7 @@ const FacetDesc& Desc(Facet f) {
       {"Play", kPlayMethods, 12},
       {"BufferQueue", kBufferQueueMethods, 4},
       {"SimpleBufferQueue", kSimpleBufferQueueMethods, 4},
+      {"AndroidConfiguration", kConfigurationMethods, 4},
   };
   return k[static_cast<unsigned>(f)];
 }
@@ -176,9 +180,9 @@ struct SilentSles::Impl {
         {"SL_IID_PLAY", Iid::Play},
         {"SL_IID_BUFFERQUEUE", Iid::BufferQueue},
         {"SL_IID_ANDROIDSIMPLEBUFFERQUEUE", Iid::SimpleBufferQueue},
+        {"SL_IID_ANDROIDCONFIGURATION", Iid::Configuration},
         // FMOD and Halfbrick resolve optional IDs up front, even for playback only.
         // Each export gets its own GUID. GetInterface reports unsupported capabilities.
-        {"SL_IID_ANDROIDCONFIGURATION", Iid::Unsupported},
         {"SL_IID_RECORD", Iid::Unsupported},
         {"SL_IID_ENGINECAPABILITIES", Iid::Unsupported},
         {"SL_IID_SEEK", Iid::Unsupported},
@@ -300,6 +304,9 @@ struct SilentSles::Impl {
       case Iid::SimpleBufferQueue:
         if (self.obj->kind == ObjKind::Player) facet = Facet::SimpleBufferQueue;
         break;
+      case Iid::Configuration:
+        if (self.obj->kind == ObjKind::Player) facet = Facet::Configuration;
+        break;
       case Iid::Unsupported:
         break;
     }
@@ -326,6 +333,30 @@ struct SilentSles::Impl {
     for (const std::uint32_t cell : cells) itfs.erase(cell);
     objects.erase(obj->object_cell);
     return true;
+  }
+
+  // FMOD asks for Android's media stream before realizing its player. AudioQueue already
+  // delivers media playback. Do not promise Android-specific routing or Java audio proxies.
+  std::uint32_t ConfigurePlayer(const Obj& obj, unsigned index, const exec::MachineState& s) {
+    if (index > 1) return kFeatureUnsupported;
+    if (!host.mem || !s.r[1] || !s.r[2]) return kParameterInvalid;
+    constexpr char key[] = "androidPlaybackStreamType";
+    char name[sizeof key]{};
+    if (!host.mem->Read(s.r[1], name, sizeof name)) return kParameterInvalid;
+    if (std::memcmp(name, key, sizeof key) != 0) return kFeatureUnsupported;
+    constexpr std::uint32_t media = 3;  // SL_ANDROID_STREAM_MEDIA
+    std::uint32_t value = 0;
+    if (index == 0) {
+      if (obj.realized) return kPreconditionsViolated;
+      if (s.r[3] != sizeof value || !host.mem->Read(s.r[2], &value, sizeof value)) return kParameterInvalid;
+      if (value != media) return kFeatureUnsupported;
+      Say("media-stream", "sles: media playback stream selected");
+      return kSuccess;
+    }
+    if (s.r[3] && (!host.mem->Read(s.r[2], &value, sizeof value) || value < sizeof media))
+      return kParameterInvalid;
+    if (!WriteOut(s.r[2], sizeof media) || (s.r[3] && !WriteOut(s.r[3], media))) return kParameterInvalid;
+    return kSuccess;
   }
 
   bool Call(Facet facet, unsigned index, exec::MachineState& s, std::string*) {
@@ -474,6 +505,9 @@ struct SilentSles::Impl {
         }
         break;
       }
+      case Facet::Configuration:
+        s.r[0] = ConfigurePlayer(*itf->obj, index, s);
+        return true;
       case Facet::Count:
         break;
     }

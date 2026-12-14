@@ -16,6 +16,7 @@
 
 #include "rb/abi/host_java.h"
 #include "rb/java/pikpok.h"
+#include "rb/java/halfbrick.h"
 #include "rb/java/android_base.h"
 #include "rb/java/blockyroads.h"
 #include "rb/java/cocos2dx.h"
@@ -563,6 +564,13 @@ void native_callbacks_reach_the_registration() {
     if (err != nullptr) err->clear();
     return static_cast<std::uint64_t>(7);
   });
+  rb::java::InstallHalfbrick(r.java);
+  const char* mortar = "com/halfbrick/mortar/NativeGameLib";
+  CHECK(r.java.RegisterNatives(r.Cls(mortar), {{"native_threadEntry", "(I)V", reinterpret_cast<void*>(2)}}) == 0);
+  r.CallStatic(mortar, "native_threadEntry", "(I)V", {0xdeadbeefu});
+  CHECK(seen_name == "native_threadEntry(I)V" && seen_class != 0);
+  CHECK(seen_args.size() == 1 && seen_args.front() == 0xdeadbeefu);
+  CHECK(!r.java.ExceptionCheck());
   const TableJava::Ref games = r.Cls("com/utils/GPlayService");
   CHECK(games != 0);
   CHECK(r.java.RegisterNatives(games, {{"onCloudDataLoadedCallback", "(IZ[BILjava/lang/String;)V",
