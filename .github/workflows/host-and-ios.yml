@@ -36,6 +36,10 @@ on:
       - '*.txt'
   workflow_dispatch:
     inputs:
+      skip_ipa:
+        description: Run host tests and the iOS compile check without packaging an IPA
+        type: boolean
+        default: false
       aot_profile_ref:
         description: >-
           Optional git ref (branch/tag) carrying a per-game AOT profile directory. The IPA job checks it
@@ -150,7 +154,7 @@ jobs:
 
   ios-ipa:
     name: iOS — unsigned IPA
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.skip_ipa
     # Use the runner that produced the v0.1.1 IPA.
     runs-on: macos-26-intel
     steps:
