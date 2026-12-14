@@ -657,7 +657,6 @@ bool RbIosSession::Boot(std::string* err) {
     constexpr char support[] = "com/halfbrick/mortar/HBSupport";
     constexpr char mortar_native[] = "com/halfbrick/mortar/NativeGameLib";
     constexpr char mortar_activity[] = "com/halfbrick/mortar/MortarGameActivity";
-    java->DefineClass(mortar_native, "java/lang/Object");
     java->DefineClass(mortar_activity, "android/app/Activity");
     java->DefineMethod(mortar_native, "SupportsOpenSL", "()Z", true,
                        [](auto&, int, const auto&) { return 1u; });
