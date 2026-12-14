@@ -1,4 +1,4 @@
-// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // The silent OpenSL backend behind the iOS host (core/audio/silent_sles.cpp), driven exactly as
 // an armeabi OpenAL caller drives it: load the object cell, load its vtable entry, call that host
@@ -163,7 +163,7 @@ void iids_are_guest_pointers_to_distinct_guids() {
   if (!r.ok) return;
   const char* const names[] = {"SL_IID_ENGINE", "SL_IID_PLAY", "SL_IID_BUFFERQUEUE",
                                "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_ANDROIDCONFIGURATION",
-                               "SL_IID_RECORD"};
+                               "SL_IID_RECORD", "SL_IID_ENGINECAPABILITIES", "SL_IID_SEEK", "SL_IID_VOLUME"};
   std::vector<std::uint32_t> guids;
   for (const char* name : names) {
     const auto cell = r.data.find(name);
@@ -272,9 +272,11 @@ void unknown_interface_is_named_and_does_not_write_out() {
   // FMOD resolves the recording ID even for playback-only sessions.
   CHECK(r.Method(engine_itf, kCreateAudioRecorder, {kScratch + 12, 0, 0, 0}) == kFeatureUnsupported);
   CHECK(r.U32(kScratch + 12) == 0x1234);
-  CHECK(r.Method(player, kGetInterface, {r.Iid("SL_IID_RECORD"), kScratch + 12}) == kFeatureUnsupported);
-  CHECK(r.U32(kScratch + 12) == 0x1234);
-  CHECK(r.Method(player, kGetInterface, {r.Iid("SL_IID_ANDROIDCONFIGURATION"), kScratch + 12}) ==
+  for (const char* id : {"SL_IID_RECORD", "SL_IID_ANDROIDCONFIGURATION", "SL_IID_SEEK", "SL_IID_VOLUME"}) {
+    CHECK(r.Method(player, kGetInterface, {r.Iid(id), kScratch + 12}) == kFeatureUnsupported);
+    CHECK(r.U32(kScratch + 12) == 0x1234);
+  }
+  CHECK(r.Method(r.U32(kScratch), kGetInterface, {r.Iid("SL_IID_ENGINECAPABILITIES"), kScratch + 12}) ==
         kFeatureUnsupported);
   CHECK(r.U32(kScratch + 12) == 0x1234);
   CHECK(r.Method(player, kGetInterface, {bogus, kScratch + 12}) == kFeatureUnsupported);

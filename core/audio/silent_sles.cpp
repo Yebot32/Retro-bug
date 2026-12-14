@@ -1,4 +1,4 @@
-// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // See silent_sles.h. Guest ABI notes:
 //   * an interface pointer is a guest word whose value is a guest vtable address;
@@ -34,7 +34,7 @@ constexpr std::uint32_t kPlayStateStopped = 1;
 
 enum class Facet : unsigned { Object, Engine, Play, BufferQueue, SimpleBufferQueue, Count };
 enum class ObjKind : unsigned { Engine, OutputMix, Player };
-enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, AndroidConfiguration, Record, Count };
+enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, Unsupported };
 
 struct FacetDesc {
   const char* name;
@@ -100,7 +100,6 @@ struct SilentSles::Impl {
   SilentSlesHost host;
 
   std::array<std::uint32_t, static_cast<unsigned>(Facet::Count)> vtables{};
-  std::array<std::uint32_t, static_cast<unsigned>(Iid::Count)> iid_objects{};
   std::map<std::uint32_t, Iid> iid_at;  ///< guest GUID object address -> kind
   std::map<std::uint32_t, std::unique_ptr<Itf>> itfs;
   std::map<std::uint32_t, std::unique_ptr<Obj>> objects;
@@ -177,10 +176,13 @@ struct SilentSles::Impl {
         {"SL_IID_PLAY", Iid::Play},
         {"SL_IID_BUFFERQUEUE", Iid::BufferQueue},
         {"SL_IID_ANDROIDSIMPLEBUFFERQUEUE", Iid::SimpleBufferQueue},
-        // PikPok resolves this data symbol before probing the player for the optional interface.
-        {"SL_IID_ANDROIDCONFIGURATION", Iid::AndroidConfiguration},
-        // FMOD looks this up at startup. Only the identifier is exported, never a recorder.
-        {"SL_IID_RECORD", Iid::Record},
+        // FMOD and Halfbrick resolve optional IDs up front, even for playback only.
+        // Each export gets its own GUID. GetInterface reports unsupported capabilities.
+        {"SL_IID_ANDROIDCONFIGURATION", Iid::Unsupported},
+        {"SL_IID_RECORD", Iid::Unsupported},
+        {"SL_IID_ENGINECAPABILITIES", Iid::Unsupported},
+        {"SL_IID_SEEK", Iid::Unsupported},
+        {"SL_IID_VOLUME", Iid::Unsupported},
     };
     const std::uint32_t cells = Alloc(static_cast<std::uint32_t>(sizeof ids / sizeof ids[0]) * 4u);
     const std::uint32_t objects = Alloc(static_cast<std::uint32_t>(sizeof ids / sizeof ids[0]) * 16u);
@@ -199,7 +201,6 @@ struct SilentSles::Impl {
       WriteU32(cell, guid);
       if (host.data_symbol) host.data_symbol(ids[i].name, cell);
       iid_at[guid] = ids[i].id;
-      iid_objects[static_cast<unsigned>(ids[i].id)] = guid;
     }
   }
 
@@ -299,9 +300,7 @@ struct SilentSles::Impl {
       case Iid::SimpleBufferQueue:
         if (self.obj->kind == ObjKind::Player) facet = Facet::SimpleBufferQueue;
         break;
-      case Iid::AndroidConfiguration:  // The silent player has no configurable routing.
-      case Iid::Record:
-      case Iid::Count:
+      case Iid::Unsupported:
         break;
     }
     if (facet == Facet::Count) {
