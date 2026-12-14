@@ -856,7 +856,6 @@ void InstallMotionEvent(Java& vm) {
 
 std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& java, const std::string& apk, const ApkIdentity& identity,
                                  const JavaServices& services) {
-  java.DefineClass("android/view/View", "java/lang/Object");
   java.DefineClass("android/view/ViewGroup", "android/view/View");
   java.DefineClass("android/widget/FrameLayout", "android/view/ViewGroup");
   java.DefineClass(kPlayer, "android/widget/FrameLayout");
