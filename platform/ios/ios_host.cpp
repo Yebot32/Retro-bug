@@ -682,6 +682,14 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     }
     return file;
   };
+  // These assets are in-memory streams. As for compressed Android assets, tell the
+  // caller to fall back to AAsset_read instead of exposing a host descriptor.
+  for (const char* name : {"AAsset_openFileDescriptor", "AAsset_openFileDescriptor64"}) {
+    AddSpecial(name, [](exec::MachineState& s, std::string*) {
+      s.r[0] = UINT32_MAX;
+      return true;
+    });
+  }
   AddSpecial("AAsset_read", [this, asset](exec::MachineState& s, std::string* why) {
     void* host = nullptr;
     auto file = asset(s.r[0], &host, why, "AAsset_read");

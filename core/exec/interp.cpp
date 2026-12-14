@@ -2848,6 +2848,46 @@ bool BlockRunner::Step(const Inst* inst) {
       return true;
     }
 
+    case Opcode::VectorMultiplyUnsignedWiden8: case Opcode::VectorMultiplySignedWiden8:
+    case Opcode::VectorMultiplyUnsignedWiden16: case Opcode::VectorMultiplySignedWiden16:
+    case Opcode::VectorMultiplyUnsignedWiden32: case Opcode::VectorMultiplySignedWiden32: {
+      // VMULL and the product in VMLAL use two D inputs and one Q result.
+      V a{}, b{}, result{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const bool sign = op == Opcode::VectorMultiplySignedWiden8 ||
+                        op == Opcode::VectorMultiplySignedWiden16 || op == Opcode::VectorMultiplySignedWiden32;
+      const unsigned bits = (op == Opcode::VectorMultiplyUnsignedWiden8 || op == Opcode::VectorMultiplySignedWiden8) ? 8 :
+                            (op == Opcode::VectorMultiplyUnsignedWiden16 || op == Opcode::VectorMultiplySignedWiden16) ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const std::uint64_t wide = (mask << bits) | mask;
+      for (unsigned shift = 0; shift < 64; shift += bits) {
+        const auto x = (a.lo >> shift) & mask;
+        const auto y = (b.lo >> shift) & mask;
+        const auto product = sign ? static_cast<std::uint64_t>(SignedAt(x, bits) * SignedAt(y, bits)) : x * y;
+        (shift < 32 ? result.lo : result.hi) |= (product & wide) << ((2 * shift) & 63);
+      }
+      Put(inst, result);
+      return true;
+    }
+
+    case Opcode::VectorPairedAddLower8: case Opcode::VectorPairedAddLower16:
+    case Opcode::VectorPairedAddLower32: {
+      // VPADD packs adjacent sums from the first D register followed by those from the second.
+      V a{}, b{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const unsigned bits = op == Opcode::VectorPairedAddLower8 ? 8 : op == Opcode::VectorPairedAddLower16 ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const auto pack = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += 2 * bits) {
+          result |= (((word >> shift) + (word >> (shift + bits))) & mask) << (shift / 2);
+        }
+        return result;
+      };
+      Put(inst, V{pack(a.lo) | (pack(b.lo) << 32), 0});
+      return true;
+    }
+
     case Opcode::VectorPairedAddUnsignedWiden8: case Opcode::VectorPairedAddSignedWiden8:
     case Opcode::VectorPairedAddUnsignedWiden16: case Opcode::VectorPairedAddSignedWiden16:
     case Opcode::VectorPairedAddUnsignedWiden32: case Opcode::VectorPairedAddSignedWiden32: {

@@ -67,6 +67,13 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env) {
   // exist with the same names and shapes; their bodies (the game's Java) do not run here, and the
   // answers below are what the shell can honestly give: the locale, that this is a tablet, the uptime
   // the engine times its animation with, and no stored values (the game's own preferences are not here).
+  // The optional analytics adapter is instantiated during graphics startup. Do not collect events.
+  java.DefineClass("com/pikpok/AmazonAnalyticsProvider", "java/lang/Object");
+  java.DefineMethod("com/pikpok/AmazonAnalyticsProvider", "<init>", "()V", false,
+                    [](TableJava&, int, const auto&) { return 0u; });
+  java.DefineMethod("com/pikpok/AmazonAnalyticsProvider", "Destroy", "()V", false,
+                    [](TableJava&, int, const auto&) { return 0u; });
+
   // A Wi-Fi iPad has no cellular carrier. Turbo FAST expects a string even when offline.
   java.DefineClass("com/pikpok/SIFCarrierDetect", "java/lang/Object");
   java.DefineMethod("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;", true,

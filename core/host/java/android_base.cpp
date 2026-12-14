@@ -619,6 +619,19 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   // PikPok's native calls Destroy() on the manager it was handed when the game ends.
   j.DefineMethod("android/content/res/AssetManager", "Destroy", "()V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });
+  j.DefineClass("android/os/Environment", "java/lang/Object");
+  j.DefineMethod("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;", true,
+                 [path = env.files_dir](TableJava& f, int, const auto&) {
+                   return f.NewString(path.empty() ? u"unmounted" : u"mounted");
+                 });
+  j.DefineClass("android/content/ContentResolver", "java/lang/Object");
+  j.DefineMethod("android/content/Context", "getContentResolver", "()Landroid/content/ContentResolver;", false,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/content/ContentResolver"); });
+  // No Android settings provider or device identifier exists on the iOS host.
+  j.DefineClass("android/provider/Settings$Secure", "java/lang/Object");
+  j.DefineMethod("android/provider/Settings$Secure", "getString",
+                 "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava&, int, const auto&) { return 0u; });
   j.DefineMethod("android/content/Context", "getPackageName", "()Ljava/lang/String;", false,
                  [env](TableJava& f, int, const std::vector<std::uint64_t>&) {
                    return static_cast<std::uint64_t>(f.NewJavaString(U(env.package_name)));
