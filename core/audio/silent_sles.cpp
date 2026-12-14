@@ -34,7 +34,7 @@ constexpr std::uint32_t kPlayStateStopped = 1;
 
 enum class Facet : unsigned { Object, Engine, Play, BufferQueue, SimpleBufferQueue, Count };
 enum class ObjKind : unsigned { Engine, OutputMix, Player };
-enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, AndroidConfiguration, Count };
+enum class Iid : unsigned { Engine, Play, BufferQueue, SimpleBufferQueue, AndroidConfiguration, Record, Count };
 
 struct FacetDesc {
   const char* name;
@@ -179,6 +179,8 @@ struct SilentSles::Impl {
         {"SL_IID_ANDROIDSIMPLEBUFFERQUEUE", Iid::SimpleBufferQueue},
         // PikPok resolves this data symbol before probing the player for the optional interface.
         {"SL_IID_ANDROIDCONFIGURATION", Iid::AndroidConfiguration},
+        // FMOD looks this up at startup. Only the identifier is exported, never a recorder.
+        {"SL_IID_RECORD", Iid::Record},
     };
     const std::uint32_t cells = Alloc(static_cast<std::uint32_t>(sizeof ids / sizeof ids[0]) * 4u);
     const std::uint32_t objects = Alloc(static_cast<std::uint32_t>(sizeof ids / sizeof ids[0]) * 16u);
@@ -298,6 +300,7 @@ struct SilentSles::Impl {
         if (self.obj->kind == ObjKind::Player) facet = Facet::SimpleBufferQueue;
         break;
       case Iid::AndroidConfiguration:  // The silent player has no configurable routing.
+      case Iid::Record:
       case Iid::Count:
         break;
     }
