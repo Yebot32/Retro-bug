@@ -713,6 +713,55 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
   j.DefineMethod("android/app/Activity", "runOnUiThread", "(Ljava/lang/Runnable;)V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
+  // Unity reads Android UI constants via JNI before presenting the first scene.
+  // Keep state per guest activity. UIKit owns the actual status bar and idle timer.
+  j.DefineClass("android/view/View", "java/lang/Object");
+  j.DefineClass("android/view/Window", "java/lang/Object");
+  j.DefineClass("android/view/WindowManager$LayoutParams", "java/lang/Object");
+  for (const auto& [name, value] : {std::pair{"SYSTEM_UI_FLAG_VISIBLE", 0},
+       {"SYSTEM_UI_FLAG_LOW_PROFILE", 1}, {"SYSTEM_UI_FLAG_HIDE_NAVIGATION", 2},
+       {"SYSTEM_UI_FLAG_FULLSCREEN", 4}, {"SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR", 16},
+       {"SYSTEM_UI_FLAG_LAYOUT_STABLE", 256}, {"SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION", 512},
+       {"SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN", 1024}, {"SYSTEM_UI_FLAG_IMMERSIVE", 2048},
+       {"SYSTEM_UI_FLAG_IMMERSIVE_STICKY", 4096}, {"SYSTEM_UI_FLAG_LIGHT_STATUS_BAR", 8192}}) {
+    j.DefineField("android/view/View", name, "I", true);
+    SetStaticInt(j, "android/view/View", name, value);
+  }
+  for (const auto& [name, value] : {std::pair{"FLAG_KEEP_SCREEN_ON", 128},
+       {"FLAG_FULLSCREEN", 1024}, {"FLAG_FORCE_NOT_FULLSCREEN", 2048}}) {
+    j.DefineField("android/view/WindowManager$LayoutParams", name, "I", true);
+    SetStaticInt(j, "android/view/WindowManager$LayoutParams", name, value);
+  }
+  const auto child = [](const char* type) {
+    return [type](TableJava& f, int self, const auto&) {
+      const auto id = static_cast<int>(f.FieldOf(self, type));
+      if (id) return f.MakeRef(id);
+      const auto local = f.NewInstance(type);
+      f.PutField(self, type, f.ObjectOf(local));
+      return local;
+    };
+  };
+  j.DefineMethod("android/app/Activity", "getWindow", "()Landroid/view/Window;", false, child("android/view/Window"));
+  j.DefineMethod("android/view/Window", "getDecorView", "()Landroid/view/View;", false, child("android/view/View"));
+  j.DefineMethod("android/view/View", "setSystemUiVisibility", "(I)V", false,
+                 [](TableJava& f, int self, const auto& args) {
+    f.PutField(self, "systemUiVisibility", static_cast<std::uint32_t>(args.at(0)));
+    return 0u;
+  });
+  j.DefineMethod("android/view/View", "getSystemUiVisibility", "()I", false,
+                 [](TableJava& f, int self, const auto&) { return f.FieldOf(self, "systemUiVisibility"); });
+  for (const auto& [method, sig] : {std::pair{"setFlags", "(II)V"}, {"addFlags", "(I)V"}, {"clearFlags", "(I)V"}}) {
+    j.DefineMethod("android/view/Window", method, sig, false,
+                   [clear = std::string(method) == "clearFlags"](TableJava& f, int self, const auto& args) {
+      const auto flags = static_cast<std::uint32_t>(args.at(0));
+      const auto mask = args.size() == 2 ? static_cast<std::uint32_t>(args.at(1)) : flags;
+      f.PutField(self, "flags", (f.FieldOf(self, "flags") & ~mask) | (clear ? 0u : flags & mask));
+      return 0u;
+    });
+  }
+  j.DefineClass("android/view/InputDevice", "java/lang/Object");
+  j.DefineMethod("android/view/InputDevice", "getDeviceIds", "()[I", true,
+                 [](TableJava& f, int, const auto&) { return f.NewArray('I', 0, 0, 0); });
   j.DefineMethod("android/app/Activity", "getWindowManager", "()Landroid/view/WindowManager;", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
   j.DefineMethod("android/app/Activity", "setRequestedOrientation", "(I)V", false,
