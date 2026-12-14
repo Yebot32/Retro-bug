@@ -1,9 +1,9 @@
-# RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+# RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 #
 # CI for the shared engine and the iOS port. Two lanes:
 #
-#   * linux-host (every push): the host-only suites â€” the platform seam, the zip reader, the Java profiles,
-#     the APK asset view â€” plus the layering gate. Standard Linux runners bill at 1x, so this is the cheap
+#   * linux-host (every push): the host-only suites — the platform seam, the zip reader, the Java profiles,
+#     the APK asset view — plus the layering gate. Standard Linux runners bill at 1x, so this is the cheap
 #     always-on check.
 #   * macOS / iOS / IPA (manual only): Darwin compile proof and the unsigned IPA need macOS runners, which
 #     bill at 10x. They are `workflow_dispatch` so an ordinary push cannot burn the monthly minute
@@ -61,7 +61,7 @@ concurrency:
 
 jobs:
   linux-host:
-    name: Linux host â€” seam, zip, Java, assets, audio, layering
+    name: Linux host — seam, zip, Java, assets, audio, layering
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,7 +96,7 @@ jobs:
         run: bash tools/check_layering.sh
 
   darwin-host:
-    name: macOS host â€” platform seam + boot compile + layering
+    name: macOS host — platform seam + layering
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
@@ -138,7 +138,7 @@ jobs:
         run: bash tools/check_layering.sh
 
   ios-compile:
-    name: iOS â€” the same core compiles for arm64
+    name: iOS — the same core compiles for arm64
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
@@ -160,7 +160,7 @@ jobs:
         run: cmake --build build/ios --target rb_platform rb_mem rb_loader rb_syscall rb_gfx rb_java rb_host rb_ios -j 4
 
   ios-ipa:
-    name: iOS â€” unsigned IPA
+    name: iOS — unsigned IPA
     if: github.event_name == 'workflow_dispatch' && !inputs.skip_ipa
     # Use the runner that produced the v0.1.1 IPA.
     runs-on: macos-26-intel
