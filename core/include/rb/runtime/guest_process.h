@@ -125,6 +125,8 @@ class GuestProcess {
   static std::string CpuInfo(unsigned processors);
   /// Linux-style view of the guest mappings. Called under the guest lock.
   std::string ProcMaps() const;
+  /// Linux /proc/self/stat with the guest main stack boundary in field 28.
+  std::string ProcStat() const;
 
   static std::unique_ptr<GuestProcess> Create(const GuestProcessOptions& options, std::string* err);
   /// Stops every guest thread and frees the process. Preconditions: the caller does not hold this process's GGL,
