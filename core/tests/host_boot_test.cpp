@@ -487,6 +487,8 @@ void unity_can_cache_its_player_callbacks_and_power_methods() {
 void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   test::ZipWriter zip;
   zip.AddStored("assets/bin/Data/boot.config", test::Bytes("xyz"));
+  zip.AddStored("lib/armeabi-v7a/libil2cpp.so", test::Bytes("guest"));
+  zip.AddStored("lib/arm64-v8a/libother.so", test::Bytes("wrong ABI"));
   const auto path = WriteTempApk(zip.Finish());
   CHECK(!path.empty());
   if (path.empty()) return;
@@ -494,7 +496,20 @@ void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   java::AndroidEnv env;
   env.obb_dir = "/games/test/obb";
   java::InstallAndroidBase(java, env);
-  platform::ios::UnityBootstrap::InstallJava(java, path, {env.package_name, u"1", 1});
+  platform::ios::UnityBootstrap::JavaServices services;
+  services.native_library_dir = path + "/lib/armeabi-v7a/";
+  platform::ios::UnityBootstrap::InstallJava(java, path, {env.package_name, u"1", 1}, services);
+  const auto loader_ref = java.NewInstance("java/lang/ClassLoader");
+  const auto find = java.GetMethodID(java.GetObjectClass(loader_ref), "findLibrary",
+                                     "(Ljava/lang/String;)Ljava/lang/String;", false);
+  const auto lookup = [&](const std::u16string& lib) {
+    return java.Call('L', false, loader_ref, 0, find, {java.NewString(lib)});
+  };
+  const auto expected_path = std::u16string(path.begin(), path.end()) + u"/lib/armeabi-v7a/libil2cpp.so";
+  CHECK(java.GetStringChars(lookup(u"il2cpp")) == expected_path);
+  CHECK(lookup(u"other") == 0);
+  CHECK(lookup(u"../other") == 0);
+  CHECK(lookup(u"missing") == 0);
   const auto manager = java.NewInstance("android/content/res/AssetManager");
   const auto cls = java.GetObjectClass(manager);
   const auto open = java.GetMethodID(cls, "open", "(Ljava/lang/String;)Ljava/io/InputStream;", false);

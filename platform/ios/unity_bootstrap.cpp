@@ -80,7 +80,7 @@ void InstallLegacyFmod(Java& vm, const UnityBootstrap::JavaServices& services) {
                   [](Java&, int, const auto&) { return static_cast<std::uint32_t>(-1); });
 }
 
-void InstallApkAssetStreams(Java& vm, const std::string& apk) {
+void InstallApkAccess(Java& vm, const std::string& apk, const std::string& native_dir) {
   struct Stream {
     std::vector<std::uint8_t> bytes;
     std::size_t position = 0;
@@ -90,6 +90,22 @@ void InstallApkAssetStreams(Java& vm, const std::string& apk) {
     std::map<int, Stream> streams;
   };
   const auto state = std::make_shared<AssetState>();
+  // Unity asks the class loader for a path before calling dlopen. A lookup must
+  // neither run library initializers nor fall back to a different guest ABI.
+  vm.DefineMethod("java/lang/ClassLoader", "findLibrary", "(Ljava/lang/String;)Ljava/lang/String;", false,
+                  [state, apk, native_dir](Java& j, int, const auto& args) -> Java::Ref {
+    if (!native_dir.starts_with(apk + "/") || !args.at(0)) return 0;
+    const auto name = j.GetStringChars(args.at(0));
+    if (name.empty() || name.find_first_of(u"/\\") != std::u16string::npos ||
+        name.find(u'\0') != std::u16string::npos) return 0;
+    const auto dir = native_dir.ends_with('/') ? native_dir : native_dir + "/";
+    if (std::any_of(name.begin(), name.end(), [](char16_t ch) { return ch > 0x7f; })) return 0;
+    const auto filename = "lib" + std::string(name.begin(), name.end()) + ".so";
+    std::string error;
+    if (!state->archive) state->archive = loader::ApkArchive::Open(apk, &error);
+    if (!state->archive || !state->archive->EntrySize(dir.substr(apk.size() + 1) + filename).value_or(0)) return 0;
+    return j.NewString(std::filesystem::path(dir + filename).u16string());
+  });
   vm.DefineClass("java/io/InputStream", "java/lang/Object");
   vm.DefineClass(kAssetStream, "java/io/InputStream");
   const auto open = [state, apk](Java& j, int, const auto& args) -> Java::Ref {
@@ -864,7 +880,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   java.DefineClass("com/unity3d/player/ReflectionHelper", "java/lang/Object");
   InstallIntent(java);
   InstallLegacyFmod(java, services);
-  InstallApkAssetStreams(java, apk);
+  InstallApkAccess(java, apk, services.native_library_dir);
   const auto class_name = [](Java& j, int, const auto& args) {
     auto name = std::filesystem::path(j.GetStringChars(args.at(0))).generic_string();
     std::replace(name.begin(), name.end(), '.', '/');
