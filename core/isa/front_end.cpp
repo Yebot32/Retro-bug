@@ -50,6 +50,7 @@ std::optional<std::uint32_t> CodeReader::MemoryReadCode(std::uint32_t vaddr) {
     unmapped_ = true;
     return std::nullopt;
   }
+  if (!record_words_) return word;
   // Only successful fetches are recorded. What is recorded matters: a code cache invalidates a
   // translated block when the guest writes to one of these words, and an unaligned Thumb-2 fetch
   // puts a neighbouring word in the list that the block's own address range would have missed.
@@ -125,7 +126,7 @@ std::string TerminalName(const Term::Terminal& terminal) {
 }
 
 std::optional<TranslatedBlock> TranslateOne(const mem::GuestMemory& memory,
-                                            const LocationDescriptor& location, std::string* err) {
+                                            const LocationDescriptor& location, std::string* err, BlockUse use) {
   const auto fail = [&](const std::string& msg) -> std::optional<TranslatedBlock> {
     if (err) *err = msg;
     return std::nullopt;
@@ -141,10 +142,16 @@ std::optional<TranslatedBlock> TranslateOne(const mem::GuestMemory& memory,
     return fail("guest code address is misaligned for the requested mode");
   }
 
-  CodeReader reader{memory, thumb ? Mode::Thumb : Mode::Arm};
-  TranslatedBlock block{Dynarmic::A32::Translate(location, &reader, Options())};
-  block.ops.reserve(block.ir.size());
-  for (const auto& inst : block.ir) block.ops.push_back(Dynarmic::IR::GetNameOf(inst.GetOpcode()));
+  CodeReader reader{memory, thumb ? Mode::Thumb : Mode::Arm, use == BlockUse::Inspect};
+  auto options = Options();
+  options.compact_blocks = use == BlockUse::Interpret;
+  TranslatedBlock block{Dynarmic::A32::Translate(location, &reader, options)};
+  if (use == BlockUse::Inspect) {
+    block.ops.reserve(block.ir.size());
+    for (const auto& inst : block.ir) block.ops.push_back(Dynarmic::IR::GetNameOf(inst.GetOpcode()));
+    block.terminal = TerminalName(block.ir.GetTerminal());
+    block.code_words = reader.code_words();
+  }
   // A dense ordinal per instruction (1..N). Tier I's value slots are indexed by it: the interpreter used
   // a hash map keyed by instruction pointer for every operand read and every result write, and this field
   // is already the dense index those maps were hashing for. Dynarmic's JIT fills the same field from its
@@ -152,11 +159,9 @@ std::optional<TranslatedBlock> TranslateOne(const mem::GuestMemory& memory,
   // unnamed.
   unsigned ordinal = 1;
   for (auto& inst : block.ir) inst.SetName(ordinal++);
-  block.terminal = TerminalName(block.ir.GetTerminal());
   block.entry = location.PC();
   block.mode = thumb ? Mode::Thumb : Mode::Arm;
   block.itstate = location.IT().Value();
-  block.code_words = reader.code_words();
   block.truncated_by_unmapped_read = reader.saw_unmapped_read();
   if (block.ir.empty() && block.truncated_by_unmapped_read) {
     return fail("no instruction could be fetched at " + std::to_string(location.PC()));

@@ -29,8 +29,8 @@ namespace Dynarmic::IR {
 // 128 entries, and a full cache is cleared wholesale, so an interpreted title re-translated its hottest
 // blocks constantly. 64 slots is ~6.7 KiB; Common::Pool allocates further slabs of the same 64 slots as a
 // long block grows, so a block larger than the slab is slower to build, never truncated.
-Block::Block(const LocationDescriptor& location)
-        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), 64)} {}
+Block::Block(const LocationDescriptor& location, bool compact)
+        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), compact ? 32 : 64)} {}
 
 Block::~Block() = default;
 

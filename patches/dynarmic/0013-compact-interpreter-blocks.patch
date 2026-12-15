@@ -1,0 +1,68 @@
+diff --git a/src/dynarmic/frontend/A32/translate/a32_translate.h b/src/dynarmic/frontend/A32/translate/a32_translate.h
+index 0f2c3a1..93d5a3f 100644
+--- a/src/dynarmic/frontend/A32/translate/a32_translate.h
++++ b/src/dynarmic/frontend/A32/translate/a32_translate.h
+@@ -29,6 +29,9 @@ struct TranslationOptions {
+     /// If this is false, we treat the instruction as a NOP.
+     /// If this is true, we emit an ExceptionRaised instruction.
+     bool hook_hint_instructions = true;
++
++    // RetroBug patch 0013: only the interpreter opts into smaller IR pools.
++    bool compact_blocks = false;
+ };
+
+ /**
+diff --git a/src/dynarmic/frontend/A32/translate/translate_arm.cpp b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+index 24b5797..66ab215 100644
+--- a/src/dynarmic/frontend/A32/translate/translate_arm.cpp
++++ b/src/dynarmic/frontend/A32/translate/translate_arm.cpp
+@@ -22,7 +22,7 @@ namespace Dynarmic::A32 {
+ IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, const TranslationOptions& options) {
+     const bool single_step = descriptor.SingleStepping();
+
+-    IR::Block block{descriptor};
++    IR::Block block{descriptor, options.compact_blocks};
+     TranslatorVisitor visitor{block, descriptor, options};
+
+     bool should_continue = true;
+diff --git a/src/dynarmic/frontend/A32/translate/translate_thumb.cpp b/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
+index d61d8cc..292df8f 100644
+--- a/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
++++ b/src/dynarmic/frontend/A32/translate/translate_thumb.cpp
+@@ -103,7 +103,7 @@ bool MaybeVFPOrASIMDInstruction(u32 thumb_instruction) {
+ IR::Block TranslateThumb(LocationDescriptor descriptor, TranslateCallbacks* tcb, const TranslationOptions& options) {
+     const bool single_step = descriptor.SingleStepping();
+
+-    IR::Block block{descriptor};
++    IR::Block block{descriptor, options.compact_blocks};
+     TranslatorVisitor visitor{block, descriptor, options};
+
+     bool should_continue = true;
+diff --git a/src/dynarmic/ir/basic_block.cpp b/src/dynarmic/ir/basic_block.cpp
+index a63f075..ef6ba3e 100644
+--- a/src/dynarmic/ir/basic_block.cpp
++++ b/src/dynarmic/ir/basic_block.cpp
+@@ -29,8 +29,8 @@ namespace Dynarmic::IR {
+ // 128 entries, and a full cache is cleared wholesale, so an interpreted title re-translated its hottest
+ // blocks constantly. 64 slots is ~6.7 KiB; Common::Pool allocates further slabs of the same 64 slots as a
+ // long block grows, so a block larger than the slab is slower to build, never truncated.
+-Block::Block(const LocationDescriptor& location)
+-        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), 64)} {}
++Block::Block(const LocationDescriptor& location, bool compact)
++        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), compact ? 32 : 64)} {}
+
+ Block::~Block() = default;
+
+diff --git a/src/dynarmic/ir/basic_block.h b/src/dynarmic/ir/basic_block.h
+index 18d7fad..0b1c61b 100644
+--- a/src/dynarmic/ir/basic_block.h
++++ b/src/dynarmic/ir/basic_block.h
+@@ -42,7 +42,7 @@ public:
+     using reverse_iterator = InstructionList::reverse_iterator;
+     using const_reverse_iterator = InstructionList::const_reverse_iterator;
+
+-    explicit Block(const LocationDescriptor& location);
++    explicit Block(const LocationDescriptor& location, bool compact = false);
+     ~Block();
+
+     Block(const Block&) = delete;
