@@ -20,6 +20,8 @@ namespace rb::loader {
 
 class ApkFile {
  public:
+  // The archive bytes are immutable for the lifetime of this handle, independent of its cursor.
+  [[nodiscard]] std::span<const std::uint8_t> Bytes() const { return bytes_; }
   [[nodiscard]] std::int64_t Length() const { return static_cast<std::int64_t>(bytes_.size()); }
   [[nodiscard]] std::int64_t Position() const {
     std::lock_guard<std::mutex> lk(mu_);

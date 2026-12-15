@@ -20,6 +20,8 @@
 #include "rb/abi/guest_log.h"
 #include "rb/audio/silent_sles.h"
 #include "rb/gfx/thunk_table.h"
+#include "rb/gfx/program_names.h"
+#include "rb/gfx/shader_link.h"
 #include "rb/host/boot.h"
 #include "rb/loader/apk_assets.h"
 
@@ -479,6 +481,17 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     return true;
   });
 
+  AddSpecial("glLinkProgram", [](exec::MachineState& s, std::string* why) {
+    return gfx::LinkProgram(s.r[0], [](const char* name) { return HostSymbol(name); }, why);
+  });
+  for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
+    const bool indices = std::string_view(name) == "glGetUniformIndices";
+    auto* driver = HostSymbol(name);
+    if (!driver) continue;
+    AddSpecial(name, [this, indices, driver](exec::MachineState& s, std::string* why) {
+      return gfx::ProgramNames(p_.memory(), s.r[0], s.r[1], s.r[2], s.r[3], indices, driver, why);
+    });
+  }
   // glShaderSource(shader, count, const char* const* strings, const GLint* lengths): an array of guest pointers.
   AddSpecial("glShaderSource", [this](exec::MachineState& s, std::string* why) {
     const std::uint32_t shader = s.r[0], count = s.r[1], strings = s.r[2], lengths = s.r[3];
@@ -705,26 +718,60 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = static_cast<std::uint32_t>(got);
     return true;
   });
-  AddSpecial("AAsset_getLength", [this, asset](exec::MachineState& s, std::string* why) {
+  for (const char* name : {"AAsset_getLength", "AAsset_getLength64", "AAsset_getRemainingLength",
+                           "AAsset_getRemainingLength64", "AAsset_seek", "AAsset_seek64"}) {
+    const auto op = std::string_view(name);
+    const bool wide = op.ends_with("64");
+    const bool seek = op.starts_with("AAsset_seek");
+    const bool remaining = op.starts_with("AAsset_getRemaining");
+    AddSpecial(name, [this, asset, name, wide, seek, remaining](exec::MachineState& s, std::string* why) {
+      void* host = nullptr;
+      auto file = asset(s.r[0], &host, why, name);
+      if (!file) return false;
+      std::int64_t result;
+      if (seek) {
+        std::int64_t offset = static_cast<std::int32_t>(s.r[1]);
+        int whence = static_cast<int>(s.r[2]);
+        if (wide) {
+          // AAPCS32 aligns off64_t to r2:r3, leaving whence on the stack.
+          offset = static_cast<std::int64_t>((std::uint64_t{s.r[3]} << 32) | s.r[2]);
+          if (!p_.memory().Read(s.r[13], &whence, 4)) {
+            *why = "AAsset_seek64: unreadable whence argument";
+            return false;
+          }
+        }
+        result = file->Seek(offset, whence);
+      } else {
+        result = file->Length() - (remaining ? file->Position() : 0);
+      }
+      s.r[0] = static_cast<std::uint32_t>(result);
+      if (wide) s.r[1] = static_cast<std::uint32_t>(static_cast<std::uint64_t>(result) >> 32);
+      return true;
+    });
+  }
+  AddSpecial("AAsset_getBuffer", [this, asset](exec::MachineState& s, std::string* why) {
     void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_getLength");
+    auto file = asset(s.r[0], &host, why, "AAsset_getBuffer");
     if (!file) return false;
-    s.r[0] = static_cast<std::uint32_t>(file->Length());
-    return true;
-  });
-  AddSpecial("AAsset_getRemainingLength", [this, asset](exec::MachineState& s, std::string* why) {
-    void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_getRemainingLength");
-    if (!file) return false;
-    s.r[0] = static_cast<std::uint32_t>(file->Length() - file->Position());
-    return true;
-  });
-  AddSpecial("AAsset_seek", [this, asset](exec::MachineState& s, std::string* why) {
-    void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_seek");
-    if (!file) return false;
-    const auto at = file->Seek(static_cast<std::int32_t>(s.r[1]), static_cast<int>(s.r[2]));
-    s.r[0] = static_cast<std::uint32_t>(static_cast<std::int32_t>(at));
+    s.r[0] = 0;
+    const auto bytes = file->Bytes();
+    if (bytes.empty() || bytes.size() > (1u << 30)) return true;
+    std::lock_guard<std::mutex> lk(assets_mu_);
+    if (!assets_.contains(file.get())) return true;
+    if (auto it = asset_buffers_.find(file.get()); it != asset_buffers_.end()) {
+      s.r[0] = it->second.address;
+      return true;
+    }
+    const auto size = (static_cast<std::uint32_t>(bytes.size()) + mem::kGuestPage - 1) & ~(mem::kGuestPage - 1);
+    std::string error;
+    const auto at = p_.MapFree(size, mem::kRead | mem::kWrite, &error);
+    if (!at) return true;  // A caller can still stream this asset through AAsset_read.
+    if (!p_.memory().Write(at, bytes.data(), bytes.size())) {
+      p_.memory().Unmap(at, size, &error);
+      return true;
+    }
+    asset_buffers_.emplace(file.get(), AssetBuffer{at, size});
+    s.r[0] = at;
     return true;
   });
   AddSpecial("AAsset_close", [this](exec::MachineState& s, std::string*) {
@@ -732,7 +779,13 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (handles_.Get(s.r[0], &host)) {
       handles_.Forget(host);
       std::lock_guard<std::mutex> lk(assets_mu_);
-      assets_.erase(static_cast<loader::ApkFile*>(host));
+      auto* file = static_cast<loader::ApkFile*>(host);
+      if (auto it = asset_buffers_.find(file); it != asset_buffers_.end()) {
+        std::string error;
+        p_.memory().Unmap(it->second.address, it->second.size, &error);
+        asset_buffers_.erase(it);
+      }
+      assets_.erase(file);
     }
     return true;
   });
@@ -740,8 +793,7 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = 1;
     return true;
   });
-  // Directory listing over an APK needs a per-manager cursor and a name filter; until it lands, answering
-  // "no directory" makes an engine fall back to its own file list rather than fail.
+  // Each directory owns its cursor and one reusable guest buffer.
   AddSpecial("AAssetManager_openDir", [this](exec::MachineState& s, std::string*) {
     if (!archive_) {
       s.r[0] = 0;
@@ -764,35 +816,52 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
       ++asset_logs_;
       log_("assets: openDir(\"" + dir + "\") = " + std::to_string(state->names.size()) + " entr(y|ies)");
     }
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     dirs_[handle] = std::move(state);
     s.r[0] = handle;
     return true;
   });
-  AddSpecial("AAssetDir_getNextFileName", [this](exec::MachineState& s, std::string*) {
+  AddSpecial("AAssetDir_rewind", [this](exec::MachineState& s, std::string*) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
+    const auto it = dirs_.find(s.r[0]);
+    if (it != dirs_.end()) it->second->next = 0;
+    return true;
+  });
+  AddSpecial("AAssetDir_getNextFileName", [this](exec::MachineState& s, std::string* why) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     const auto it = dirs_.find(s.r[0]);
     if (it == dirs_.end() || it->second->next >= it->second->names.size()) {
       s.r[0] = 0;
       return true;
     }
     DirState& d = *it->second;
-    const std::string& name = d.names[d.next++];
+    const std::string& name = d.names[d.next];
     if (d.buffer == 0) {
       std::string e;
-      d.buffer = p_.MapFree(256, mem::kRead | mem::kWrite, &e);
+      d.buffer = p_.MapFree(mem::kGuestPage, mem::kRead | mem::kWrite, &e);
       if (d.buffer == 0) {
         if (log_) log_("assets: no guest memory for a directory name: " + e);
         s.r[0] = 0;
         return true;
       }
     }
-    p_.memory().Write(d.buffer, name.c_str(), name.size() + 1);
+    if (name.size() >= mem::kGuestPage || !p_.memory().Write(d.buffer, name.c_str(), name.size() + 1)) {
+      *why = "AAssetDir_getNextFileName: name cannot fit in the guest directory buffer";
+      return false;
+    }
+    ++d.next;
     s.r[0] = d.buffer;
     return true;
   });
   AddSpecial("AAssetDir_close", [this](exec::MachineState& s, std::string*) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     const auto it = dirs_.find(s.r[0]);
     if (it != dirs_.end()) {
       handles_.Forget(it->second.get());
+      if (it->second->buffer) {
+        std::string error;
+        p_.memory().Unmap(it->second->buffer, mem::kGuestPage, &error);
+      }
       dirs_.erase(it);
     }
     return true;
@@ -1072,7 +1141,17 @@ std::vector<loader::Symbol> IosHost::LegacyExports(const std::string& library) {
       if (name.starts_with("SL_IID_")) add(name);
     }
   }
+  if (library.empty() || library == "libandroid.so") {
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("AAsset") && !gfx::FindThunk(name)) add(name);
+    }
+  }
   const bool gles = library.starts_with("libGLES");
+  if (library.empty() || gles) {
+    for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
+      if (specials_.contains(name)) add(name);
+    }
+  }
   for (const auto& [name, entry] : gfx::ThunkTable()) {
     if ((library.empty() || library == entry.lib ||
          (gles && std::string_view{entry.lib}.starts_with("libGLES")))

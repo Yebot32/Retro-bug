@@ -4,6 +4,8 @@
 // answers the same names the same way.
 #include "host_slots.h"
 #include "thunks.h"
+#include "rb/gfx/program_names.h"
+#include "rb/gfx/shader_link.h"
 #include "rb/abi/guest_log.h"
 
 #include <EGL/egl.h>
@@ -623,47 +625,17 @@ void HostSlots::enable_thunks() {
     *why = "glGetBufferPointerv: result is not writable guest memory";
     return false;
   });
-  // glGetUniformIndices / glTransformFeedbackVaryings: an array of guest string pointers, read into host strings.
-  AddSpecial("glGetUniformIndices", [this](exec::MachineState& s, std::string* why) {
-    using Fn = void (*)(unsigned, int, const char* const*, unsigned*);
-    static Fn f = nullptr;
-    if (f == nullptr) f = reinterpret_cast<Fn>(HostSymbol("libGLESv3.so", "glGetUniformIndices"));
-    if (f == nullptr) { *why = "this device's libGLESv3 has no glGetUniformIndices"; return false; }
-    const int count = static_cast<std::int32_t>(s.r[1]);
-    if (count < 0 || count > 4096) { *why = "glGetUniformIndices: count " + std::to_string(count); return false; }
-    auto& mem = p_.memory();
-    std::vector<std::string> names(static_cast<std::size_t>(count));
-    std::vector<const char*> ptrs(static_cast<std::size_t>(count));
-    for (int i = 0; i < count; ++i) {
-      std::uint32_t at = 0;
-      mem.Read(s.r[2] + 4u * static_cast<std::uint32_t>(i), &at, 4);
-      names[static_cast<std::size_t>(i)] = GuestStringOrEmpty(mem, at);
-      ptrs[static_cast<std::size_t>(i)] = names[static_cast<std::size_t>(i)].c_str();
-    }
-    std::vector<unsigned> out(static_cast<std::size_t>(count));
-    f(s.r[0], count, ptrs.data(), out.data());
-    if (count > 0 && !mem.Write(s.r[3], out.data(), out.size() * 4)) { *why = "glGetUniformIndices: indices not writable"; return false; }
-    return true;
+  AddSpecial("glLinkProgram", [](exec::MachineState& s, std::string* why) {
+    return gfx::LinkProgram(s.r[0], [](const char* name) { return HostSymbol("libGLESv2.so", name); }, why);
   });
-  AddSpecial("glTransformFeedbackVaryings", [this](exec::MachineState& s, std::string* why) {
-    using Fn = void (*)(unsigned, int, const char* const*, unsigned);
-    static Fn f = nullptr;
-    if (f == nullptr) f = reinterpret_cast<Fn>(HostSymbol("libGLESv3.so", "glTransformFeedbackVaryings"));
-    if (f == nullptr) { *why = "this device's libGLESv3 has no glTransformFeedbackVaryings"; return false; }
-    const int count = static_cast<std::int32_t>(s.r[1]);
-    if (count < 0 || count > 4096) { *why = "glTransformFeedbackVaryings: count " + std::to_string(count); return false; }
-    auto& mem = p_.memory();
-    std::vector<std::string> names(static_cast<std::size_t>(count));
-    std::vector<const char*> ptrs(static_cast<std::size_t>(count));
-    for (int i = 0; i < count; ++i) {
-      std::uint32_t at = 0;
-      mem.Read(s.r[2] + 4u * static_cast<std::uint32_t>(i), &at, 4);
-      names[static_cast<std::size_t>(i)] = GuestStringOrEmpty(mem, at);
-      ptrs[static_cast<std::size_t>(i)] = names[static_cast<std::size_t>(i)].c_str();
-    }
-    f(s.r[0], count, ptrs.data(), s.r[3]);
-    return true;
-  });
+  for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
+    const bool indices = std::string_view(name) == "glGetUniformIndices";
+    auto* driver = HostSymbol("libGLESv3.so", name);
+    if (!driver) continue;
+    AddSpecial(name, [this, indices, driver](exec::MachineState& s, std::string* why) {
+      return gfx::ProgramNames(p_.memory(), s.r[0], s.r[1], s.r[2], s.r[3], indices, driver, why);
+    });
+  }
   // glGetVertexAttribPointerv(index, pname, void** out): the host answers what glVertexAttribPointer was given — a
   // translated guest pointer (client array) or a buffer offset. A pointer into the guest window goes back as its guest
   // address; anything else is an offset, which fits in 32 bits.
