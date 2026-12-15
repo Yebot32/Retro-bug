@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <sstream>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -612,6 +613,18 @@ void proc_maps_describes_guest_addresses_and_permissions() {
   CHECK(process->memory().ProtAt(0x40000) == mem::kRead);
   CHECK(process->memory().ProtAt(0x41000) == (mem::kRead | mem::kWrite));
   const auto maps = process->ProcMaps();
+  const auto stat = process->ProcStat();
+  std::istringstream fields(stat);
+  std::string token;
+  unsigned count = 0;
+  while (fields >> token) {
+    ++count;
+    if (count == 1) CHECK(token == std::to_string(GuestProcess::kPid));
+    if (count == 28) CHECK(token == std::to_string(process->stack_top()));
+  }
+  CHECK(count == 52);
+  CHECK(stat.ends_with('\n'));
+  CHECK(process->memory().ProtAt(process->stack_top() - 1) & mem::kWrite);
   CHECK_CTX(maps.find("00040000-00041000 r--p 00000000 00:00 0\n") != std::string::npos, maps);
   CHECK_CTX(maps.find("00041000-00042000 rw-p 00000000 00:00 0\n") != std::string::npos, maps);
   CHECK_CTX(maps.find("00042000-00043000 ---p 00000000 00:00 0\n") != std::string::npos, maps);

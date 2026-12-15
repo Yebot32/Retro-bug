@@ -150,6 +150,22 @@ std::string GuestProcess::CpuInfo(unsigned processors) {
   return info;
 }
 
+std::string GuestProcess::ProcStat() const {
+  // Older Unity collectors fall back to startstack when pthread_getattr_np
+  // cannot identify the initial thread. Never expose the host stack here.
+  const auto pid = std::to_string(kPid);
+  std::string row = pid + " (retrobug) R 1 " + pid + " " + pid + " 0 -1";
+  for (unsigned field = 9; field <= 52; ++field) {
+    switch (field) {
+      case 18: row += " 20"; break;  // default priority
+      case 20: row += " 1"; break;   // initial thread
+      case 28: row += " " + std::to_string(stack_top_); break;
+      default: row += " 0"; break;
+    }
+  }
+  return row + "\n";
+}
+
 std::string GuestProcess::ProcMaps() const {
   std::string info;
   for (const auto& [lo, hi] : mem_->MappedRanges()) {

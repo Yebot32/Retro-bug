@@ -808,6 +808,10 @@ bool RbIosSession::Boot(std::string* err) {
     }
     process.monitor().set_file_provider([&process, cpuinfo, proc_stat, cpu_set, meminfo](const std::string& path)
                                            -> std::optional<std::vector<std::uint8_t>> {
+      if (path == "/proc/self/stat" || path == "/proc/" + std::to_string(process.kPid) + "/stat") {
+        const auto stat = process.ProcStat();
+        return std::vector<std::uint8_t>(stat.begin(), stat.end());
+      }
       if (path == "/proc/self/maps") {
         const auto maps = process.ProcMaps();
         return std::vector<std::uint8_t>(maps.begin(), maps.end());
