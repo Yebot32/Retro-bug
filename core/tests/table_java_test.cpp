@@ -565,6 +565,8 @@ void native_callbacks_reach_the_registration() {
     return static_cast<std::uint64_t>(7);
   });
   rb::java::InstallHalfbrick(r.java);
+  CHECK(r.CallStatic("com/halfbrick/mortar/Reachability", "isOnline", "()Z") == 0);
+  CHECK(!r.java.ExceptionCheck());
   const char* mortar = "com/halfbrick/mortar/NativeGameLib";
   CHECK(r.java.RegisterNatives(r.Cls(mortar), {{"native_threadEntry", "(I)V", reinterpret_cast<void*>(2)}}) == 0);
   r.CallStatic(mortar, "native_threadEntry", "(I)V", {0xdeadbeefu});

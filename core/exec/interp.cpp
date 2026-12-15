@@ -69,6 +69,22 @@
 #include <utility>
 
 namespace rb::exec {
+
+// Metadata belongs to the executor's block cache. Eviction and code invalidation
+// discard it with the IR. Never retain register values or guest addresses here.
+struct InterpBlock : isa::TranslatedBlock {
+  explicit InterpBlock(isa::TranslatedBlock&& block) : isa::TranslatedBlock(std::move(block)) {}
+  struct Operands {
+    std::uint32_t word[3]{};
+    std::uint8_t immediates = 0;
+    std::uint8_t slots = 0;
+    std::uint8_t count = 0;
+    std::uint8_t reg = 0;
+  };
+  mutable bool visited = false;
+  mutable std::vector<Operands> operands;
+};
+
 namespace {
 
 using Dynarmic::A32::ExtReg;
@@ -801,6 +817,42 @@ bool ImmediateAsU64(const Value& v, std::uint64_t& out) {
   return true;
 }
 
+// Decode only after a block is reused. Wide immediates, marker values and
+// uncommon argument positions continue through the full IR reader.
+const InterpBlock::Operands* PrepareOperands(const InterpBlock& block) {
+  if (!block.operands.empty()) return block.operands.data();
+  if (!block.visited) {
+    block.visited = true;
+    return nullptr;
+  }
+  block.operands.reserve(block.ir.size());
+  for (const auto& inst : block.ir) {
+    auto& entry = block.operands.emplace_back();
+    entry.count = static_cast<std::uint8_t>(inst.NumArgs());
+    for (unsigned i = 0; i < entry.count && i < 3; ++i) {
+      const auto v = inst.GetArg(i);
+      if (v.IsEmpty()) continue;
+      if (i == 0 && (inst.GetOpcode() == Opcode::A32GetRegister || inst.GetOpcode() == Opcode::A32SetRegister)) {
+        entry.reg = static_cast<std::uint8_t>(v.GetA32RegRef());
+      } else if (!v.IsImmediate()) {
+        entry.word[i] = v.GetInst()->GetName();
+        entry.slots |= 1u << i;
+        // The high bit distinguishes a 64-bit TST when a flag producer
+        // has no attached NZCV. Only operand zero feeds these operations.
+        if (i == 0 && (inst.GetOpcode() == Opcode::GetNZCVFromOp || inst.GetOpcode() == Opcode::GetNZFromOp) &&
+            v.GetType() == Type::U64) entry.slots |= 0x80;
+      } else {
+        std::uint64_t bits = 0;
+        if (ImmediateAsU64(v, bits) && bits <= UINT32_MAX) {
+          entry.word[i] = static_cast<std::uint32_t>(bits);
+          entry.immediates |= 1u << i;
+        }
+      }
+    }
+  }
+  return block.operands.data();
+}
+
 /// The ARM condition codes as the architecture defines them. AL and NV are both spelled out rather
 /// than left to a default, so a new enumerator in Dynarmic's list fails to compile here instead of
 /// quietly becoming "never taken".
@@ -884,7 +936,7 @@ class BlockRunner : private BlockScratch {
 
   /// Returns false when execution must stop, with `stop` filled in. On true, `successor` is where to
   /// go next — already reflected in the location reference handed to the constructor.
-  bool Run(const isa::TranslatedBlock& block, LocationDescriptor& successor) {
+  bool Run(const InterpBlock& block, LocationDescriptor& successor) {
     steps = 0;
     check_bit = false;
     svc_pending_ = false;
@@ -909,8 +961,10 @@ class BlockRunner : private BlockScratch {
       ge_.resize(slots);
     }
     valid_.assign(slots, std::uint8_t{0});
+    operands_ = PrepareOperands(block);
     for (const auto& inst : block.ir) {
       if (!Step(&inst)) return false;
+      if (operands_) ++operands_;
       ++steps;
     }
     return Take(block.ir.GetTerminal(), successor);
@@ -926,7 +980,7 @@ class BlockRunner : private BlockScratch {
   std::uint8_t end_it_ = 0;
 
   [[nodiscard]] bool HasArgs(const Inst* inst, std::size_t n) {
-    if (inst->NumArgs() < n) {
+    if ((operands_ ? operands_->count : inst->NumArgs()) < n) {
       stop.reason = StopReason::Unimplemented;
       stop.detail = std::string{Dynarmic::IR::GetNameOf(inst->GetOpcode())} + ": expected " +
                     std::to_string(n) + " arguments, the IR gave " + std::to_string(inst->NumArgs());
@@ -994,7 +1048,25 @@ class BlockRunner : private BlockScratch {
     return true;
   }
 
+  const InterpBlock::Operands* operands_ = nullptr;
+
+  template<typename T>
+  bool CachedWord(std::size_t i, T& out) const {
+    if (!operands_ || i >= 3) return false;
+    const auto value = operands_->word[i];
+    if (operands_->immediates & (1u << i)) {
+      out = value;
+      return true;
+    }
+    if ((operands_->slots & (1u << i)) && HasValue(value, kTemp)) {
+      out = static_cast<T>(temps_[value].d());
+      return true;
+    }
+    return false;
+  }
+
   [[nodiscard]] bool W32(const Inst* inst, std::size_t i, std::uint32_t& out) {
+    if (CachedWord(i, out)) return true;
     if (!HasArgs(inst, i + 1)) return false;
     V t{};
     if (!Read(inst->GetArg(i), t)) return false;
@@ -1013,6 +1085,7 @@ class BlockRunner : private BlockScratch {
   }
 
   [[nodiscard]] bool W64(const Inst* inst, std::size_t i, std::uint64_t& out) {
+    if (CachedWord(i, out)) return true;
     if (!HasArgs(inst, i + 1)) return false;
     V t{};
     if (!Read(inst->GetArg(i), t)) return false;
@@ -1050,7 +1123,12 @@ class BlockRunner : private BlockScratch {
 
   /// The NZCV a `SetCpsr*` writer consumes. NZCV-typed values are stored in CPSR's own nibble layout
   /// (`STR Wnzcv, cpsr_nzcv`), so a producer this file did not record is decoded rather than dropped.
-  [[nodiscard]] bool NzcvOf(const Value& arg, Flags& out) {
+  [[nodiscard]] bool NzcvOf(const Inst* inst, Flags& out) {
+    if (operands_ && (operands_->slots & 1) && HasValue(operands_->word[0], kFlags)) {
+      out = produced_[operands_->word[0]];
+      return true;
+    }
+    const Value arg = inst->GetArg(0);
     if (arg.IsImmediate()) {
       std::uint64_t bits = 0;
       out = ImmediateAsU64(arg, bits) ? Flags::from_cpsr(static_cast<std::uint32_t>(bits)) : Flags{};
@@ -1390,7 +1468,7 @@ bool BlockRunner::Step(const Inst* inst) {
     // ---------------------------------------------------------------- register file
     case Opcode::A32GetRegister: {
       if (!HasArgs(inst, 1)) return false;
-      const int index = static_cast<int>(inst->GetArg(0).GetA32RegRef());
+      const int index = operands_ ? operands_->reg : static_cast<int>(inst->GetArg(0).GetA32RegRef());
       Put(inst, V{index == static_cast<int>(Reg::PC) ? location_.PC() : state_.r[index], 0});
       return true;
     }
@@ -1398,7 +1476,7 @@ bool BlockRunner::Step(const Inst* inst) {
       if (!HasArgs(inst, 2)) return false;
       std::uint32_t value = 0;
       if (!W32(inst, 1, value)) return false;
-      WriteReg(inst->GetArg(0).GetA32RegRef(), value);
+      WriteReg(operands_ ? static_cast<Reg>(operands_->reg) : inst->GetArg(0).GetA32RegRef(), value);
       return true;
     }
 
@@ -1529,7 +1607,7 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::A32SetCpsrNZ: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       if (op == Opcode::A32SetCpsrNZCV) {
         state_.cpsr = (state_.cpsr & ~0xf000'0000u) | f.in_cpsr();
       } else {  // NZ only: the guest's C and V stay as they were.
@@ -1544,7 +1622,7 @@ bool BlockRunner::Step(const Inst* inst) {
       // `GetCarryFromOp` on the shift, and only a two-operand writer can recombine them.
       if (!HasArgs(inst, 2)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       V c{};
       if (!Read(inst->GetArg(1), c)) return false;
       const Flags cur = Flags::from_cpsr(state_.cpsr);
@@ -1727,10 +1805,17 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::GetNZCVFromOp:
     case Opcode::GetNZFromOp: {
       if (!HasArgs(inst, 1)) return false;
-      const Value arg = inst->GetArg(0);
       Flags f{};
-      if (!FlagsFromOp(arg, f)) return false;
+      const unsigned slot = operands_ && (operands_->slots & 1) ? operands_->word[0] : 0;
+      if (HasValue(slot, kFlags)) {
+        f = produced_[slot];
+      } else if (HasValue(slot, kTemp)) {
+        f = Tst(temps_[slot].d(), (operands_->slots & 0x80) ? 64 : 32);
+      } else if (!FlagsFromOp(inst->GetArg(0), f)) {
+        return false;
+      }
       if (Probe()) {
+        const Value arg = inst->GetArg(0);
         const bool attached = !arg.IsImmediate() && Produced(arg.GetInst()) != nullptr;
         std::fprintf(stderr, "  [%s] %s -> n%d z%d c%d v%d\n",
                      Dynarmic::IR::GetNameOf(op).c_str(),
@@ -1754,7 +1839,7 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::GetCFlagFromNZCV: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       Put(inst, V{f.c ? 1u : 0u, 0});
       return true;
     }
@@ -3865,8 +3950,8 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
     // cache. See the class comment in interp.h.
     const BlockKey key = MakeKey(location);
     const bool cacheable = (memory_.ProtAt(location.PC()) & mem::kWrite) == 0;
-    const isa::TranslatedBlock* block = nullptr;
-    std::shared_ptr<isa::TranslatedBlock> uncached;
+    const InterpBlock* block = nullptr;
+    std::shared_ptr<InterpBlock> uncached;
     const std::size_t recent_index = ((key.pc >> 1) ^ (key.pc >> 9)) % recent_blocks_.size();
     auto& recent = recent_blocks_[recent_index];
     if (cacheable) {
@@ -3890,7 +3975,7 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
         result.detail = std::move(err);
         break;
       }
-      uncached = std::make_shared<isa::TranslatedBlock>(std::move(*translated));
+      uncached = std::make_shared<InterpBlock>(std::move(*translated));
       block = uncached.get();
       // AOT task 4: a translate miss is a block start. That is true for the first execution of a
       // cacheable block and for every execution of one in a writable page (never cached), and it is the

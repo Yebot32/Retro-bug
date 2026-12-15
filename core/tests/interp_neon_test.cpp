@@ -361,6 +361,44 @@ void zip_and_unzip_use_the_correct_vector_width() {
   CHECK(in.d[11] == 0x0000001300000003ull);
 }
 
+// Reuse one read-only block with different data and flags. Writable test
+// pages normally skip the cache, so an ordinary one-shot test misses this path.
+void cached_operands_follow_live_state() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  std::string err;
+  // Thumb: adds r0, #1; eors r1, r0; bx lr.
+  const std::uint8_t program[] = {0x01, 0x30, 0x41, 0x40, 0x70, 0x47};
+  CHECK(rig.mem->Write(kCode, program, sizeof program));
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead, &err), err);
+  const auto run = [&](std::uint32_t initial, std::uint32_t increment) {
+    exec::MachineState state{};
+    state.mode = isa::Mode::Thumb;
+    state.pc = state.r[15] = kCode;
+    state.r[13] = kStackTop;
+    state.r[14] = kReturn;
+    state.r[0] = initial;
+    state.r[1] = 1;
+    const auto result = rig.exec->Run(state, 1000);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK(state.r[0] == initial + increment);
+    CHECK(state.r[1] == ((initial + increment) ^ 1u));
+    CHECK(((state.cpsr >> 30) & 1u) == (state.r[1] == 0));
+    CHECK(((state.cpsr >> 29) & 1u) == (state.r[0] < initial));
+  };
+  run(9, 1);
+  run(0, 1);
+  run(UINT32_MAX, 1);
+  run(0x7fffffffu, 1);
+  rig.exec->Invalidate(kCode, kCode + mem::kGuestPage);
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead | mem::kWrite, &err), err);
+  const std::uint8_t two = 2;
+  CHECK(rig.mem->Write(kCode, &two, 1));
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead, &err), err);
+  run(1, 2);
+  run(UINT32_MAX, 2);
+}
+
 void transpose_lanes() {
   const auto check = [](std::uint8_t opcode, std::uint8_t regs, std::uint64_t d0, std::uint64_t d1,
                         std::uint64_t d2, std::uint64_t d3) {
@@ -414,6 +452,7 @@ void immediate_right_shifts() {
 }  // namespace
 
 int main() {
+  cached_operands_follow_live_state();
   transpose_lanes();
   immediate_right_shifts();
   reciprocal_square_root();
