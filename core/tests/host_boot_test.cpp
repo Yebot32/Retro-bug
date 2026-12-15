@@ -696,6 +696,32 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   j.DefineMethod("fixture/Callback", "run", "()V", false, [&](auto&, int, const auto&) { ++runs; return 0u; });
   const auto runnable = j.NewInstance("fixture/Callback");
   const auto handler_class = j.FindClass("android/os/Handler");
+  const auto helper = j.FindClass("com/unity3d/player/ReflectionHelper");
+  const auto ctor_lookup = j.GetMethodID(helper, "getConstructorID",
+      "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;", true);
+  CHECK(ctor_lookup != 0);
+  const auto reflected = j.Call('L', true, helper, 0, ctor_lookup, {handler_class, j.NewString(u"()V")});
+  CHECK(j.ObjectClassName(j.ObjectOf(reflected)) == "java/lang/reflect/Constructor");
+  std::string member_name, descriptor;
+  bool static_member = true;
+  const auto recovered = j.FromReflected(reflected, false, &member_name, &descriptor, &static_member);
+  CHECK(recovered == j.GetMethodID(handler_class, "<init>", "()V", false));
+  CHECK(member_name == "<init>" && descriptor == "()V" && !static_member);
+  const auto method_lookup = j.GetMethodID(helper, "getMethodID",
+      "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;", true);
+  const auto method_ref = j.Call('L', true, helper, 0, method_lookup,
+      {handler_class, j.NewString(u"getLooper"), j.NewString(u"()Landroid/os/Looper;"), 0});
+  CHECK(j.FromReflected(method_ref, false, &member_name, &descriptor, &static_member) ==
+        j.GetMethodID(handler_class, "getLooper", "()Landroid/os/Looper;", false));
+  CHECK(member_name == "getLooper" && !static_member);
+  const auto field_lookup = j.GetMethodID(helper, "getFieldID",
+      "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;", true);
+  const auto player_cls = j.FindClass("com/unity3d/player/UnityPlayer");
+  const auto field_ref = j.Call('L', true, helper, 0, field_lookup,
+      {player_cls, j.NewString(u"currentActivity"), j.NewString(u"Landroid/app/Activity;"), 1});
+  CHECK(j.FromReflected(field_ref, true, &member_name, &descriptor, &static_member) ==
+        j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true));
+  CHECK(member_name == "currentActivity" && static_member);
   const auto handler = j.NewObject(handler_class, j.GetMethodID(handler_class, "<init>", "()V", false), {});
   CHECK(invoke('Z', handler, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 0);
   std::string why;
