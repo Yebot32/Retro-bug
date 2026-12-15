@@ -779,6 +779,12 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
   });
   vm.DefineMethod(handler, "<init>", "(Landroid/os/Looper;)V", false,
                   [](Java& j, int self, const auto& args) { PutObject(j, self, "looper", args.at(0)); return 0u; });
+  vm.DefineMethod(handler, "<init>", "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", false,
+                  [](Java& j, int self, const auto& args) {
+    PutObject(j, self, "looper", args.at(0));
+    PutObject(j, self, "callback", args.at(1));
+    return 0u;
+  });
   vm.DefineMethod(handler, "getLooper", "()Landroid/os/Looper;", false,
                   [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "looper")); });
   vm.DefineMethod(handler, "post", "(Ljava/lang/Runnable;)Z", false, [tasks](Java& j, int self, const auto& args) {
@@ -875,6 +881,33 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   java.DefineClass("android/view/ViewGroup", "android/view/View");
   java.DefineClass("android/widget/FrameLayout", "android/view/ViewGroup");
   java.DefineClass(kPlayer, "android/widget/FrameLayout");
+  // AndroidJavaObject resolves these helpers together. Return actual table
+  // members so FromReflectedMethod/Field recover their original JNI IDs.
+  constexpr char helper[] = "com/unity3d/player/ReflectionHelper";
+  java.DefineClass(helper, "java/lang/Object");
+  const auto lookup = [](bool ctor, bool field) {
+    return [ctor, field](Java& j, int, const auto& args) -> Java::Ref {
+      const auto text = [&](unsigned i) {
+        auto s = j.GetStringChars(args.at(i));
+        return std::string(s.begin(), s.end());
+      };
+      const auto cls = args.at(0);
+      const auto name = ctor ? std::string("<init>") : text(1);
+      const auto sig = text(ctor ? 1 : 2);
+      const bool is_static = !ctor && args.at(3) != 0;
+      const auto id = field ? j.GetFieldID(cls, name, sig, is_static)
+                            : j.GetMethodID(cls, name, sig, is_static);
+      return id ? j.ToReflected(cls, id, field, is_static) : 0;
+    };
+  };
+  java.DefineMethod(helper, "getConstructorID",
+                    "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;", true, lookup(true, false));
+  java.DefineMethod(helper, "getMethodID",
+                    "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;", true,
+                    lookup(false, false));
+  java.DefineMethod(helper, "getFieldID",
+                    "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;", true,
+                    lookup(false, true));
   java.DefineClass(kActivity, "android/app/Activity");
   java.DefineClass(kSurface, "java/lang/Object");
   java.DefineClass("com/unity3d/player/ReflectionHelper", "java/lang/Object");

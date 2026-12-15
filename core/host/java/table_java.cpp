@@ -644,7 +644,9 @@ std::int32_t TableJava::UnregisterNatives(Ref cls) {
 
 TableJava::Ref TableJava::ToReflected(Ref /*cls*/, Id id, bool is_field, bool /*is_static*/) {
   std::lock_guard<std::mutex> lk(mu_);
-  const int o = NewObjectLocked(ClassNamed(is_field ? "java/lang/reflect/Field" : "java/lang/reflect/Method"));
+  const bool ctor = !is_field && id < methods_.size() && methods_[id].name == "<init>";
+  const int o = NewObjectLocked(ClassNamed(is_field ? "java/lang/reflect/Field" :
+                                          ctor ? "java/lang/reflect/Constructor" : "java/lang/reflect/Method"));
   objects_[o].member = id;
   objects_[o].member_is_field = is_field;
   return MakeRefLocked(o);

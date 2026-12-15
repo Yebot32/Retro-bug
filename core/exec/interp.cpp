@@ -1802,6 +1802,23 @@ bool BlockRunner::Step(const Inst* inst) {
       Put(inst, V{f.c ? 1u : 0u, 0});
       return true;
     }
+    case Opcode::SignedSaturation:
+    case Opcode::UnsignedSaturation: {
+      if (!HasArgs(inst, 2)) return false;
+      std::uint32_t raw = 0, width = 0;
+      if (!W32(inst, 0, raw) || !W32(inst, 1, width)) return false;
+      // Both instructions take a signed input. Use a wide bound for SSAT #32.
+      const bool sign = op == Opcode::SignedSaturation;
+      if (sign ? (width < 1 || width > 32) : width > 31) return false;
+      const auto limit = std::int64_t{1} << (width - unsigned(sign));
+      const std::int64_t input = static_cast<std::int32_t>(raw);
+      const auto value = std::clamp(input, sign ? -limit : 0, limit - 1);
+      Put(inst, V{static_cast<std::uint32_t>(value), 0});
+      Flags flags{};
+      flags.v = input != value;
+      NoteFlags(inst, flags);
+      return true;
+    }
     case Opcode::GetOverflowFromOp: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};

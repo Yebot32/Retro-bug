@@ -451,7 +451,33 @@ void immediate_right_shifts() {
 
 }  // namespace
 
+static void scalar_saturation_and_sticky_q() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // usat r0,#8,r0; ssat r1,#8,r1; usat r2,#0,r2; ssat r3,#32,r3; bx lr
+  const std::uint8_t program[] = {0x80,0xf3,0x08,0x00, 0x01,0xf3,0x07,0x01,
+                                  0x82,0xf3,0x00,0x02, 0x03,0xf3,0x1f,0x03, 0x70,0x47};
+  constexpr unsigned q = 1u << 27;
+  struct Case { unsigned a, b, c, initial, ra, rb, expected; };
+  for (auto t : {Case{255,127,0,0,255,127,0}, Case{0,0xffffff80,0,q,0,0xffffff80,q},
+                 Case{256,0,0,0,255,0,q}, Case{0xffffffff,0,0,0,0,0,q},
+                 Case{7,128,0,0,7,127,q}, Case{7,0xffffff7f,0,0,7,0xffffff80,q},
+                 Case{7,0,1,0,7,0,q}}) {
+    exec::MachineState in{};
+    in.cpsr |= t.initial;
+    in.r[0] = t.a;
+    in.r[1] = t.b;
+    in.r[2] = t.c;
+    in.r[3] = 0x80000000;
+    auto rr = Run(rig, program, sizeof program, in);
+    CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+    CHECK(in.r[0] == t.ra && in.r[1] == t.rb && in.r[2] == 0 && in.r[3] == 0x80000000);
+    CHECK((in.cpsr & q) == t.expected);
+  }
+}
+
 int main() {
+  scalar_saturation_and_sticky_q();
   cached_operands_follow_live_state();
   transpose_lanes();
   immediate_right_shifts();
