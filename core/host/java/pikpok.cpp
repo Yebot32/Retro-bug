@@ -33,7 +33,9 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env, int density_dpi) {
   // does not run here; the methods answer without doing anything, which is what an iPad without a
   // accelerometer or a text cursor needs.
   for (const char* cls : {"com/pikpok/MabSensors", "com/pikpok/MabGesture", "com/pikpok/MabWebDownloader",
-                          "com/pikpok/turbo/DeviceOrientation", "com/pikpok/MabAlertView"}) {
+                          "com/pikpok/turbo/DeviceOrientation", "com/pikpok/MabAlertView",
+                          // OREO constructs this at startup. No billing service is connected.
+                          "com/pikpok/iapgoogle/MabIAPManager"}) {
     java.DefineClass(cls, "java/lang/Object");
     java.DefineMethod(cls, "<init>", "(J)V", false,
                       [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });

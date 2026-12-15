@@ -361,6 +361,33 @@ void zip_and_unzip_use_the_correct_vector_width() {
   CHECK(in.d[11] == 0x0000001300000003ull);
 }
 
+void transpose_lanes() {
+  const auto check = [](std::uint8_t opcode, std::uint8_t regs, std::uint64_t d0, std::uint64_t d1,
+                        std::uint64_t d2, std::uint64_t d3) {
+    Rig rig = build();
+    if (!rig.ok) return;
+    // Thumb VTRN q0, q1 or d0, d2 followed by bx lr.
+    const std::uint8_t program[] = {opcode, 0xff, regs, 0x00, 0x70, 0x47};
+    exec::MachineState in{};
+    in.d[0] = 0x0706050403020100ull;
+    in.d[1] = 0x0f0e0d0c0b0a0908ull;
+    in.d[2] = 0x1716151413121110ull;
+    in.d[3] = 0x1f1e1d1c1b1a1918ull;
+    const auto result = Run(rig, program, sizeof program, in);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK_CTX(in.d[0] == d0, Hex64(in.d[0]));
+    CHECK_CTX(in.d[1] == d1, Hex64(in.d[1]));
+    CHECK_CTX(in.d[2] == d2, Hex64(in.d[2]));
+    CHECK_CTX(in.d[3] == d3, Hex64(in.d[3]));
+  };
+  check(0xba, 0xc2, 0x1312111003020100ull, 0x1b1a19180b0a0908ull,
+        0x1716151407060504ull, 0x1f1e1d1c0f0e0d0cull);
+  check(0xb6, 0xc2, 0x1514050411100100ull, 0x1d1c0d0c19180908ull,
+        0x1716070613120302ull, 0x1f1e0f0e1b1a0b0aull);
+  check(0xb2, 0x82, 0x1606140412021000ull, 0x0f0e0d0c0b0a0908ull,
+        0x1707150513031101ull, 0x1f1e1d1c1b1a1918ull);
+}
+
 void immediate_right_shifts() {
   const auto check = [](std::uint8_t op, std::uint8_t prefix, std::uint8_t src,
                         std::uint64_t lo, std::uint64_t hi, std::uint64_t want_lo, std::uint64_t want_hi) {
@@ -387,6 +414,7 @@ void immediate_right_shifts() {
 }  // namespace
 
 int main() {
+  transpose_lanes();
   immediate_right_shifts();
   reciprocal_square_root();
   widening_products_and_pair_sums();

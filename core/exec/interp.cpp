@@ -3592,6 +3592,26 @@ bool BlockRunner::Step(const Inst* inst) {
       Put(inst, V{compare(a.lo, b.lo), compare(a.hi, b.hi)});
       return true;
     }
+    case Opcode::VectorTranspose8: case Opcode::VectorTranspose16:
+    case Opcode::VectorTranspose32: case Opcode::VectorTranspose64: {
+      V a{}, b{}, out{};
+      std::uint8_t odd = 0;
+      if (!W128(inst, 0, a) || !W128(inst, 1, b) || !ByteArg(inst, 2, odd)) return false;
+      const auto op = inst->GetOpcode();
+      const unsigned bytes = op == Opcode::VectorTranspose8 ? 1 : op == Opcode::VectorTranspose16 ? 2 :
+                             op == Opcode::VectorTranspose32 ? 4 : 8;
+      // VTRN selects the even lanes for the first destination and odd lanes for the second.
+      const auto* first = reinterpret_cast<const std::uint8_t*>(&a);
+      const auto* second = reinterpret_cast<const std::uint8_t*>(&b);
+      auto* result = reinterpret_cast<std::uint8_t*>(&out);
+      for (unsigned i = 0; i < 16; i += 2 * bytes) {
+        const unsigned src = i + (odd ? bytes : 0);
+        std::memcpy(result + i, first + src, bytes);
+        std::memcpy(result + i + bytes, second + src, bytes);
+      }
+      Put(inst, out);
+      return true;
+    }
     case Opcode::VectorDeinterleaveEven8: case Opcode::VectorDeinterleaveEven16:
     case Opcode::VectorDeinterleaveEven32: case Opcode::VectorDeinterleaveEven64:
     case Opcode::VectorDeinterleaveEvenLower8: case Opcode::VectorDeinterleaveEvenLower16:

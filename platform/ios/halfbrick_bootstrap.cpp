@@ -109,7 +109,7 @@ bool HalfbrickBootstrap::Start(const std::string& apk_path, int width, int heigh
     const std::uint32_t cls = version_jni->ToGuestLocal(java_.FindClass(kNativeClass), &version_why);
     if (cls != 0) {
       rb::exec::RunResult rr{};
-      const auto r = Call(gles_version_, "VII", {rb::abi::Value32::Ptr(version_jni->env()),
+      const auto r = Call(gles_version_, "III", {rb::abi::Value32::Ptr(version_jni->env()),
                                                  rb::abi::Value32::Ptr(cls)}, &rr);
       if (rr.reason == rb::exec::StopReason::Returned) gles_version = r.i();
     }
@@ -146,7 +146,7 @@ bool HalfbrickBootstrap::Start(const std::string& apk_path, int width, int heigh
   if (ok && init_opensl_ != 0) {
     rb::exec::RunResult rr{};
     const std::uint32_t assets = jni->ToGuestLocal(java_.NewInstance("android/content/res/AssetManager"), &why);
-    const auto r = Call(init_opensl_, "VIIL",
+    const auto r = Call(init_opensl_, "ZIIL",
                         {rb::abi::Value32::Ptr(jni->env()), rb::abi::Value32::Ptr(cls),
                          rb::abi::Value32::Ptr(assets)},
                         &rr);
@@ -187,7 +187,7 @@ bool HalfbrickBootstrap::Render(std::string* err) {
   CallGl("glCullFace", 1029);   // GL_BACK
   CallGl("glEnable", 2929);     // GL_DEPTH_TEST
   rb::exec::RunResult rr{};
-  const auto r = Call(step_, "VII", {rb::abi::Value32::Ptr(jni->env()), rb::abi::Value32::Ptr(cls)}, &rr);
+  const auto r = Call(step_, "ZII", {rb::abi::Value32::Ptr(jni->env()), rb::abi::Value32::Ptr(cls)}, &rr);
   jni->PopFrame(0);
   if (rr.reason != rb::exec::StopReason::Returned) {
     if (err != nullptr) *err = "step stopped: " + rr.detail;
@@ -242,7 +242,7 @@ void HalfbrickBootstrap::Touch(int id, int action, float x, float y) {
   const std::uint32_t cls = jni->ToGuestLocal(java_.FindClass(kNativeClass), &why);
   if (cls != 0) {
     rb::exec::RunResult rr{};
-    Call(touch_, "VIIJIFFFF",
+    Call(touch_, "VIIIJIFFFF",
          {rb::abi::Value32::Ptr(jni->env()), rb::abi::Value32::Ptr(cls), rb::abi::Value32::S32(action),
           rb::abi::Value32::I64(ms), rb::abi::Value32::S32(0), rb::abi::Value32::F32(nx),
           rb::abi::Value32::F32(ny), rb::abi::Value32::F32(1.0f), rb::abi::Value32::F32(0.0f)},
