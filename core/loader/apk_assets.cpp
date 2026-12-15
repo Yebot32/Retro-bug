@@ -58,6 +58,7 @@ std::int64_t ApkFile::Seek(std::int64_t off, int whence) {
     case 2: base = static_cast<std::int64_t>(bytes_.size()); break; // SEEK_END
     default: return -1;
   }
+  if (off > INT64_MAX - base) return -1;
   const std::int64_t next = base + off;
   if (next < 0) return -1;
   pos_ = next;

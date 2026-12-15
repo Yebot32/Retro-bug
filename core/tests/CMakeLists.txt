@@ -188,6 +188,9 @@ if(TARGET rb_inbound)
 endif()
 
 # M4 Task 1: the generic AAPCS32-softfp -> AAPCS64 thunk caller and handle table (host functions called directly).
+add_executable(rb_gles_compat_tests gles_compat_test.cpp)
+target_include_directories(rb_gles_compat_tests PRIVATE "${CMAKE_SOURCE_DIR}/core/include")
+
 add_executable(rb_thunk_tests thunk_test.cpp)
 target_link_libraries(rb_thunk_tests PRIVATE rb_abi rb_mem)
 

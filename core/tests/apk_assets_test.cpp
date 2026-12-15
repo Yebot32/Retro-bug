@@ -62,6 +62,8 @@ void reads_a_stored_entry() {
   char buf[16] = {};
   CHECK_CTX(file->Read(buf, 5) == 5, "first read");
   CHECK_CTX(Str(buf, 5) == "hello", Str(buf, 5));
+  const auto bytes = file->Bytes();
+  CHECK(bytes.size() == 10 && bytes.front() == 'h' && bytes.back() == 'k');
   CHECK_CTX(file->Position() == 5, std::to_string(file->Position()));
 
   CHECK_CTX(file->Seek(0, 0) == 0, "SEEK_SET");
@@ -77,6 +79,11 @@ void reads_a_stored_entry() {
   CHECK(file->Read(buf, 4) == 0);
   CHECK(file->Seek(-100, 0) == -1);
   CHECK(file->Seek(0, 9) == -1);
+  CHECK(file->Seek(INT64_MAX, 0) == INT64_MAX);
+  CHECK(file->Seek(1, 1) == -1);
+  CHECK(file->Position() == INT64_MAX);
+  CHECK(file->Seek(INT64_MAX, 2) == -1);
+  CHECK(file->Seek(100, 0) == 100);
 }
 
 void two_entries_have_independent_cursors() {
