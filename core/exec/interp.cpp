@@ -81,6 +81,13 @@ struct InterpBlock : isa::TranslatedBlock {
     std::uint8_t count = 0;
     std::uint8_t reg = 0;
   };
+  std::size_t CacheBytes() const {
+    const auto count = ir.size();
+    const auto slabs = std::max<std::size_t>(1, (count + 31) / 32);
+    // Charge for decoded operands even before the second visit, plus a
+    // conservative allowance for keys, the owner and allocation overhead.
+    return slabs * 32 * sizeof(Dynarmic::IR::Inst) + count * sizeof(Operands) + sizeof(InterpBlock) + 192;
+  }
   mutable bool visited = false;
   mutable std::vector<Operands> operands;
 };
@@ -3963,13 +3970,16 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
         // A hit in the previous generation: promote it, so a loop that was re-entered after a demotion
         // does not have to survive another one to stay cached.
         block = old->second.block.get();
-        blocks_.emplace(key, std::move(old->second));
-        blocks_old_.erase(old);
+        if (young_bytes_ + block->CacheBytes() <= kGenerationBytes) {
+          young_bytes_ += block->CacheBytes();
+          blocks_.emplace(key, std::move(old->second));
+          blocks_old_.erase(old);
+        }
       }
     }
     if (!block) {
       std::string err;
-      auto translated = isa::TranslateOne(memory_, location, &err);
+      auto translated = isa::TranslateOne(memory_, location, &err, isa::BlockUse::Interpret);
       if (!translated) {
         result.reason = StopReason::Fault;
         result.detail = std::move(err);
@@ -3983,21 +3993,25 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
       // the start was recorded when the block was first translated, and this loop's hot path must not
       // grow a dedupe lookup. `location` is still the block's entry descriptor here.
       rb::exec::trace::OnBlockEntry(location.PC(), location.TFlag());
-      ++translations_;
-      if (cacheable) {
-        if (blocks_.size() >= kBlockCacheLimit) {
+      translations_.store(++translation_count_, std::memory_order_relaxed);
+      if (cacheable && block->CacheBytes() <= kGenerationBytes && AdmitBlock()) {
+        if (young_bytes_ + block->CacheBytes() > kGenerationBytes) {
           // Generational, not a wholesale clear: the old code dropped every block the moment the cache
           // filled, so a working set slightly larger than the cap re-translated its hot code forever.
           // Demoting the young generation keeps everything the previous generation held for one more
           // pass, which is what an inner loop interleaved with a large working set needs.
           recent_blocks_.fill({});
+          if (!blocks_old_.empty() && !admission_) admission_ = 1;
           blocks_old_ = std::move(blocks_);
           blocks_.clear();
+          young_bytes_ = 0;
         }
+        young_bytes_ += block->CacheBytes();
         blocks_.emplace(key, CachedBlock{std::move(uncached)});
+        cached_count_.store(blocks_.size() + blocks_old_.size(), std::memory_order_relaxed);
       }
     }
-    if (cacheable) recent = {key, block};
+    if (cacheable && !uncached) recent = {key, block};
 
     // A predicated *block*, not merely a predicated terminal. Dynarmic's A32 translator splits an IT
     // sequence into one block per leg: the block carries `GetCondition()` and a
@@ -4104,6 +4118,18 @@ InterpExecutor::BlockKey InterpExecutor::MakeKey(const Dynarmic::A32::LocationDe
   return k;
 }
 
+// Once both generations overflow, admitting every miss lets a sequential
+// scan evict itself on every pass. Sample admissions with a per-executor
+// xorshift sequence so a power-of-two loop cannot starve a fixed set of PCs.
+// Hot blocks get repeated chances. First fills still admit every block.
+bool InterpExecutor::AdmitBlock() {
+  if (!admission_) return true;
+  admission_ ^= admission_ << 13;
+  admission_ ^= admission_ >> 17;
+  admission_ ^= admission_ << 5;
+  return (admission_ & 3u) == 0;
+}
+
 void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
   // The guest's own statement (arm_cacheflush) that executable bytes changed. Eviction is by *page
   // overlap*, not by start address: a flush names the bytes that were rewritten, and a block whose start
@@ -4118,6 +4144,7 @@ void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
     const GuestAddr bpage =
         static_cast<GuestAddr>(it->first.pc) & ~static_cast<GuestAddr>(mem::kGuestPage - 1);
     if (bpage >= from_page && bpage < to_page) {
+      young_bytes_ -= it->second.block->CacheBytes();
       it = blocks_.erase(it);
     } else {
       ++it;
@@ -4133,6 +4160,8 @@ void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
       ++it;
     }
   }
+  cached_count_.store(blocks_.size() + blocks_old_.size(), std::memory_order_relaxed);
+  if (blocks_old_.empty()) admission_ = 0;
 }
 
 }  // namespace rb::exec

@@ -33,6 +33,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -119,35 +120,18 @@ class InterpExecutor : public Executor {
   /// `GuestMemory::Write` refuses a read-only page outright). Invalidation from `arm_cacheflush` evicts
   /// every block whose start address falls in the flushed range.
   ///
-  /// The size of this cache is a memory decision before it is a hit-rate one. Dynarmic's `IR::Block`
-  /// used to reserve a fixed 4096-instruction pool for every block, whether the block used four slots or
-  /// four thousand — 104 B per `IR::Inst`, ~416 KiB per cached block, which is what held this limit at
-  /// 128 (~54 MiB) and made a working set larger than that re-translate its hot blocks every time the
-  /// cache filled and was cleared. Patch `0007` in `patches/dynarmic` makes the initial slab 64
-  /// instructions (~6.7 KiB), and `Common::Pool` adds one more 64-instruction slab only for a block that
-  /// outgrows it, so a block costs ~6.7 KiB for the common case and ~6.7 KiB per further 64 instructions.
-  /// 2048 blocks is therefore ~13 MiB before any block outgrows its first slab and tens of MiB once long
-  /// blocks add theirs — a bounded, device-safe budget, not the gigabytes the old slab size implied.
-  /// The old hazard still governs the bound: the pool does not check `malloc`, and on iOS this much host
-  /// heap alongside the guest window once surfaced as a crash inside `PrependNewInst` when the allocation
-  /// returned null, so the cache stays bounded and hot loops stay cached. None of this relaxes the rule
-  /// above: code the guest can write is still re-decoded on every entry, and a cache flush still evicts by
-  /// range.
-  ///
-  /// Eviction is generational, not wholesale. The cache used to be cleared the moment it filled, so a
-  /// working set slightly larger than the cap re-translated everything forever; now a full young
-  /// generation is demoted and the previous one is dropped, so blocks in an inner loop survive. The bound
-  /// is therefore two generations: 4096 entries, ~27 MiB at the flat per-block cost above.
-  static constexpr std::size_t kBlockCacheLimit = 2048;
+  /// Bound each generation by the estimated size of its instruction slabs
+  /// and operand metadata. Small blocks get 32 slots with Dynarmic patch 0013.
+  /// The previous budget was 2048 * 64 * 104 bytes before metadata and
+  /// additional slabs. Two generations still fit in that nominal IR budget.
+  static constexpr std::size_t kGenerationBytes = 13u * 1024 * 1024;
 
   /// How many blocks this executor has translated, and how many it currently holds — the two numbers a
   /// profile needs to say whether translation is part of a slow title's cost.
-  std::size_t translations() const { return translations_; }
-  std::size_t cached_blocks() const { return blocks_.size() + blocks_old_.size(); }
+  std::size_t translations() const { return translations_.load(std::memory_order_relaxed); }
+  std::size_t cached_blocks() const { return cached_count_.load(std::memory_order_relaxed); }
 
-  /// Nothing is cached, so nothing can be stale — and that is a property of this tier, not a stub:
-  /// running the same block after an invalidation call has to give the same answer, which the test
-  /// asserts rather than assumes.
+  /// Evict the affected pages from both generations and clear borrowed entries.
   void Invalidate(GuestAddr from, GuestAddr to) override;
 
   CodeTier tier() const override { return CodeTier::Interp; }
@@ -181,6 +165,9 @@ class InterpExecutor : public Executor {
   static BlockKey MakeKey(const Dynarmic::A32::LocationDescriptor& location);
   mem::GuestMemory& memory_;
   using BlockMap = std::unordered_map<BlockKey, CachedBlock, BlockKeyHash>;
+  std::size_t young_bytes_ = 0;
+  std::uint32_t admission_ = 0;
+  bool AdmitBlock();
   BlockMap blocks_;      ///< the young generation: lookup first, filled by translation
   BlockMap blocks_old_;  ///< the previous generation: still a hit, promoted on use
   struct RecentBlock {
@@ -188,7 +175,9 @@ class InterpExecutor : public Executor {
     const InterpBlock* block = nullptr;  ///< owned by one of the two generations
   };
   std::array<RecentBlock, 256> recent_blocks_{};
-  std::size_t translations_ = 0;
+  std::size_t translation_count_ = 0;
+  // Profile readers run on a different thread and must not inspect the live maps.
+  std::atomic<std::size_t> translations_{0}, cached_count_{0};
   GuestAddr return_address_;
   const HostDispatch* dispatch_;
   /// Runs so far, for `RB_T1_TRACE=<n>` (trace the n-th Run). Per executor rather than a static.
