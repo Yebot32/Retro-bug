@@ -36,6 +36,7 @@
  *      rather than a crash.
  */
 #include "rb/exec/interp.h"
+#include <algorithm>
 #include "rb/exec/trace.h"
 
 #include "dynarmic/common/fp/fpcr.h"
