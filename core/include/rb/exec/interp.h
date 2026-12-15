@@ -44,6 +44,8 @@
 
 namespace rb::exec {
 
+struct InterpBlock;
+
 /**
  * One core's ARMv7 exclusive-access reservation, as Tier I keeps it.
  *
@@ -152,7 +154,7 @@ class InterpExecutor : public Executor {
 
  private:
   struct CachedBlock {
-    std::shared_ptr<isa::TranslatedBlock> block;
+    std::shared_ptr<InterpBlock> block;
   };
   /// What a decoded block depends on besides memory: where it starts, the mode, the IT window it was
   /// decoded inside, and FPSCR — Dynarmic bakes the rounding mode and flush-to-zero into the FP
@@ -183,7 +185,7 @@ class InterpExecutor : public Executor {
   BlockMap blocks_old_;  ///< the previous generation: still a hit, promoted on use
   struct RecentBlock {
     BlockKey key;
-    const isa::TranslatedBlock* block = nullptr;  ///< owned by one of the two generations
+    const InterpBlock* block = nullptr;  ///< owned by one of the two generations
   };
   std::array<RecentBlock, 256> recent_blocks_{};
   std::size_t translations_ = 0;

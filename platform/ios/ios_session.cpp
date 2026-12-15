@@ -423,6 +423,7 @@ std::u16string HalfbrickInstallationId(const std::string& session_dir) {
 
 struct RbIosSession {
   struct Touch {
+    std::chrono::steady_clock::time_point received = std::chrono::steady_clock::now();
     int kind = 0;  // 0 begin, 1 move, 2 end, 3 cancel
     int id = 0;
     float x = 0, y = 0;
@@ -483,6 +484,7 @@ struct RbIosSession {
   std::deque<std::string> log;
   std::FILE* log_file = nullptr;  ///< appended and flushed per line, so a crash leaves the lines that led to it
 
+  std::atomic<bool> preserve_swipes{false};
   std::mutex touch_mu;
   std::vector<Touch> touches;
 
@@ -567,6 +569,17 @@ void Take(RbIosSession* s, int kind, int id, float x, float y) {
   t.y = y;
   std::lock_guard<std::mutex> lk(s->touch_mu);
   if (kind == 1 && !s->touches.empty() && s->touches.back().kind == 1 && s->touches.back().id == id) {
+    // Keep the curve of a slice between slow frames. Sample at most one
+    // move per 25 ms bucket and cap the backlog through long loading pauses.
+    if (s->preserve_swipes.load() && s->touches.size() < 16) {
+      const auto bucket = [](const auto& event) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(event.received.time_since_epoch()).count() / 25;
+      };
+      if (bucket(s->touches.back()) != bucket(t)) {
+        s->touches.push_back(t);
+        return;
+      }
+    }
     s->touches.back() = t;
     return;
   }
@@ -1030,6 +1043,7 @@ bool RbIosSession::Boot(std::string* err) {
   } else if (exports("Java_com_halfbrick_mortar_NativeGameLib_native_1SystemInit")) {
     halfbrick = std::make_unique<rb::platform::ios::HalfbrickBootstrap>(
         *boot, *java, lib, env.files_dir, env.cache_dir);
+    preserve_swipes.store(true);
     self->Log("engine: Halfbrick Mortar (file manager, step renderer, touch)");
   } else if (exports(rb::platform::ios::GumballBootstrap::kInitExport)) {
     gumball = std::make_unique<rb::platform::ios::GumballBootstrap>(*boot, *java, lib, data_dir + "/files");
@@ -1367,7 +1381,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
             const int action = t.kind == 0 ? 0 : t.kind == 1 ? 2 : t.kind == 2 ? 1 : 3;
             if (s->dlgl) s->dlgl->Touch(action, t.x, t.y);
             else if (s->pikpok) s->pikpok->Touch(t.id, action, t.x, t.y);
-            else s->halfbrick->Touch(t.id, action, t.x, t.y);
+            else s->halfbrick->Touch(t.id, action, t.x, t.y, t.received);
             continue;
           }
           switch (t.kind) {

@@ -226,11 +226,11 @@ bool HalfbrickBootstrap::Resume(std::string* err) {
   return ok;
 }
 
-void HalfbrickBootstrap::Touch(int id, int action, float x, float y) {
+void HalfbrickBootstrap::Touch(int id, int action, float x, float y, std::chrono::steady_clock::time_point received) {
   (void)id;
   if (!started_ || touch_ == 0) return;
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::steady_clock::now() - started_at_)
+                      (received < started_at_ ? started_at_ : received) - started_at_)
                       .count();
   // The Java normalises the point by the display size and passes a literal zero for the third int:
   // touchEvent(action, eventTime, 0, x / width, y / height, pressure, size).
