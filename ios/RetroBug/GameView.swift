@@ -75,6 +75,7 @@ final class GameUIView: UIView {
 
     private let errorLabel = UILabel()
     private let bootLabel = UILabel()
+    private var beganLoading = CACurrentMediaTime()
     private let performanceLabel = UILabel()
     private var timer: Timer?
     private var lastFrameSample: (frames: Int32, time: TimeInterval)?
@@ -110,11 +111,17 @@ final class GameUIView: UIView {
             label.layer.shadowRadius = 3
             addSubview(label)
         }
-        bootLabel.text = "STARTING…"
+        bootLabel.text = "Opening " + apk.deletingPathExtension().lastPathComponent + "…"
+        bootLabel.textAlignment = .center
+        errorLabel.font = UIFont(name: "Roboto-Regular", size: 16) ?? .systemFont(ofSize: 16)
+        errorLabel.textAlignment = .center
         bootLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        bootLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        bootLabel.textColor = UIColor(red: 1, green: 0.96, blue: 0.87, alpha: 1)
         NSLayoutConstraint.activate([
-            errorLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            bootLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.9),
+            errorLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            errorLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            errorLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
             errorLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
             errorLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             bootLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -188,6 +195,7 @@ final class GameUIView: UIView {
         guard let created else {
             let text = String(cString: err)
             AppLog.write("game: create FAILED: \(text)")
+            bootLabel.isHidden = true
             errorLabel.text = failureMessage(text)
             return
         }
@@ -230,11 +238,20 @@ final class GameUIView: UIView {
         if !text.isEmpty && text != lastError {
             lastError = text
             AppLog.write("game: error: \(text)")
-            errorLabel.text = failureMessage(text)
             bootLabel.isHidden = true
+            errorLabel.text = failureMessage(text)
         }
         let frames = rb_ios_frame_count(s)
         bootLabel.isHidden = frames > 0 || !(errorLabel.text ?? "").isEmpty
+        if !bootLabel.isHidden {
+            let elapsed = Int(CACurrentMediaTime() - beganLoading)
+            let mode = rb_ios_session_engine(s)
+            let label = mode == 2 ? "JIT" : mode == 1 ? "AOT" : "Loading"
+            let time = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+            let name = apk.deletingPathExtension().lastPathComponent
+            bootLabel.text = "\(name)\n\n\(label)  ·  \(time)\nWaiting for the first frame" +
+                (elapsed >= 8 ? "\n\nSwipe from the left edge to return to your library." : "")
+        }
         if performanceOverlay && frames > 0 {
             let time = CACurrentMediaTime()
             if let previous = lastFrameSample, frames >= previous.frames, time > previous.time {
@@ -252,6 +269,7 @@ final class GameUIView: UIView {
         guard let s = session, bounds.width > 1, bounds.height > 1 else { return }
         if started && lastSize == bounds.size { return }
         lastSize = bounds.size
+        beganLoading = CACurrentMediaTime()
         lastFrameSample = nil
         if started {
             rb_ios_stop(s)
@@ -280,6 +298,7 @@ final class GameUIView: UIView {
         } else {
             let text = String(cString: err)
             AppLog.write("game: start FAILED: \(text)")
+            bootLabel.isHidden = true
             errorLabel.text = failureMessage(text)
         }
     }

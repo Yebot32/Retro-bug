@@ -6,6 +6,10 @@ import UIKit
 final class LibraryMusic: ObservableObject {
     private var player: AVAudioPlayer?
 
+    func speaking(_ active: Bool) {
+        player?.setVolume(active ? 0.16 : 0.65, fadeDuration: 0.12)
+    }
+
     func update(_ active: Bool) {
         guard active else { player?.pause(); return }
         guard let url = Bundle.main.url(forResource: "firefly", withExtension: "m4a") else {
@@ -25,62 +29,68 @@ final class LibraryMusic: ObservableObject {
     }
 }
 
-struct LibraryHeader: View {
-    private static let landscape: UIImage? = {
-        let image = UIImage(named: "LibraryLandscape")
-        AppLog.write(image == nil ? "library: missing banner image" : "library: banner loaded")
-        return image
-    }()
 
+struct LibraryHeader<Content: View>: View {
     @Binding var query: String
     let accent: Color
+    let count: Int
     let importing: Bool
+    let active: Bool
+    let music: LibraryMusic
     let add: () -> Void
     let settings: () -> Void
-    @Environment(\.verticalSizeClass) private var height
+    @ViewBuilder let content: () -> Content
+    @State private var caption: String?
     @FocusState private var searching: Bool
 
     var body: some View {
-        VStack(spacing: 12) {
-            if height != .compact && !searching {
-                if let landscape = Self.landscape {
-                    Image(uiImage: landscape).renderingMode(.original).resizable()
-                        .interpolation(.none).aspectRatio(960.0 / 224.0, contentMode: .fit)
-                        .frame(maxWidth: 584, maxHeight: 136)
-                        .accessibilityLabel("RetroBug")
+        GeometryReader { geo in
+            let wide = geo.size.width >= 700
+            let bannerWidth = min(540, geo.size.width * (wide ? 0.45 : 1))
+            let bannerHeight = bannerWidth * 224 / 960
+            let hide = !wide && (geo.size.height < 425 || searching)
+            let banner = BugBanner(active: active && !hide, music: music, caption: $caption)
+                .frame(width: bannerWidth, height: bannerHeight)
+            VStack(alignment: .leading, spacing: 0) {
+                if wide {
+                    HStack(spacing: 24) { banner; controls }
                 } else {
-                    Text("RetroBug").font(.system(size: 36, weight: .bold, design: .rounded))
-                        .foregroundColor(Holo.text)
+                    if !hide { banner.frame(maxWidth: .infinity).padding(.bottom, 12) }
+                    controls
                 }
+                Text(caption ?? "Hold a game for settings and saves")
+                    .font(Holo.regular(13)).foregroundColor(caption == nil ? Holo.text3 : accent)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.leading, 6).padding(.vertical, 12)
+                content().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            HStack(spacing: 10) {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Search games", text: $query)
-                        .focused($searching).disableAutocorrection(true)
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.done).onSubmit { searching = false }
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("Clear search")
-                    }
-                }
-                .foregroundColor(Holo.text).padding(.horizontal, 14).frame(height: 46)
-                .background(Holo.panel).cornerRadius(15)
-                Button(action: add) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                        if UIScreen.main.bounds.width > 540 { Text(importing ? "Importing…" : "Add games") }
-                    }
-                    .font(Holo.medium(16)).foregroundColor(Holo.bg)
-                    .padding(.horizontal, 14).frame(height: 46)
-                    .background(accent).cornerRadius(15)
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 0) {
+                Text(count == 1 ? "1 game" : "\(count) games")
+                    .font(Holo.medium(19)).foregroundColor(Holo.text)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
+                HoloBarAction(label: "Settings", accent: accent) { searching = false; settings() }
+                Button { searching = false; add() } label: {
+                    Text(importing ? "Adding…" : "+ Add")
+                        .font(Holo.medium(16)).foregroundColor(Holo.darkOnAccent)
+                        .padding(.horizontal, 14).frame(height: 48)
+                        .background(accent).cornerRadius(12)
                 }.disabled(importing).accessibilityLabel("Add games")
-                Button(action: settings) {
-                    Image(systemName: "gearshape.fill").foregroundColor(accent)
-                        .frame(width: 46, height: 46).background(Holo.panel).cornerRadius(15)
-                }.accessibilityLabel("Settings")
             }
-        }.padding(.horizontal, 16).padding(.vertical, 10)
+            HStack(spacing: 0) {
+                TextField("", text: $query, prompt: Text("Search games").foregroundColor(Holo.text2))
+                    .font(Holo.regular(16)).accessibilityLabel("Search games")
+                    .foregroundColor(Holo.text).focused($searching).disableAutocorrection(true)
+                    .textInputAutocapitalization(.never).submitLabel(.done).onSubmit { searching = false }
+                    .padding(.horizontal, 12)
+                if !query.isEmpty { HoloBarAction(label: "Clear", accent: Holo.text) { query = "" } }
+            }
+            .frame(height: 48).background(Holo.panelRaised).cornerRadius(14)
+        }
     }
 }

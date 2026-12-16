@@ -15,7 +15,7 @@ struct ImportedGame: Identifiable {
 struct LauncherView: View {
     private static let fileQueue = DispatchQueue(label: "com.retrobug.library", qos: .userInitiated)
     private enum ActiveSheet: String, Identifiable {
-        case importer, importerFolder, share, update
+        case importer, importerFolder, expansion, share, update
         var id: String { rawValue }
     }
 
@@ -24,6 +24,10 @@ struct LauncherView: View {
     @AppStorage("menuMusic") private var menuMusic = true
     @State private var query = ""
     private var audible: Bool { menuMusic && phase == .active && playing == nil && !booting }
+    private var bannerActive: Bool {
+        phase == .active && playing == nil && !booting && !showSettings && sheet == nil &&
+            !addSource && menuGame == nil && pendingDelete == nil
+    }
     private var matches: [ImportedGame] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return term.isEmpty ? games : games.filter { $0.name.localizedCaseInsensitiveContains(term) }
@@ -33,6 +37,7 @@ struct LauncherView: View {
     @StateObject private var icons = IconStore()
     @State private var games: [ImportedGame] = []
     @State private var sheet: ActiveSheet?
+    @State private var expansionPackage = ""
     @State private var addSource = false
     @State private var showSettings = false
     @State private var menuGame: ImportedGame?
@@ -53,19 +58,16 @@ struct LauncherView: View {
     var body: some View {
         ZStack {
             Holo.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                LibraryHeader(query: $query, accent: holo.accent, importing: importsInFlight != 0,
-                              add: { addSource = true }, settings: { showSettings = true })
-                if games.isEmpty {
-                    empty
-                } else if !booting {
-                    // The tiles enter after the wordmark sweep, as the Android library does when its scan
-                    // finishes: their fade-rise runs where it can be seen, not behind the boot screen.
-                    grid
-                } else {
-                    Color.clear
-                }
+            let visible = matches
+            LibraryHeader(query: $query, accent: holo.accent, count: visible.count,
+                          importing: importsInFlight != 0, active: bannerActive, music: music,
+                          add: { addSource = true }, settings: { showSettings = true }) {
+                if booting { Color.clear }
+                else if games.isEmpty { empty }
+                else { grid(visible) }
             }
+            .padding(.horizontal, 12).padding(.top, 12)
+            .accessibilityHidden(showSettings || menuGame != nil || pendingDelete != nil)
             if booting {
                 HoloBootScreen(accent: holo.accent) {
                     withAnimation(.easeOut(duration: 0.2)) { booting = false }
@@ -82,6 +84,7 @@ struct LauncherView: View {
             if let game = menuGame {
                 GameMenuView(game: game, icon: icons.icon(for: game.url), holo: holo,
                              onPlay: { menuGame = nil; play(game) },
+                             onImport: { expansionPackage = $0; menuGame = nil; sheet = .expansion },
                              onShareLog: { menuGame = nil; sheet = .share },
                              onDelete: { menuGame = nil; pendingDelete = game },
                              onClose: { menuGame = nil })
@@ -120,6 +123,13 @@ struct LauncherView: View {
             switch which {
             case .importer:
                 DocumentPicker(onPick: importURL, onDone: { sheet = nil })
+            case .expansion:
+                DocumentPicker(onPick: { url in
+                    guard url.pathExtension.lowercased() == "obb",
+                          url.deletingPathExtension().lastPathComponent.split(separator: ".", maxSplits: 2).last.map(String.init) == expansionPackage
+                    else { show("Choose an OBB for " + expansionPackage); return }
+                    importURL(url)
+                }, onDone: { sheet = nil })
             case .importerFolder:
                 DocumentPicker(mode: .folder, onPick: importFolder, onDone: { sheet = nil })
             case .share:
@@ -164,9 +174,9 @@ struct LauncherView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var grid: some View {
+    private func grid(_ matches: [ImportedGame]) -> some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: 12, alignment: .top)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12, alignment: .top)],
                       spacing: 12) {
                 ForEach(Array(matches.enumerated()), id: \.element.id) { index, game in
                     GameTileView(game: game, icon: icons.icon(for: game.url),
@@ -176,9 +186,9 @@ struct LauncherView: View {
                         .onAppear { if game.readable { icons.load(game.url) } }
                 }
             }
-            .padding(16)
+            .padding(.bottom, 8)
             if matches.isEmpty {
-                Text("No matching games").foregroundColor(Holo.text2).padding()
+                Text("No matches. Try another title.").foregroundColor(Holo.text2).padding()
             }
         }
     }
@@ -434,16 +444,16 @@ struct GameTileView: View {
                 .padding(.top, 8)
 
                 .frame(height: 46, alignment: .top)
-            if !game.readable {
-                Text("Unreadable APK").font(Holo.medium(12)).foregroundColor(Holo.danger)
-            }
+            Text(game.readable ? "▶  Play" : "Unreadable APK")
+                .font(Holo.medium(13)).foregroundColor(game.readable ? accent : Holo.danger)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 8)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .background(pressed ? accent.opacity(0.28) : Holo.panel)
-        .cornerRadius(18)
+        .background(pressed ? Holo.panelRaised : Holo.panel)
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(pressed ? accent : .clear, lineWidth: 2))
         .contentShape(Rectangle())
         .opacity(shown ? 1 : 0)
         .offset(y: shown ? 0 : 24)
