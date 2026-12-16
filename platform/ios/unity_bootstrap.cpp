@@ -936,7 +936,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
       const auto name = ctor ? std::string("<init>") : text(1);
       const auto sig = text(ctor ? 1 : 2);
       const bool is_static = !ctor && args.at(3) != 0;
-      const auto id = field ? j.GetFieldID(cls, name, sig, is_static)
+      const auto id = field ? j.ResolveReflectedField(cls, name, sig, is_static)
                             : j.ResolveReflectedMethod(cls, name, sig, is_static);
       return id ? j.ToReflected(cls, id, field, is_static) : 0;
     };

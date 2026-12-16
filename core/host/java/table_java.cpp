@@ -388,6 +388,26 @@ TableJava::Id TableJava::GetMethodID(Ref cls, const std::string& name, const std
   return static_cast<Id>(m);
 }
 
+TableJava::Id TableJava::ResolveReflectedField(Ref cls, const std::string& name, const std::string& sig,
+                                               bool is_static) {
+  if (sig == "Ljava/lang/Object;") {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (int c = Obj(cls); c != 0;) {
+      Id match = 0;
+      for (std::size_t i = 1; i < fields_.size(); ++i) {
+        const Field& f = fields_[i];
+        if (f.cls != c || f.name != name || f.is_static != is_static) continue;
+        if (f.sig == sig) return kFieldIdBase + i;
+        if (f.sig.starts_with('L') || f.sig.starts_with('[')) match = kFieldIdBase + i;
+      }
+      if (match) return match;
+      const Class* k = ClassOfObj(c);
+      c = k ? k->super : 0;
+    }
+  }
+  return GetFieldID(cls, name, sig, is_static);
+}
+
 TableJava::Id TableJava::GetFieldID(Ref cls, const std::string& name, const std::string& sig, bool is_static) {
   std::lock_guard<std::mutex> lk(mu_);
   for (int c = Obj(cls); c != 0;) {
