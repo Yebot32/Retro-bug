@@ -650,12 +650,12 @@ bool RbIosSession::Boot(std::string* err) {
   cfg.monitor = false;
   cfg.legacy_linker_records = self->unity_apk;
   cfg.log = [self](const std::string& line) { self->Log(line); };
-  if (self->unity_apk) {
-    cfg.on_guest_exit = [self](int status) {
-      if (!self->closing.load()) self->Fail("Unity guest exited with status " + std::to_string(status));
-      self->running.store(false);
-    };
-  }
+  // An exit from a guest belongs to this game, including cancellation during
+  // first-frame startup. The library must survive when we stop the guest.
+  cfg.on_guest_exit = [self](int status) {
+    if (!self->closing.load()) self->Fail("Game exited with status " + std::to_string(status));
+    self->running.store(false);
+  };
   cfg.make_java = [self, env](std::string*) -> std::unique_ptr<rb::abi::HostJava> {
     auto java = std::make_unique<rb::java::TableJava>();
     java->set_define_unknown_classes(self->stock_apk);
