@@ -119,6 +119,18 @@ public class LauncherActivity extends Activity {
 
     private enum Screen { HOME, PREFS, DEV, LIBRARY, SETTINGS, DIAGNOSTICS, REPORT, RUN }
 
+    private final ReleaseUpdate updates = new ReleaseUpdate();
+    private boolean autoUpdates;
+    boolean atLibrary() { return screen_ == Screen.HOME; }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            updates.present(this, false);
+            if (autoUpdates && atLibrary()) updates.check(this, false);
+        }
+    }
+
     private Screen screen_ = Screen.HOME;
     private String reportTitle_ = "";
 
@@ -129,6 +141,7 @@ public class LauncherActivity extends Activity {
         getWindow().setNavigationBarColor(0xFF000000);
         boolean scripted = diagnosticsAllowed() && getIntent() != null && getIntent().getExtras() != null
                 && !getIntent().getExtras().isEmpty();
+        autoUpdates = !scripted;
         if (saved == null && !scripted) {
             // A player's start: the boot animation over the library, which is already scanning under it; the animation
             // lifts off when it ends. Scripted starts (`-e ...`) skip it.
@@ -145,9 +158,6 @@ public class LauncherActivity extends Activity {
             stack.addView(boot[0]);
             screen_ = Screen.HOME;
             setContentView(stack);
-            ReleaseUpdate.check(this, new ReleaseUpdate.Visibility() {
-                @Override public boolean canShow() { return screen_ == Screen.HOME && hasWindowFocus(); }
-            });
         } else {
             show(Screen.HOME);
         }
@@ -332,6 +342,9 @@ public class LauncherActivity extends Activity {
 
     private void show(Screen which) {
         screen_ = which;
+        if (which == Screen.HOME) getWindow().getDecorView().post(new Runnable() {
+            @Override public void run() { updates.present(LauncherActivity.this, false); }
+        });
         View next;
         switch (which) {
             case HOME: next = library(); break;
@@ -381,6 +394,7 @@ public class LauncherActivity extends Activity {
 
     private View prefs() {
         return new SettingsScreen(this, new SettingsScreen.Host() {
+            @Override public void checkUpdates() { updates.check(LauncherActivity.this, true); }
             @Override public void back() { show(Screen.HOME); }
             @Override public void openDeveloper() { show(Screen.DEV); }
             @Override public void restyle() { show(Screen.PREFS); }
