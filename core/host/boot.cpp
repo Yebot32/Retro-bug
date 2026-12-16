@@ -191,7 +191,7 @@ bool Boot::BootBridge(std::string* out) {
         return CallNative(name_sig, cls, args, e);
       });
   inbound_->set_on_exit([this](int status) {
-    Say("jni: a guest native called exit(" + std::to_string(status) + "); the app exits, as on a device");
+    Say("jni: a guest native called exit(" + std::to_string(status) + ")");
     if (cfg_.on_guest_exit) cfg_.on_guest_exit(status);
     else ::_exit(status);
   });

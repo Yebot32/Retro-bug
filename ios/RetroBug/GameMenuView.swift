@@ -75,7 +75,7 @@ struct GameMenuView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.id(showDetails ? "Details" : selected.rawValue)
                 }
-                .frame(width: w, height: min(570, geo.size.height * 0.90))
+                .frame(width: w, height: min(470, geo.size.height * 0.90))
                 .background(Holo.panel).clipShape(RoundedRectangle(cornerRadius: 22))
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -153,7 +153,7 @@ struct GameMenuView: View {
             Button(action: { showDetails.toggle() }) {
                 Text(showDetails ? "Hide" : "Details").frame(maxWidth: .infinity)
             }.buttonStyle(HoloSlabButtonStyle(accent: holo.accent, primary: false))
-            Button("▶  Play", action: onPlay)
+            Button(action: onPlay) { PlayLabel() }
                 .buttonStyle(HoloSlabButtonStyle(accent: holo.accent, primary: true))
                 .disabled(!game.readable).opacity(game.readable ? 1 : 0.5)
         }

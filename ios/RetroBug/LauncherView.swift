@@ -62,19 +62,14 @@ struct LauncherView: View {
             LibraryHeader(query: $query, accent: holo.accent, count: visible.count,
                           importing: importsInFlight != 0, active: bannerActive, music: music,
                           add: { addSource = true }, settings: { showSettings = true }) {
-                if booting { Color.clear }
+                if booting {
+                    Text("Looking for your games…").font(Holo.regular(16)).foregroundColor(Holo.text2)
+                }
                 else if games.isEmpty { empty }
                 else { grid(visible) }
             }
             .padding(.horizontal, 12).padding(.top, 12)
             .accessibilityHidden(showSettings || menuGame != nil || pendingDelete != nil)
-            if booting {
-                HoloBootScreen(accent: holo.accent) {
-                    withAnimation(.easeOut(duration: 0.2)) { booting = false }
-                }
-                .transition(.opacity)
-                .zIndex(1)
-            }
             if showSettings {
                 SettingsView(holo: holo, libName: $libName,
                              onBack: { showSettings = false },
@@ -215,6 +210,7 @@ struct LauncherView: View {
             let found = Self.apkFiles(in: directory).map { ImportedGame(url: $0, readable: Self.hasZipHeader($0)) }
             DispatchQueue.main.async {
                 games = found
+                booting = false
                 AppLog.write("library: \(found.count) game(s)")
                 runRequestedGame(in: found)
             }
@@ -418,11 +414,7 @@ struct GameTileView: View {
     let onTap: () -> Void
     let onLongPress: () -> Void
 
-    /// A tile is not a Button: the button's own press handling wins arbitration and swallowed the long
-    /// press (build 29's game page was unreachable). A plain view with the two gestures, plus this flag,
-    /// keeps a long press from also playing the game whichever recognizer reports first.
-    @State private var pressed = false
-    @State private var suppressTap = false
+    @GestureState private var pressed = false
     @State private var shown = false
 
     var body: some View {
@@ -444,8 +436,11 @@ struct GameTileView: View {
                 .padding(.top, 8)
 
                 .frame(height: 46, alignment: .top)
-            Text(game.readable ? "▶  Play" : "Unreadable APK")
-                .font(Holo.medium(13)).foregroundColor(game.readable ? accent : Holo.danger)
+            if game.readable {
+                PlayLabel().font(Holo.medium(13)).foregroundColor(accent)
+            } else {
+                Text("Unreadable APK").font(Holo.medium(13)).foregroundColor(Holo.danger)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 8)
@@ -467,22 +462,17 @@ struct GameTileView: View {
                 shown = true
             }
         }
-        .onTapGesture {
-            if suppressTap {
-                suppressTap = false
-            } else {
-                onTap()
-            }
-        }
-        .onLongPressGesture(minimumDuration: 0.45,
-                            pressing: { down in
-                                pressed = down
-                                if down { suppressTap = false }
-                            },
-                            perform: {
-                                suppressTap = true
-                                onLongPress()
-                            })
+        .gesture(
+            LongPressGesture(minimumDuration: 0.42, maximumDistance: 12)
+                .updating($pressed) { value, state, _ in state = value }
+                .exclusively(before: TapGesture())
+                .onEnded { result in
+                    switch result {
+                    case .first: onLongPress()
+                    case .second: onTap()
+                    }
+                }
+        )
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onTap() }

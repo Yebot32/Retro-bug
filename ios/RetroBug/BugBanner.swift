@@ -89,8 +89,13 @@ final class BannerView: UIView {
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = "RetroBug"
-        accessibilityHint = "Tap to say hello. Shake for a surprise."
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
+        accessibilityHint = "Tap to say hello. Shake or hold for a surprise."
+        // An iPad on a stand can play the same reactions without moving the device.
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdBanner(_:)))
+        let touch = UITapGestureRecognizer(target: self, action: #selector(tap))
+        touch.require(toFail: hold)
+        addGestureRecognizer(hold)
+        addGestureRecognizer(touch)
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "Shake the banner", target: self, selector: #selector(accessibleShake))
         ]
@@ -104,6 +109,9 @@ final class BannerView: UIView {
     override func accessibilityActivate() -> Bool { tap(); return true }
     @objc private func accessibleShake() -> Bool { shake(); return true }
     @objc private func tap() { react(Int.random(in: 0..<3)) }
+    @objc private func holdBanner(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began { shake() }
+    }
     private func shake() {
         guard scene < 0 && enabled else { return }
         react(angry ? 4 : 3)
