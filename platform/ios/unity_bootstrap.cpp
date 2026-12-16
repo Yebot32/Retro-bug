@@ -58,6 +58,7 @@ constexpr char kDisplayManager[] = "android/hardware/display/DisplayManager";
 constexpr char kDisplay[] = "android/view/Display";
 constexpr char kRunnable[] = "java/lang/Runnable";
 constexpr char kBridge[] = "bitter/jnibridge/JNIBridge";
+constexpr char kReflection[] = "com/unity3d/player/ReflectionHelper";
 constexpr char kAssetStream[] = "android/content/res/AssetManager$AssetInputStream";
 constexpr char kBridgeInvoke[] = "invoke(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;";
 
@@ -428,10 +429,16 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
   vm.SetField('L', true, display_context,
               vm.GetFieldID(display_context, "LOCATION_SERVICE", "Ljava/lang/String;", true), location_key);
   vm.DeleteLocalRef(location_key);
+  vm.DefineField(context, "MEDIA_ROUTER_SERVICE", "Ljava/lang/String;", true);
+  const auto router = vm.NewString(u"media_router");
+  vm.SetField('L', true, display_context,
+              vm.GetFieldID(display_context, "MEDIA_ROUTER_SERVICE", "Ljava/lang/String;", true), router);
+  vm.DeleteLocalRef(router);
   vm.DeleteLocalRef(display_context);
   constexpr char activity_info[] = "android/content/pm/ActivityInfo";
   const auto orientation = vm.FindClass(activity_info);
-  for (const auto& [name, value] : {std::pair{"SCREEN_ORIENTATION_SENSOR_PORTRAIT", 7},
+  for (const auto& [name, value] : {std::pair{"SCREEN_ORIENTATION_SENSOR_LANDSCAPE", 6},
+                                   {"SCREEN_ORIENTATION_SENSOR_PORTRAIT", 7},
                                    {"SCREEN_ORIENTATION_REVERSE_LANDSCAPE", 8},
                                    {"SCREEN_ORIENTATION_REVERSE_PORTRAIT", 9}}) {
     vm.DefineField(activity_info, name, "I", true);
@@ -439,6 +446,13 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
   }
   vm.DeleteLocalRef(orientation);
   vm.DefineClass(kDisplayManager, "java/lang/Object");
+  // The guest has a single fixed display. No hotplug notifications are generated.
+  vm.DefineMethod(kDisplayManager, "registerDisplayListener",
+                  "(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V", false,
+                  [](Java&, int, const auto&) { return 0u; });
+  vm.DefineMethod(kDisplayManager, "unregisterDisplayListener",
+                  "(Landroid/hardware/display/DisplayManager$DisplayListener;)V", false,
+                  [](Java&, int, const auto&) { return 0u; });
   vm.DefineClass("android/telephony/TelephonyManager", "java/lang/Object");
   for (const auto* method : {"getDeviceId", "getSubscriberId", "getSimSerialNumber", "getLine1Number",
                             "getNetworkOperatorName", "getNetworkOperator", "getNetworkCountryIso",
@@ -728,6 +742,25 @@ void InstallServiceConnection(Java& vm) {
     return result;
   };
   // Android services are unavailable. Unity can still create its ServiceConnection before bindService returns false.
+  // ReflectionHelper uses an int handle and dispatches by name, unlike the
+  // long handle and reflected Method used by the older JNIBridge below.
+  const auto unity_proxy = [proxy](Java& j, Java::Ref cls, std::uint64_t handle) {
+    const auto ref = proxy(j, cls, static_cast<std::uint32_t>(handle));
+    if (ref) j.PutField(j.ObjectOf(ref), "unityProxy", 1);
+    return ref;
+  };
+  vm.DefineMethod(kReflection, "newProxyInstance", "(ILjava/lang/Class;)Ljava/lang/Object;", true,
+                  [unity_proxy](Java& j, int, const auto& args) {
+    return unity_proxy(j, args.at(1), args.at(0));
+  });
+  vm.DefineMethod(kReflection, "newProxyInstance", "(I[Ljava/lang/Class;)Ljava/lang/Object;", true,
+                  [unity_proxy](Java& j, int, const auto& args) -> Java::Ref {
+    if (j.GetArrayLength(args.at(1)) != 1) return 0;
+    const auto cls = j.GetObjectArrayElement(args.at(1), 0);
+    const auto ref = unity_proxy(j, cls, args.at(0));
+    j.DeleteLocalRef(cls);
+    return ref;
+  });
   vm.DefineMethod(kBridge, "newInterfaceProxy", "(JLjava/lang/Class;)Ljava/lang/Object;", true,
                   [proxy](Java& j, int, const auto& args) { return proxy(j, args.at(1), args.at(0)); });
   vm.DefineMethod(kBridge, "newInterfaceProxy", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true,
@@ -747,6 +780,14 @@ void InstallServiceConnection(Java& vm) {
   vm.DefineMethod(kRunnable, "run", "()V", false, [](Java& j, int self, const auto&) {
     const auto handle = j.FieldOf(self, "nativeHandle");
     if (handle == 0) return 0u;
+    if (j.FieldOf(self, "unityProxy")) {
+      const auto method = j.NewString(u"run");
+      const auto result = j.CallNative(kReflection,
+          "nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", {handle, method, 0});
+      j.DeleteLocalRef(result);
+      j.DeleteLocalRef(method);
+      return 0u;
+    }
     const auto cls = j.FindClass(kRunnable);
     const auto method = j.GetMethodID(cls, "run", "()V", false);
     const auto reflected = j.ToReflected(cls, method, false, false);
@@ -883,7 +924,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   java.DefineClass(kPlayer, "android/widget/FrameLayout");
   // AndroidJavaObject resolves these helpers together. Return actual table
   // members so FromReflectedMethod/Field recover their original JNI IDs.
-  constexpr char helper[] = "com/unity3d/player/ReflectionHelper";
+  constexpr auto helper = kReflection;
   java.DefineClass(helper, "java/lang/Object");
   const auto lookup = [](bool ctor, bool field) {
     return [ctor, field](Java& j, int, const auto& args) -> Java::Ref {

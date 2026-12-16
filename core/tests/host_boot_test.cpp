@@ -722,6 +722,22 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(j.FromReflected(field_ref, true, &member_name, &descriptor, &static_member) ==
         j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true));
   CHECK(member_name == "currentActivity" && static_member);
+  const auto run_cls = j.FindClass("java/lang/Runnable");
+  const auto one = j.GetMethodID(helper, "newProxyInstance", "(ILjava/lang/Class;)Ljava/lang/Object;", true);
+  const auto many = j.GetMethodID(helper, "newProxyInstance", "(I[Ljava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(one && many);
+  const auto interfaces = j.NewArray('L', 1, j.FindClass("java/lang/Class"), run_cls);
+  unsigned callbacks = 0;
+  j.set_native_invoker([&](const auto& method, auto, const auto& args, auto*) {
+    CHECK(method == "nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;");
+    CHECK(args.size() == 3 && args[0] == 42 && j.GetStringChars(args[1]) == u"run" && args[2] == 0);
+    ++callbacks;
+    return 0u;
+  });
+  invoke('V', j.Call('L', true, helper, 0, one, {42, run_cls}), "run", "()V");
+  invoke('V', j.Call('L', true, helper, 0, many, {42, interfaces}), "run", "()V");
+  CHECK(callbacks == 2);
+  j.set_native_invoker({});
   const auto handler = j.NewObject(handler_class, j.GetMethodID(handler_class, "<init>", "()V", false), {});
   CHECK(invoke('Z', handler, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 0);
   std::string why;
