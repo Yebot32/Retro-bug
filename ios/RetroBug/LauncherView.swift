@@ -414,7 +414,7 @@ struct GameTileView: View {
     let onTap: () -> Void
     let onLongPress: () -> Void
 
-    @GestureState private var pressed = false
+    @State private var pressed = false
     @State private var shown = false
 
     var body: some View {
@@ -462,20 +462,48 @@ struct GameTileView: View {
                 shown = true
             }
         }
-        .gesture(
-            LongPressGesture(minimumDuration: 0.42, maximumDistance: 12)
-                .updating($pressed) { value, state, _ in state = value }
-                .exclusively(before: TapGesture())
-                .onEnded { result in
-                    switch result {
-                    case .first: onLongPress()
-                    case .second: onTap()
-                    }
-                }
-        )
+        .overlay {
+            TileTouchSurface(pressed: $pressed, tap: onTap, hold: onLongPress)
+                .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onTap() }
         .accessibilityAction(named: Text("Game options")) { onLongPress() }
+    }
+}
+
+/// UIKit lets the ancestor scroll view cancel touches as soon as a pan wins.
+/// A successful hold cancels the tap recognizer even if the menu disappears.
+private struct TileTouchSurface: UIViewRepresentable {
+    @Binding var pressed: Bool
+    let tap: () -> Void
+    let hold: () -> Void
+
+    func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
+    func updateUIView(_ view: Surface, context: Context) { view.actions = self }
+
+    final class Surface: UIView {
+        var actions: TileTouchSurface?
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let longPress = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+            longPress.minimumPressDuration = 0.42
+            longPress.allowableMovement = 12
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.require(toFail: longPress)
+            addGestureRecognizer(longPress)
+            addGestureRecognizer(tap)
+        }
+        required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+        @objc private func tapped() { actions?.tap() }
+        @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began else { return }
+            actions?.pressed = false
+            actions?.hold()
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = true }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = false }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = false }
     }
 }
