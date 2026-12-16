@@ -92,6 +92,7 @@ class TableJava : public abi::HostJava {
   Id GetMethodID(Ref cls, const std::string& name, const std::string& sig, bool is_static) override;
   /// Reflection callers may request Object for a more specific reference return type.
   Id ResolveReflectedMethod(Ref cls, const std::string& name, const std::string& sig, bool is_static);
+  Id ResolveReflectedField(Ref cls, const std::string& name, const std::string& sig, bool is_static);
   Id GetFieldID(Ref cls, const std::string& name, const std::string& sig, bool is_static) override;
   std::uint64_t Call(char ret_kind, bool is_static, Ref target, Ref nonvirtual_cls, Id method,
                      const std::vector<std::uint64_t>& args) override;

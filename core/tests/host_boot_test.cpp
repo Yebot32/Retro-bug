@@ -734,6 +734,20 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(j.FromReflected(field_ref, true, &member_name, &descriptor, &static_member) ==
         j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true));
   CHECK(member_name == "currentActivity" && static_member);
+  const auto loose_field = j.Call('L', true, helper, 0, field_lookup,
+      {player_cls, j.NewString(u"currentActivity"), j.NewString(u"Ljava/lang/Object;"), 1});
+  const auto activity_id = j.FromReflected(loose_field, true, &member_name, &descriptor, &static_member);
+  CHECK(activity_id && descriptor == "Landroid/app/Activity;" && static_member);
+  j.SetField('L', true, player_cls, activity_id, activity);
+  const auto exact_id = j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true);
+  CHECK(activity_id == exact_id && j.IsSameObject(j.GetField('L', true, player_cls, exact_id), activity));
+  CHECK(!j.GetFieldID(player_cls, "currentActivity", "Ljava/lang/Object;", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  CHECK(!j.ResolveReflectedField(j.FindClass("android/content/pm/ActivityInfo"),
+                                "SCREEN_ORIENTATION_SENSOR_LANDSCAPE", "Ljava/lang/Object;", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
   const auto run_cls = j.FindClass("java/lang/Runnable");
   const auto one = j.GetMethodID(helper, "newProxyInstance", "(ILjava/lang/Class;)Ljava/lang/Object;", true);
   const auto many = j.GetMethodID(helper, "newProxyInstance", "(I[Ljava/lang/Class;)Ljava/lang/Object;", true);
