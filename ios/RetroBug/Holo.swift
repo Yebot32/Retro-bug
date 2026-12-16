@@ -3,6 +3,7 @@
 // Shared Pixel Dusk colors and controls.
 import SwiftUI
 import UIKit
+import ImageIO
 
 extension Color {
     init(rgb: UInt32) {
@@ -13,20 +14,20 @@ extension Color {
 }
 
 enum Holo {
-    static let bg = Color(rgb: 0x151831)
-    static let panel = Color(rgb: 0x242947)
-    static let panelRaised = Color(rgb: 0x34395D)
-    static let divider = Color(rgb: 0x41476C)
-    static let text = Color(rgb: 0xFFF6DA)
-    static let text2 = Color(rgb: 0xD3CCE1)
-    static let text3 = Color(rgb: 0xABAAC9)
+    static let bg = Color(rgb: 0x141528)
+    static let panel = Color(rgb: 0x20223B)
+    static let panelRaised = Color(rgb: 0x303251)
+    static let divider = Color(rgb: 0x414462)
+    static let text = Color(rgb: 0xFFF5DD)
+    static let text2 = Color(rgb: 0xCBCBE2)
+    static let text3 = Color(rgb: 0xA8AAC8)
     static let danger = Color(rgb: 0xFFAAA3)
 
-    static let accentNames = ["Leaf", "Lagoon", "Apricot", "Lilac"]
-    static let accents = [Color(rgb: 0xBBE87A), Color(rgb: 0x8FDEDA), Color(rgb: 0xFFC187), Color(rgb: 0xD9B8FF)]
+    static let accentNames = ["Mint", "Sky", "Peach", "Lilac"]
+    static let accents = [Color(rgb: 0xB9E98A), Color(rgb: 0x8AD9FF), Color(rgb: 0xFFC58F), Color(rgb: 0xD0B3FF)]
 
     /// Text that reads on any of the light Holo accents, as the Android theme uses.
-    static let darkOnAccent = Color(rgb: 0x151831)
+    static let darkOnAccent = Color(rgb: 0x141528)
 
     /// Roboto, the platform family the Android launcher asks for by name. Registered through UIAppFonts;
     /// a build that misses them falls back to the system font instead of failing.
@@ -83,10 +84,7 @@ struct HoloActionBar<Actions: View>: View {
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .frame(height: 56)
-        .background(Holo.panel)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(accent).frame(height: 3)
-        }
+        .background(Holo.bg)
     }
 }
 
@@ -97,7 +95,7 @@ struct HoloBarAction: View {
 
     var body: some View {
         Button(action: action) {
-            Text(label.uppercased())
+            Text(label)
                 .font(Holo.medium(14))
                 .kerning(0.5)
                 .foregroundColor(accent)
@@ -128,11 +126,11 @@ struct HoloSlabButtonStyle: ButtonStyle {
         configuration.label
             .font(Holo.medium(16))
             .foregroundColor(primary ? Holo.darkOnAccent : Holo.text)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
             .frame(maxWidth: primary ? .infinity : nil)
             .background(
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: 12)
                     .fill(configuration.isPressed
                           ? (primary ? accent.opacity(0.75) : accent.opacity(0.4))
                           : (primary ? accent : Holo.panelRaised)))
@@ -220,8 +218,8 @@ struct HoloSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title.uppercased())
-                .font(Holo.medium(14))
+            Text(title)
+                .font(Holo.medium(16))
                 .kerning(0.6)
                 .foregroundColor(accent)
                 .padding(.leading, 20)
@@ -287,7 +285,7 @@ struct HoloToast: View {
             .foregroundColor(Holo.text)
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 2).fill(Holo.panelRaised))
+            .background(RoundedRectangle(cornerRadius: 12).fill(Holo.panelRaised))
             .shadow(color: .black.opacity(0.6), radius: 6, y: 3)
             .padding(.bottom, 28)
     }
@@ -373,7 +371,20 @@ final class IconStore: ObservableObject {
             var image: UIImage?
             if let bytes = bytes {
                 defer { rb_ios_free_bytes(UnsafeMutableRawPointer(bytes)) }
-                if length > 0 { image = UIImage(data: Data(bytes: bytes, count: Int(length))) }
+                if length > 0 {
+                    let data = Data(bytes: bytes, count: Int(length))
+                    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                       let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                           kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceThumbnailMaxPixelSize: 256,
+                           kCGImageSourceShouldCacheImmediately: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true
+                       ] as CFDictionary) {
+                        image = UIImage(cgImage: thumb)
+                    } else {
+                        image = UIImage(data: data)
+                    }
+                }
             }
             DispatchQueue.main.async {
                 guard let self = self, self.requests[key] == request else { return }

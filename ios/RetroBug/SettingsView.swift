@@ -31,26 +31,18 @@ struct SettingsView: View {
             }
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    HoloSection(title: "Library", accent: holo.accent)
-                    HoloRow(title: "Menu music", subtitle: "Pauses while you play or leave RetroBug.",
-                            accent: holo.accent, action: { menuMusic.toggle() }) {
-                        HoloValue(text: menuMusic ? "On" : "Off", accent: holo.accent)
-                    }
-                    HoloDivider()
+                    HoloSection(title: "Personalise", accent: holo.accent)
                     HoloRow(title: "Accent colour",
-                            subtitle: "The colour of highlights, buttons and the action bar's line",
+                            subtitle: "Tap to change the highlight colour",
                             accent: holo.accent,
                             action: { holo.nextAccent() }) {
                         HoloValue(text: holo.accentName, accent: holo.accent)
                     }
                     HoloDivider()
 
-                    HoloSection(title: "Performance", accent: holo.accent)
-                    HoloRow(title: "Performance overlay", subtitle: "Show FPS and the active CPU mode",
-                            accent: holo.accent, action: { performanceOverlay.toggle() }) {
-                        HoloValue(text: performanceOverlay ? "On" : "Off", accent: holo.accent)
-                    }
-                    HoloDivider()
+                    setting("Menu music", "Stops when you open a game or leave RetroBug.", $menuMusic)
+                    HoloSection(title: "Gameplay", accent: holo.accent)
+                    setting("Performance overlay", "Shows FPS and CPU mode. Restart the game to apply.", $performanceOverlay)
                     HoloRow(title: "Render scale", subtitle: "Lower resolution reduces graphics work. Applies on launch.",
                             accent: holo.accent, action: {
                         renderScale = renderScale > 0.75 ? 0.75 : renderScale > 0.5 ? 0.5 : 1.0
@@ -58,7 +50,7 @@ struct SettingsView: View {
                         HoloValue(text: "\(Int(renderScale * 100))%", accent: holo.accent)
                     }
                     HoloDivider()
-                    HoloRow(title: "Runtime JIT", subtitle: "Use JIT when iOS grants access. Applies on launch.",
+                    HoloRow(title: "Runtime JIT", subtitle: runtimeJit ? (jitAvailable ? "Available for the next game." : "Unavailable in this session. Games can still run with the interpreter.") : "JIT is off.",
                             accent: holo.accent, action: { runtimeJit.toggle() }) {
                         HoloValue(text: runtimeJit ? "Automatic" : "Off", accent: holo.accent)
                     }
@@ -66,7 +58,7 @@ struct SettingsView: View {
 
                     HoloSection(title: "About", accent: holo.accent)
                     HoloRow(title: "RetroBug",
-                            subtitle: "Translates 32-bit ARM game code and provides Android APIs for supported games.")
+                            subtitle: "Play classic 32-bit Android games on your iPhone or iPad.")
                     HoloDivider()
 
                     HoloRow(title: "Version", subtitle: nil, accent: holo.accent,
@@ -75,7 +67,7 @@ struct SettingsView: View {
                     }
                     HoloDivider()
                     HoloRow(title: "Share log",
-                            subtitle: "retrobug.log — the last run's log, for a bug report",
+                            subtitle: "Share the latest session for troubleshooting.",
                             accent: holo.accent,
                             action: onShareLog)
                     HoloDivider()
@@ -114,14 +106,21 @@ struct SettingsView: View {
             }
         }
         .background(Holo.bg.ignoresSafeArea())
-        .task(id: holo.developer && runtimeJit) {
-            jitAvailable = holo.developer && runtimeJit && rb_ios_jit_available() != 0
+        .task(id: runtimeJit) {
+            jitAvailable = runtimeJit && rb_ios_jit_available() != 0
         }
         .overlay(alignment: .bottom) {
             if let toast = toast {
                 HoloToast(text: toast)
             }
         }
+    }
+
+    private func setting(_ title: String, _ help: String, _ value: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(title, isOn: value).font(Holo.regular(17)).foregroundColor(Holo.text).tint(holo.accent)
+            Text(help).font(Holo.regular(13)).foregroundColor(Holo.text2)
+        }.padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private func communityLink(_ title: String, _ subtitle: String, _ url: String) -> some View {

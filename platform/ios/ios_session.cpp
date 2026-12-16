@@ -1079,6 +1079,24 @@ bool RbIosSession::Boot(std::string* err) {
   return true;
 }
 
+static rb::platform::ios::ApkIdentity ReadLibraryIdentity(const std::string& path) {
+  std::string why;
+  auto archive = rb::loader::ApkArchive::Open(path, &why);
+  if (archive && archive->EntrySize("AndroidManifest.xml").value_or(0) <= 2 * 1024 * 1024) {
+    if (const auto manifest = archive->Read("AndroidManifest.xml", &why))
+      return rb::platform::ios::ReadApkIdentity(*manifest);
+  }
+  return {};
+}
+
+extern "C" int rb_ios_apk_package(const char* path, char* name, int length) {
+  if (!path || !name || length < 1) return -1;
+  const auto identity = ReadLibraryIdentity(path);
+  if (identity.package.empty() || identity.package.size() >= static_cast<std::size_t>(length)) return -1;
+  CopyOut(identity.package, name, length);
+  return identity.version_code;
+}
+
 extern "C" int rb_ios_apk_prefers_portrait(const char* apk_path) {
   if (!apk_path) return 0;
   std::string error;
@@ -1144,15 +1162,7 @@ extern "C" RbIosSession* rb_ios_create(const char* apk_path, const char* lib_nam
   }
   s->stock_apk = s->lib_dir != "assets/rb32/";
   s->unity_apk = unity || s->lib == "libunity.so";
-  {
-    std::string why;
-    auto archive = rb::loader::ApkArchive::Open(s->apk, &why);
-    if (archive && archive->EntrySize("AndroidManifest.xml").value_or(0) <= 2 * 1024 * 1024) {
-      if (const auto manifest = archive->Read("AndroidManifest.xml", &why)) {
-        s->apk_identity = rb::platform::ios::ReadApkIdentity(*manifest);
-      }
-    }
-  }
+  s->apk_identity = ReadLibraryIdentity(s->apk);
   if (s->unity_apk) {
     if (s->apk_identity.package.empty()) {
       s->Log("unity: APK manifest has no readable package identity");

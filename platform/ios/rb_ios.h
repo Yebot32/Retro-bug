@@ -36,6 +36,9 @@ void rb_ios_set_display_info(RbIosSession* s, int rotation, int density_dpi, flo
 /// the caller releases with rb_ios_free_bytes, or NULL when no raster launcher icon can be found.
 unsigned char* rb_ios_apk_icon(const char* apk_path, unsigned int* len);
 int rb_ios_apk_prefers_portrait(const char* apk_path);
+
+/// Writes the package name and returns the manifest version code, or -1 on failure.
+int rb_ios_apk_package(const char* path, char* name, int length);
 void rb_ios_free_bytes(void* bytes);
 
 /// Creates a session for `lib_name` in `apk_path`. The boot happens on the render thread when rb_ios_start
