@@ -64,6 +64,7 @@ struct LibraryHeader<Content: View>: View {
                     .padding(.leading, 6).padding(.vertical, 12)
                 content().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
     }
 
