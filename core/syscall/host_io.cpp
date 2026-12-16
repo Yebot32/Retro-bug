@@ -273,18 +273,31 @@ bool HostIo::TakesPath(std::uint32_t n, unsigned* index) {
   }
 }
 
-Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
+Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryAlias alias) {
   const Frame fr = f;
   mem::GuestMemory* const mp = &mem;
   Outcome o{Verdict::kBlocking, 0, "host: " + Describe(f.number), {}};
-  o.block = [fr, mp]() -> Outcome {
+  o.block = [fr, mp, alias = std::move(alias)]() -> Outcome {
     mem::GuestMemory& m = *mp;
     const std::uint32_t* a = fr.arg;
     const int fd = static_cast<int>(a[0]);
     long r = -ENOSYS;
     std::string p1, p2;
     long perr = 0;
-    const auto path = [&](unsigned i, std::string* out) { return Path(m, a[i], out, &perr); };
+    const auto path = [&](unsigned i, std::string* out) {
+      if (!Path(m, a[i], out, &perr)) return false;
+      if (alias && out->starts_with(alias->first)) {
+        const auto n = alias->first.size();
+        if (out->size() == n || (*out)[n] == '/') {
+          if (out->find("/../", n) != std::string::npos || out->ends_with("/..")) {
+            perr = -EACCES;
+            return false;
+          }
+          out->replace(0, n, alias->second);
+        }
+      }
+      return true;
+    };
     // A guest dirfd argument: AT_FDCWD is -100 to Linux and -2 to Darwin, and a real fd passes through.
     const auto dirfd = [&](unsigned i) { return platform::DirFd(static_cast<std::int32_t>(a[i])); };
     switch (fr.number) {

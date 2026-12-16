@@ -431,7 +431,7 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
   // Diagnostics for a stall dump: the last call this thread asked for, even if it is now blocked in it.
   th.last_syscall.store(f.number);
   if (host_io_ && memory_ != nullptr && HostIo::Handles(f.number) && !ServesItself(f)) {
-    return HostIo::Serve(f, *memory_);
+    return HostIo::Serve(f, *memory_, directory_alias_);
   }
   switch (f.number) {
     case nr::kGetpid:

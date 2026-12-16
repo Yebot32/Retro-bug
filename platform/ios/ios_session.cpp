@@ -607,6 +607,9 @@ bool RbIosSession::Boot(std::string* err) {
       if (std::filesystem::is_regular_file(env.obb_dir + obb, error)) self->Log("assets: found " + obb.substr(1));
     }
   }
+  // Keep the iOS container UUID out of legacy Unity expansion-file buffers.
+  const auto unity_obb = unity_apk ? env.obb_dir : std::string{};
+  if (!unity_obb.empty()) env.obb_dir = "/obb";
   env.model = "iPad";
   env.manufacturer = "Apple";
   env.brand = "Apple";
@@ -783,7 +786,8 @@ bool RbIosSession::Boot(std::string* err) {
     }
     return lines;
   };
-  cfg.on_bridge = [self](rb::host::Boot& boot, rb::runtime::GuestProcess& process) {
+  cfg.on_bridge = [self, unity_obb](rb::host::Boot& boot, rb::runtime::GuestProcess& process) {
+    if (!unity_obb.empty()) process.monitor().set_directory_alias("/obb", unity_obb);
     self->host = std::make_unique<rb::platform::ios::IosHost>(
         process, boot, [self](const std::string& line) { self->Log(line); });
     if (self->unity_apk) self->host->EnableUnityWindow(self->width, self->height);

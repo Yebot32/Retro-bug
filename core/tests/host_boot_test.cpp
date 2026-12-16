@@ -612,6 +612,22 @@ void proc_maps_describes_guest_addresses_and_permissions() {
   CHECK_CTX(process->memory().Map(0x42000, 0x1000, mem::kNone, &error), error);
   CHECK(process->memory().ProtAt(0x40000) == mem::kRead);
   CHECK(process->memory().ProtAt(0x41000) == (mem::kRead | mem::kWrite));
+  auto& monitor = process->monitor();
+  monitor.set_host_io(true);
+  monitor.set_directory_alias("/obb", "/dev");
+  const auto open_guest = [&](const std::string& path) {
+    CHECK(process->memory().Write(0x41000, path.c_str(), path.size() + 1));
+    exec::MachineState s{};
+    s.r[7] = 322;  // openat
+    s.r[0] = static_cast<std::uint32_t>(-100);
+    s.r[1] = 0x41000;
+    return monitor.Handle(s, 0).r0;
+  };
+  const auto fd = open_guest("/obb/null");
+  CHECK(fd >= 0);
+  if (fd >= 0) ::close(fd);
+  CHECK(open_guest("/obb/../dev/null") < 0);
+  CHECK(open_guest("/obb2/null") < 0);
   const auto maps = process->ProcMaps();
   const auto stat = process->ProcStat();
   std::istringstream fields(stat);
