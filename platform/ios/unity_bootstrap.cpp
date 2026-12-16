@@ -937,7 +937,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
       const auto sig = text(ctor ? 1 : 2);
       const bool is_static = !ctor && args.at(3) != 0;
       const auto id = field ? j.GetFieldID(cls, name, sig, is_static)
-                            : j.GetMethodID(cls, name, sig, is_static);
+                            : j.ResolveReflectedMethod(cls, name, sig, is_static);
       return id ? j.ToReflected(cls, id, field, is_static) : 0;
     };
   };
@@ -951,7 +951,6 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
                     lookup(false, true));
   java.DefineClass(kActivity, "android/app/Activity");
   java.DefineClass(kSurface, "java/lang/Object");
-  java.DefineClass("com/unity3d/player/ReflectionHelper", "java/lang/Object");
   InstallIntent(java);
   InstallLegacyFmod(java, services);
   InstallApkAccess(java, apk, services.native_library_dir);

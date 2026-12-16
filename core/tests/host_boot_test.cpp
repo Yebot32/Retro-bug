@@ -714,6 +714,18 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(j.FromReflected(method_ref, false, &member_name, &descriptor, &static_member) ==
         j.GetMethodID(handler_class, "getLooper", "()Landroid/os/Looper;", false));
   CHECK(member_name == "getLooper" && !static_member);
+  const auto class_cls = j.FindClass("java/lang/Class");
+  const auto class_ref = j.Call('L', true, helper, 0, method_lookup,
+      {class_cls, j.NewString(u"forName"), j.NewString(u"(Ljava/lang/String;)Ljava/lang/Object;"), 1});
+  const auto class_id = j.FromReflected(class_ref, false, &member_name, &descriptor, &static_member);
+  CHECK(class_id && static_member && descriptor == "(Ljava/lang/String;)Ljava/lang/Class;");
+  CHECK(j.IsSameObject(j.Call('L', true, class_cls, 0, class_id, {j.NewString(u"android.os.Handler")}), handler_class));
+  CHECK(j.GetMethodID(class_cls, "forName", "(Ljava/lang/String;)Ljava/lang/Object;", true) == 0);
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  CHECK(!j.ResolveReflectedMethod(j.GetObjectClass(display), "getRotation", "()Ljava/lang/Object;", false));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
   const auto field_lookup = j.GetMethodID(helper, "getFieldID",
       "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;", true);
   const auto player_cls = j.FindClass("com/unity3d/player/UnityPlayer");
