@@ -10,6 +10,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${RB_IOS_BUILD:-$ROOT/build/ios}"
 
+mkdir -p "$BUILD"
+xcrun swiftc "$ROOT/ios/RetroBug/ReleaseFeed.swift" "$ROOT/tools/ReleaseFeedTests.swift" -o "$BUILD/check-feed"
+"$BUILD/check-feed"
+
 command -v xcodebuild >/dev/null || { echo "no xcodebuild (macOS required)" >&2; exit 1; }
 command -v xcodegen >/dev/null || { echo "no xcodegen: brew install xcodegen" >&2; exit 1; }
 command -v cmake >/dev/null || { echo "no cmake" >&2; exit 1; }

@@ -50,6 +50,33 @@ struct LauncherView: View {
     @State private var handledQALaunch = false
     @State private var update: ReleaseUpdate?
 
+    @State private var showingUpdate = false
+    @State private var checking = false
+    @State private var updateStatus = "Check GitHub for the latest stable release."
+    @State private var nextCheck = Date.distantPast
+
+    @MainActor private func checkUpdates(manual: Bool) async {
+        guard !checking, manual || Date() >= nextCheck else { return }
+        checking = true
+        defer { checking = false }
+        let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        do {
+            let release = try await ReleaseUpdate.check()
+            try Task.checkCancellation()
+            let newer = try release.available(for: installed)
+            nextCheck = Date().addingTimeInterval(6 * 3600)
+            updateStatus = newer ? "Available on GitHub · " + release.tagName :
+                "Up to date · Latest on GitHub " + release.tagName
+            update = newer ? release : nil
+            if newer && (bannerActive || (manual && showSettings && sheet == nil)) { sheet = .update }
+        } catch {
+            if Task.isCancelled { return }
+            nextCheck = Date().addingTimeInterval(300)
+            updateStatus = error.localizedDescription
+        }
+        AppLog.write("updates: installed " + installed + " · " + updateStatus)
+    }
+
     private var gamesDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("Games", isDirectory: true)
@@ -73,7 +100,9 @@ struct LauncherView: View {
             if showSettings {
                 SettingsView(holo: holo, libName: $libName,
                              onBack: { showSettings = false },
-                             onShareLog: { sheet = .share })
+                             onShareLog: { sheet = .share },
+                             updateStatus: checking ? "Checking GitHub…" : updateStatus,
+                             checkUpdates: { Task { await checkUpdates(manual: true) } })
                     .transition(.opacity)
             }
             if let game = menuGame {
@@ -114,7 +143,7 @@ struct LauncherView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $sheet) { which in
+        .sheet(item: $sheet, onDismiss: { if showingUpdate { update = nil; showingUpdate = false } }) { which in
             switch which {
             case .importer:
                 DocumentPicker(onPick: importURL, onDone: { sheet = nil })
@@ -130,7 +159,7 @@ struct LauncherView: View {
             case .share:
                 ShareSheet(items: [AppLog.url])
             case .update:
-                if let update { ReleaseUpdateSheet(release: update) }
+                if let update { ReleaseUpdateSheet(release: update).onAppear { showingUpdate = true } }
             }
         }
         .fullScreenCover(item: $playing) { game in
@@ -141,14 +170,13 @@ struct LauncherView: View {
             music.update(audible)
             prepare()
         }
-        .task(id: booting) {
-            guard !booting, update == nil,
-                  ProcessInfo.processInfo.environment["RETROBUG_QA_GAME"] == nil,
-                  let release = await ReleaseUpdate.check(), !Task.isCancelled else { return }
-            guard sheet == nil, playing == nil, !showSettings, !addSource, menuGame == nil,
-                  pendingDelete == nil else { return }
-            update = release
-            sheet = .update
+        .task(id: !booting && phase == .active) {
+            guard !booting, phase == .active,
+                  ProcessInfo.processInfo.environment["RETROBUG_QA_GAME"] == nil else { return }
+            await checkUpdates(manual: false)
+        }
+        .onChange(of: bannerActive) { ready in
+            if ready && !showingUpdate && update != nil { sheet = .update }
         }
         .onOpenURL { url in
             AppLog.write("openURL: \(url.path)")
