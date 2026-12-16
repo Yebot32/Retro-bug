@@ -11,6 +11,8 @@ struct SettingsView: View {
     @Binding var libName: String
     let onBack: () -> Void
     let onShareLog: () -> Void
+    let updateStatus: String
+    let checkUpdates: () -> Void
 
     @AppStorage("menuMusic") private var menuMusic = true
     @State private var taps = 0
@@ -65,6 +67,9 @@ struct SettingsView: View {
                             action: { versionTapped() }) {
                         HoloValue(text: versionLine, accent: holo.accent)
                     }
+                    HoloDivider()
+                    HoloRow(title: "Check for updates", subtitle: updateStatus,
+                            accent: holo.accent, action: checkUpdates)
                     HoloDivider()
                     HoloRow(title: "Share log",
                             subtitle: "Share the latest session for troubleshooting.",
