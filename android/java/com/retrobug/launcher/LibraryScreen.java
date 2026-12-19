@@ -87,15 +87,16 @@ final class LibraryScreen extends LinearLayout {
         LinearLayout top = new LinearLayout(c) {
             @Override protected void onMeasure(int width, int height) {
                 int w = MeasureSpec.getSize(width);
-                boolean wide = w >= HoloTheme.dp(c, 700);
-                setOrientation(wide ? HORIZONTAL : VERTICAL);
-                int bw = wide ? Math.min(w * 45 / 100, HoloTheme.dp(c, 540)) : w;
+                int h = MeasureSpec.getSize(height);
+                float density = getResources().getDisplayMetrics().density;
+                boolean side = BannerLayout.sideBySide(w, h, density);
+                setOrientation(side ? HORIZONTAL : VERTICAL);
                 LayoutParams lp = (LayoutParams) banner.getLayoutParams();
-                lp.width = bw;
-                lp.height = Math.min(bw * 224 / 960, HoloTheme.dp(c, 126));
-                lp.rightMargin = wide ? gap * 2 : 0;
-                lp.bottomMargin = wide ? 0 : gap;
-                banner.setVisibility(MeasureSpec.getSize(height) < HoloTheme.dp(c, 425) && !wide ? GONE : VISIBLE);
+                lp.width = BannerLayout.width(w, side, density);
+                lp.height = BannerLayout.height(lp.width);
+                lp.gravity = Gravity.CENTER;
+                lp.rightMargin = side ? gap * 2 : 0;
+                lp.bottomMargin = side ? 0 : gap;
                 super.onMeasure(width, height);
             }
         };

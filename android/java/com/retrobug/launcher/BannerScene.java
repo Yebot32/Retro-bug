@@ -14,13 +14,19 @@ final class BannerScene {
     private static final int GREEN = 0xffb8e76a, DARK = 0xff88bd4d, INK = 0xff24384a;
     private static final int[] LEFT = {309,373,429,477,525,589,653,709,761};
     private final Rect[] glyphs = new Rect[8];
-    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    // Canvas.restore() does not restore Paint. Keep sprite fades out of subsequent bitmap draws.
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint paint = new Paint();
     private final Bitmap hills, word;
     private final Path clip = new Path();
 
     BannerScene(Context c) {
-        hills = load(c, "scenery");
-        word = load(c, "letters");
+        this(load(c, "scenery"), load(c, "letters"));
+    }
+
+    BannerScene(Bitmap hills, Bitmap word) {
+        this.hills = hills;
+        this.word = word;
         clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
         // Keep transparent padding on both sides so filtered rotation cannot sample a neighbour.
         for (int i = 0; i < glyphs.length; i++)
@@ -65,8 +71,8 @@ final class BannerScene {
         float nod = active * sin(t*7);
         float x = 245 + 26*reach;
         float y = 104 - 10*sin(reach*3.14159265f) - 2*rock - 2*nod;
-        c.drawBitmap(hills,0,0,paint);
-        for (int i=1; i<glyphs.length; i++) c.drawBitmap(word,glyphs[i],glyphs[i],paint);
+        c.drawBitmap(hills,0,0,bitmapPaint);
+        for (int i=1; i<glyphs.length; i++) c.drawBitmap(word,glyphs[i],glyphs[i],bitmapPaint);
 
         c.save();
         c.translate(x,y);
@@ -103,10 +109,9 @@ final class BannerScene {
         c.restore();
 
         c.save();
-        paint.setAlpha(255); // The cheek fade must never change the opacity of the wordmark.
         c.translate(-8*hold,0);
         c.rotate(-8*hold+rock,309,145);
-        c.drawBitmap(word,glyphs[0],glyphs[0],paint);
+        c.drawBitmap(word,glyphs[0],glyphs[0],bitmapPaint);
         c.restore();
 
         c.save();
@@ -157,7 +162,7 @@ final class BannerScene {
         c.translate(11*wave*rumble, 5*sin(24*t)*rumble + 6*hit);
         float zoom = 1 + .09f*rumble + .065f*hit;
         c.scale(zoom, zoom, 480, 112);
-        c.drawBitmap(hills, 0, 0, paint);
+        c.drawBitmap(hills, 0, 0, bitmapPaint);
         c.restore();
 
         for (int i = 1; i < glyphs.length; i++) {
@@ -167,7 +172,7 @@ final class BannerScene {
             c.save();
             c.translate(-5*wave*rumble, 9*rumble*sin(phase) - 8*ripple);
             c.rotate(6*rumble*sin(phase + .9f) + 3*ripple, g.centerX(), g.centerY());
-            c.drawBitmap(word, g, g, paint);
+            c.drawBitmap(word, g, g, bitmapPaint);
             c.restore();
         }
 
@@ -237,7 +242,7 @@ final class BannerScene {
         c.save();
         c.translate(rx-309,ry-145);
         c.rotate(rAngle,309,145);
-        c.drawBitmap(word,glyphs[0],glyphs[0],paint);
+        c.drawBitmap(word,glyphs[0],glyphs[0],bitmapPaint);
         c.restore();
 
         if (grip > 0) {

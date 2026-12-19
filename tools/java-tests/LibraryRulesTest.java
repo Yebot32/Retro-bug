@@ -29,6 +29,20 @@ public class LibraryRulesTest {
     static Set<String> set(String... s) { return new TreeSet<>(Arrays.asList(s)); }
 
     public static void main(String[] a) {
+        // Content sizes exclude the library padding. Short phones used to lose the entire banner.
+        for (float density : new float[] {1f, 2.625f, 3.5f}) {
+            for (int[] size : new int[][] {{360,760}, {480,300}, {568,320}, {660,380}, {699,390},
+                    {780,360}, {1000,690}, {1360,840}, {360,760}}) {
+                int w = Math.round(size[0] * density), h = Math.round(size[1] * density);
+                boolean side = BannerLayout.sideBySide(w, h, density);
+                check(side == (size[0] > size[1]), "landscape header at " + size[0]);
+                int bw = BannerLayout.width(w, side, density), bh = BannerLayout.height(bw);
+                check(bw > 0 && bw <= w && bh > 0 && bh <= Math.round(126 * density)
+                        && Math.abs(bh - bw * 224f / 960f) <= .501f, "visible, proportional banner");
+                check(!side || w - bw >= Math.round(296 * density), "room for library controls");
+            }
+        }
+
         // Review 1: a rescan keeps CONVERTING only for the game actually being converted; once it ends, the fresh state.
         List<Game> fresh = new ArrayList<>(Arrays.asList(game("a", Game.State.READY), game("b", Game.State.NOT_CONVERTED)));
         LibraryRules.keepConverting(fresh, new HashSet<>(Collections.singleton("b")));
