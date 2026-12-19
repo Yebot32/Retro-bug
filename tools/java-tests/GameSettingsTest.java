@@ -28,6 +28,12 @@ public class GameSettingsTest {
         GameSettings m = new GameSettings();
         m.patches = "skip-intro,no-ads";
         m.mods = "hd-textures";
+        check(!m.format().contains("cores="), "auto preserves the old settings format");
+        for (String choice : new String[]{"one", "device", "auto"}) {
+            m.cores = choice;
+            check(choice.equals(GameSettings.parse(m.format()).cores), "guest cores " + choice);
+        }
+        check("auto".equals(GameSettings.parse("cores=bad").cores), "unknown topology falls back to auto");
         m.scale = 75;
         m.aspect = "fit169";
         String f = m.format();

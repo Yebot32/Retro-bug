@@ -617,7 +617,13 @@ RunResult JitExecutor::Run(MachineState& state, unsigned max_instructions) {
   pending_illegal_pc_ = 0;
 
   SyncIn(state);
+  const auto before = translated();
   const Dynarmic::HaltReason hr = jit_->Run();
+  if (translated() != before) {
+    cold_remaining_ = 1'000'000;
+  } else {
+    cold_remaining_ -= std::min(cold_remaining_, executed_);
+  }
   SyncOut(state);
   if (pending_pc_ != 0 && pending_ != Pending::Syscall && pending_ != Pending::None) {
     // Dynarmic advances PC across the fetch it could not read, which leaves the core pointing one

@@ -260,6 +260,21 @@ int EventFd(std::uint32_t, std::uint32_t) {
   return -1;
 }
 
+int InotifyInit(std::uint32_t) {
+  errno = ENOSYS;
+  return -1;
+}
+
+int InotifyAddWatch(int, const char*, std::uint32_t) {
+  errno = ENOSYS;
+  return -1;
+}
+
+int InotifyRemoveWatch(int, int) {
+  errno = ENOSYS;
+  return -1;
+}
+
 int EpollCreate(std::uint32_t) {
   errno = ENOSYS;
   return -1;

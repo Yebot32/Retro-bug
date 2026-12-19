@@ -54,6 +54,10 @@ public class LibraryRulesTest {
                 "All-Stars Racing can create its legacy PendingIntents on current Android");
         check(LibraryRules.legacyPushTarget("com.gamevil.punchhero.glo.rb", 33) == 30,
                 "Punch Hero's GCM startup keeps legacy PendingIntents in converted copies");
+        check(LibraryRules.legacyPushTarget("com.BlueArk.SBGS.rb", 33) == 25,
+                "Game Station needs legacy Firebase and HTTP asset delivery");
+        check(LibraryRules.legacyPushTarget("com.kabam.swat.rb", 33) == 30,
+                "Uprising's SmartPush service keeps legacy PendingIntents");
         check(LibraryRules.legacyPushTarget("com.example.game", 34) == 34, "other games are unchanged");
         check(LibraryRules.forcedOutputTarget(24, 30) == 30,
                 "the legacy PendingIntent cap may lower an original target above 30");

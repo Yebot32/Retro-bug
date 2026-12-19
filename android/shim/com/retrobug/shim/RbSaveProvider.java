@@ -33,7 +33,6 @@ import android.os.Process;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -59,7 +58,19 @@ public final class RbSaveProvider extends ContentProvider {
                 case "export": {
                     File f = new File(c.getCacheDir(), EXPORT);
                     int n;
-                    try (OutputStream o = new FileOutputStream(f)) { n = SaveArchive.write(original(), dirs(), o); }
+                    Map<String, File> sources = dirs();
+                    if (sources.get("external") == null) {
+                        out.putBoolean("ok", false);
+                        out.putString("message", "External storage is unavailable. Try again when storage is accessible.");
+                        return out;
+                    }
+                    try (OutputStream o = new FileOutputStream(f)) { n = SaveArchive.write(original(), sources, o); }
+                    if (n == 0) {
+                        f.delete();
+                        out.putBoolean("ok", false);
+                        out.putString("message", "No game files were found. Save in the game before exporting.");
+                        return out;
+                    }
                     out.putBoolean("ok", true);
                     out.putInt("files", n);
                     out.putLong("bytes", f.length());
@@ -74,6 +85,7 @@ public final class RbSaveProvider extends ContentProvider {
                     // Created by this app, the folder is this app's: a file the launcher made there would not be readable.
                     File dir = c.getObbDir();
                     out.putBoolean("ok", dir != null && (dir.isDirectory() || dir.mkdirs()));
+                    if (!out.getBoolean("ok")) out.putString("message", "Android did not provide a writable expansion folder.");
                     if (dir != null) out.putString("dir", dir.getAbsolutePath());
                     return out;
                 }
@@ -81,12 +93,15 @@ public final class RbSaveProvider extends ContentProvider {
                     File dir = c.getObbDir();
                     if (dir == null || !SaveArchive.obbName(arg)) throw new IllegalArgumentException("not an OBB name: " + arg);
                     File part = new File(dir, arg + ".part"), to = new File(dir, arg);
-                    boolean ok = part.isFile() && (!to.exists() || to.delete()) && part.renameTo(to);
+                    boolean ok = part.length() > 0 && part.renameTo(to);
                     out.putBoolean("ok", ok);
+                    if (ok) out.putLong("bytes", to.length());
+                    else out.putString("message", "Could not replace " + arg + " in the game’s OBB folder.");
                     if (ok) Log.i(Shims.TAG, "obb: " + to + " (" + to.length() + " bytes) from the launcher");
                     return out;
                 }
                 case "status":
+                    out.putBoolean("validatedImport", true);
                     out.putBoolean("ok", true);
                     out.putBoolean("undo", new File(c.getNoBackupFilesDir(), UNDO).isFile());
                     return out;
@@ -98,8 +113,13 @@ public final class RbSaveProvider extends ContentProvider {
         } catch (Throwable t) {
             Log.i(Shims.TAG, "saves: " + method + " failed: " + t);
             out.putBoolean("ok", false);
-            out.putString("message", t instanceof java.io.IOException && t.getMessage() != null && t.getMessage().contains("ENOSPC")
-                    ? "The phone is out of storage space" : "Something went wrong in the game's copy (" + t.getClass().getSimpleName() + ")");
+            String detail = t.getMessage();
+            if (detail != null && detail.contains("ENOSPC")) detail = "The device is out of storage space.";
+            else if (t instanceof SecurityException || (detail != null && detail.contains("EACCES")))
+                detail = "Android denied access to the game's storage.";
+            else if (!(t instanceof java.io.IOException) || detail == null || detail.trim().isEmpty())
+                detail = "The game could not complete " + method + " (" + t.getClass().getSimpleName() + ").";
+            out.putString("message", detail);
             return out;
         }
     }
@@ -114,8 +134,8 @@ public final class RbSaveProvider extends ContentProvider {
         }
         File staging = new File(c.getCacheDir(), "rbsave-staging");
         SaveArchive.delete(staging);
-        String why;
-        try (InputStream in = new FileInputStream(zip)) { why = SaveArchive.unpack(in, staging, original()); }
+        if (staging.exists()) throw new java.io.IOException("Could not clear old staging folder");
+        String why = SaveArchive.unpackFile(zip, staging, original(), !keepUndo);
         if (why != null) {
             Log.i(Shims.TAG, "saves: import refused: " + why);
             out.putBoolean("ok", false);
@@ -123,8 +143,18 @@ public final class RbSaveProvider extends ContentProvider {
             return out;
         }
         // The current saves first, whole or not at all: a failed write keeps the previous undo copy.
-        if (keepUndo) SaveArchive.writeTo(original(), dirs(), new File(c.getNoBackupFilesDir(), UNDO));
-        SaveArchive.replace(dirs(), staging);
+        Map<String, File> destinations = dirs();
+        try {
+            SaveArchive.checkDestinations(destinations, staging);
+        } catch (java.io.IOException unavailable) {
+            Log.i(Shims.TAG, "saves: storage check failed: " + unavailable);
+            SaveArchive.delete(staging);
+            out.putBoolean("ok", false);
+            out.putString("message", "Game storage is unavailable. Check storage access and try again. Progress was left unchanged.");
+            return out;
+        }
+        if (keepUndo) SaveArchive.writeTo(original(), destinations, new File(c.getNoBackupFilesDir(), UNDO));
+        SaveArchive.replace(destinations, staging);
         SaveArchive.delete(staging);
         if (keepUndo) zip.delete();
         else if (!zip.delete()) Log.i(Shims.TAG, "saves: could not remove " + zip);

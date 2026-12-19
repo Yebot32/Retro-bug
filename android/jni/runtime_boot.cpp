@@ -284,6 +284,7 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
       return at ? *at : 0u;
     };
     h.call_guest = [&p](std::uint32_t fn, const std::vector<std::uint32_t>& args) {
+      rb::runtime::Ggl::AudioCallback audio(p.abi().ggl());
       std::vector<rb::abi::Value32> v;
       for (std::uint32_t a : args) v.push_back(rb::abi::Value32::U32(a));
       rb::exec::RunResult rr{};
@@ -305,7 +306,14 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
     slots->AddResolver([sles](const std::string& n) { return sles->Resolve(n); });
   }
   // A32 CPU feature probes must see the guest vocabulary (for example neon instead of the host's asimd).
-  const long processors = ::sysconf(_SC_NPROCESSORS_ONLN);
+  // Unity sizes its job pool from these files. Only one guest CPU executes at a time under the GGL.
+  // Restrict this profile to tested games. Host threads and Android scheduling remain unrestricted.
+  const bool serial_default = package == "com.BlueArk.SBGS.rb" || package == "com.BlueArk.SBGS.compat.rb" ||
+                           package == "com.lego.superheroes.dccomicsmightymicros.rb" ||
+                           package == "com.lego.superheroes.dccomicsmightymicros.compat.rb";
+  const auto topology = Setting("cores");
+  const bool serial_jobs = topology == "one" || (topology != "device" && serial_default);
+  const long processors = serial_jobs ? 1 : ::sysconf(_SC_NPROCESSORS_ONLN);
   const unsigned cores = processors > 0 ? static_cast<unsigned>(processors) : 1u;
   const auto cpu_info = GuestProcess::CpuInfo(cores);
   // Android restricts /proc/stat. Old Boehm GC counts its consecutive cpuN rows to size its workers.
@@ -313,8 +321,12 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
   for (unsigned cpu = 0; cpu < cores; ++cpu) {
     cpu_stat += "cpu" + std::to_string(cpu) + " 0 0 0 0 0 0 0 0 0 0\n";
   }
-  p.monitor().set_file_provider([cpu_info, cpu_stat, &p](const std::string& path)
+  p.monitor().set_file_provider([cpu_info, cpu_stat, serial_jobs, &p](const std::string& path)
                                    -> std::optional<std::vector<std::uint8_t>> {
+    if (serial_jobs && (path == "/sys/devices/system/cpu/online" ||
+                        path == "/sys/devices/system/cpu/possible" || path == "/sys/devices/system/cpu/present")) {
+      return std::vector<std::uint8_t>{'0', '\n'};
+    }
     if (path == "/proc/cpuinfo") return std::vector<std::uint8_t>(cpu_info.begin(), cpu_info.end());
     if (path == "/proc/stat") return std::vector<std::uint8_t>(cpu_stat.begin(), cpu_stat.end());
     if (path == "/proc/self/maps") {

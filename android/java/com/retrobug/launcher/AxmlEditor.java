@@ -939,6 +939,20 @@ final class AxmlEditor {
         put16(c, a + 12, 8); c[a + 14] = 0; c[a + 15] = TYPE_STRING; put32(c, a + 16, value);
     }
 
+    /** Resource XML can declare explicit intents, including the targets of Android preference rows. */
+    int renameIntentTargets(String oldPackage, String newPackage) {
+        int changed = 0;
+        for (byte[] node : nodes) {
+            if (u16(node, 0) != XML_START_ELEMENT || !"intent".equals(str(s32(node, NODE_HEADER + 4)))) continue;
+            int attr = findAttr(node, "targetPackage");
+            if (attr < 0 || !ANDROID_NS.equals(str(s32(node, attr)))
+                    || !oldPackage.equals(stringValue(node, attr))) continue;
+            putStringAttr(node, attr, s32(node, attr), s32(node, attr + 4), poolString(newPackage));
+            changed++;
+        }
+        return changed;
+    }
+
     /** Pool index of {@code s}, appended when missing (values need no resource-map slot). */
     private int poolString(String s) {
         int i = indexOf(s);

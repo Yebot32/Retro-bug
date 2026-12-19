@@ -249,6 +249,31 @@ bool WaitFor(const std::function<bool()>& cond, std::chrono::milliseconds limit)
 
 // ---- rows
 
+void audio_waiter_preserves_fifo() {
+  runtime::Ggl g;
+  std::atomic<unsigned> order{0};
+  unsigned regular_order = 0, audio_order = 0;
+  g.Acquire();
+  std::thread regular([&] {
+    runtime::Ggl::Held hold(g);
+    regular_order = ++order;
+  });
+  CHECK(WaitFor([&] { return g.waiters() == 1; }, std::chrono::seconds(3)));
+  CHECK(!g.audio_waiting() && !g.audio_contended());
+  std::thread audio([&] {
+    runtime::Ggl::AudioCallback callback(g);
+    runtime::Ggl::Held hold(g);
+    audio_order = ++order;
+  });
+  CHECK(WaitFor([&] { return g.audio_waiting(); }, std::chrono::seconds(3)));
+  g.Release();
+  regular.join();
+  audio.join();
+  CHECK(g.audio_contended());
+  CHECK(regular_order == 1 && audio_order == 2);
+  CHECK(!g.audio_waiting() && g.waiters() == 0);
+}
+
 /// The shared-counter rows. Both workers are released together from a start gate (each binds its own
 /// GuestThread first, then waits until both are ready), so their calls start within microseconds of each
 /// other. The row then proves the calls really interleaved rather than ran back to back:
@@ -1963,6 +1988,7 @@ void a_blocked_signal_leaves_a_futex_wait_alone(int tier) {
 
 int main() {
   monitor_blocking_verdict();
+  audio_waiter_preserves_fifo();
   ggl_handoff_latency();
   bind_refuses_a_live_owner_and_frees_a_dead_one();
   destroyed_guest_thread_leaves_no_dangling_binding();

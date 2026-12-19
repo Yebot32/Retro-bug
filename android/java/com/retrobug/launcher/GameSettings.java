@@ -8,6 +8,8 @@ package com.retrobug.launcher;
 final class GameSettings {
     /** "fast" = Tier J (the JIT), "safe" = Tier I (the interpreter). */
     String cpu = "fast";
+    // Guest CPU topology for game worker pools. Independent of JIT vs interpreter.
+    String cores = "auto";
     /** The targetSdk the converted copy is made for (24..36); 35 installs past Play Protect on both test devices. */
     int target = 35;
 
@@ -43,6 +45,9 @@ final class GameSettings {
                 case "cpu":
                     if (v.equals("fast") || v.equals("safe")) s.cpu = v;
                     break;
+                case "cores":
+                    if (v.equals("auto") || v.equals("one") || v.equals("device")) s.cores = v;
+                    break;
                 case "target":
                     try {
                         int t = Integer.parseInt(v);
@@ -76,6 +81,7 @@ final class GameSettings {
         // M6 keys only when set: older settings text stays exactly as it was.
         if (!patches.isEmpty()) s += "patches=" + patches + "\n";
         if (!mods.isEmpty()) s += "mods=" + mods + "\n";
+        if (!cores.equals("auto")) s += "cores=" + cores + "\n";
         if (scale != 100) s += "scale=" + scale + "\n";
         if (!aspect.equals("stretch")) s += "aspect=" + aspect + "\n";
         return s;

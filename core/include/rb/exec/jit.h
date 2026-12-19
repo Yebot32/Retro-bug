@@ -65,6 +65,7 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   void Invalidate(GuestAddr from, GuestAddr to) override;
 
   CodeTier tier() const override { return CodeTier::Translate; }
+  [[nodiscard]] bool recently_compiled() const override { return cold_remaining_ != 0; }
 
   [[nodiscard]] bool ok() const override { return err_.empty(); }
   [[nodiscard]] const std::string& error() const { return err_; }
@@ -284,6 +285,9 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   std::string err_;
 
   MachineState* live_ = nullptr;  ///< the caller's state, for the duration of one Run
+  // Count guest instructions, not wall time, so blocked or suspended games do
+  // not lose the short checkpoint when they resume a partially compiled path.
+  unsigned cold_remaining_ = 0;
   unsigned budget_ = 0;
   unsigned executed_ = 0;
   Pending pending_ = Pending::None;

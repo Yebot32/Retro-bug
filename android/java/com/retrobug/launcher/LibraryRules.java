@@ -46,9 +46,12 @@ final class LibraryRules {
                 suffixRemoved = true;
             }
         } while (suffixRemoved);
+        // Game Station 4.9 uses HTTP for lookup and Unity asset downloads. Preserve its original target.
+        if ("com.BlueArk.SBGS".equals(source)) return Math.min(requestedTarget, 25);
         if ("com.pikpok.oreo".equals(source) || "com.rovio.angrybirdsgo".equals(source)
                 || "com.turbochilli.rollingsky".equals(source) || "com.sega.ssasr".equals(source)
-                || "com.gamevil.punchhero.glo".equals(source)) {
+                || "com.gamevil.punchhero.glo".equals(source)
+                || "com.kabam.swat".equals(source)) {
             return Math.min(requestedTarget, 30);
         }
         return requestedTarget;

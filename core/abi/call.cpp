@@ -554,7 +554,19 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
       held = 0;
       continue;  // re-acquired: back to the top, which re-checks for a group exit before any guest work
     }
-    const unsigned slice = std::min(remaining, kSliceSteps - held);
+    // Guest state is synchronized here. A waiting audio callback can otherwise
+    // be blocked by multiple long turns, especially during first-time translation.
+    if (held != 0 && ggl_.audio_waiting() && ggl_.HandoffIfWaiting()) {
+      held = 0;
+      continue;
+    }
+    unsigned slice = std::min(remaining, kSliceSteps - held);
+    // Bound time spent translating cold code between audio checks. Keep the
+    // regular FIFO turn at kSliceSteps unless an audio callback actually waits.
+    constexpr unsigned kAudioCheckpoint = 1024;
+    if (slice > kAudioCheckpoint && ggl_.audio_contended() && engine->recently_compiled()) {
+      slice = kAudioCheckpoint;
+    }
     run = engine->Run(state, slice);
     const unsigned done = std::min(run.instructions_executed, remaining);
     remaining -= done;

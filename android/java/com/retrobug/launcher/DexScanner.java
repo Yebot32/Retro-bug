@@ -218,8 +218,8 @@ final class DexScanner {
         return true;
     }
 
-    /** Unity 3.5 in Punch Hero 1.3.8 reads the host's AArch64 /proc/cpuinfo from Java. */
-    static boolean fixPunchHeroGuestCpuFeatures(byte[] dex) {
+    /** Fix the Java CPU probe and the legacy phone-number query in Punch Hero 1.3.8. */
+    static boolean fixPunchHeroStartup(byte[] dex) {
         int features = 0x6a0dc;
         int model = 0x6a0f4;
         if (dex.length < model + 6 || dex[features] != 0x52 || dex[features + 4] != 0x0f
@@ -238,7 +238,88 @@ final class DexScanner {
         dex[model + 1] = 0;
         dex[model + 2] = 0x42;
         dex[model + 3] = 0x0e;
+        // GvUtils already handles missing values, but Android can throw before the
+        // profile SDK takes those paths when the phone number or identifier is unavailable.
+        replaceCallWithZero(dex, 0x43b60);
+        replaceCallWithZero(dex, 0x437e0);
+        replaceCallWithZero(dex, 0x43a50);
+        // The separate gift SDK has the same null-handling paths for both queries.
+        replaceCallWithZero(dex, 0x4af00);
+        replaceCallWithZero(dex, 0x4ae4c);
         return true;
+    }
+
+    /** Use the original SDK's fallback paths when these old telephony queries are unavailable. */
+    static boolean fixLegacyTelephony(byte[] dex, String packageName) {
+        switch (packageName) {
+            case "com.disney.wreckitralph":
+                if (!"f5ef9d605f3dfc3053aba334cfecb6ea58ad578935821d55e7dd0f545d9c6d59"
+                        .equals(Patch.sha256(dex))) return false;
+                // Burstly's raw and encrypted ID paths both handle null.
+                replaceCallWithZero(dex, 0x0f6b58);
+                replaceCallWithZero(dex, 0x0f5cba);
+                // Disney's analytics also handles an unavailable identifier when a game starts.
+                replaceCallWithZero(dex, 0x10e154);
+                return true;
+            case "com.turbochilli.rollingsky":
+                if (!"f7771fa8509a70c54aa0d5c2a22d587af60ae6bb5c2f41c9e533d7c9633cd089"
+                        .equals(Patch.sha256(dex))) return false;
+                // Unity Ads' two ConnectivityMonitor code paths use network type 0 for unknown.
+                replaceCallWithZero(dex, 0x515f20);
+                replaceCallWithZero(dex, 0x51604c);
+                return true;
+            case "com.BlueArk.SBGS":
+                if (!"43c2690c422b3a972774ba07fb230ab45d02cafabf6f88c23d7ed2174ff154f7"
+                        .equals(Patch.sha256(dex))) return false;
+                // SpongeBob Game Station ships a different build of the same Unity Ads SDK.
+                replaceCallWithZero(dex, 0x6e967c);
+                replaceCallWithZero(dex, 0x6e97aa);
+                // The ads WebView invokes the same query through Device.getNetworkType.
+                replaceCallWithZero(dex, 0x6ea6e4);
+                return true;
+            case "com.pikpok.oreo":
+                if (!"26555b244a0940a2ed543125486d3efef293b956b2b3db6b7cf2fb9b480d3b91"
+                        .equals(Patch.sha256(dex))) return false;
+                replaceCallWithZero(dex, 0x3de50c);
+                replaceCallWithZero(dex, 0x3de63c);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Tap Tap Revenge 4 can initialize without obsolete location, device-ID, and connectivity probes. */
+    static boolean fixTapTapStartup(byte[] dex) {
+        if (!"d74f582dd283f24d92ecd0712cac0a6ee37deca3e5c9d8e3980370fc290315c5"
+                .equals(Patch.sha256(dex))) return false;
+        // In GeoLocation.pullLastLocation, retain the context assignment and jump to
+        // the original return-void. This leaves cached location absent and never starts a listener.
+        int afterContext = 0x1745e4;
+        dex[afterContext] = 0x29;     // goto/16
+        dex[afterContext + 1] = 0;
+        dex[afterContext + 2] = 0x5c; // relative code units to the original return
+        dex[afterContext + 3] = 0;
+        // The bundled Burstly SDK already handles missing raw and encrypted IDs.
+        replaceCallWithZero(dex, 0x124798);
+        replaceCallWithZero(dex, 0x1238fa);
+        // UIDevice has its own fallback when the telephony identifier is absent.
+        replaceCallWithZero(dex, 0x14ded8);
+        // DMOReachability already has the Android connectivity result in v6 here.
+        // Return it through the existing return-object instead of fetching a GIF on the UI thread.
+        int probe = 0x1f450c;
+        dex[probe] = 0x29;     // goto/16
+        dex[probe + 1] = 0;
+        dex[probe + 2] = 0x36; // relative code units to return-object v6
+        dex[probe + 3] = 0;
+        return true;
+    }
+
+    /** Replace invoke-virtual and move-result in a known DEX with const/4 and three nops. */
+    private static void replaceCallWithZero(byte[] dex, int offset) {
+        int register = dex[offset + 7] & 0xff;
+        java.util.Arrays.fill(dex, offset, offset + 8, (byte) 0);
+        dex[offset] = 0x12;
+        dex[offset + 1] = (byte) register;
     }
 
     /**

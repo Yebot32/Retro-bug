@@ -96,6 +96,12 @@ public class ApkScanTest {
         check(!ApkScan.scan(zip("nolib.apk", d)).is32BitOnly(), "no lib/ is not a 32-bit game");
         check(ApkScan.is32BitOnly(ApkScan.abis(zip("v7a2.apk", a))) && !ApkScan.is32BitOnly(ApkScan.abis(zip("both2.apk", b))),
                 "abis() from entry names agrees with scan()");
+        check(!ApkScan.isRetroBugCopy(zip("stock.apk", a)), "a stock ARM32 APK is not a converted copy");
+        Map<String, byte[]> converted = new LinkedHashMap<>();
+        converted.put("lib/arm64-v8a/librbguest.so", new byte[] {1});
+        check(!ApkScan.isRetroBugCopy(zip("runtime-only.apk", converted)), "the runtime alone is insufficient");
+        converted.put("assets/rb32sys/libc.so", new byte[] {1});
+        check(ApkScan.isRetroBugCopy(zip("converted.apk", converted)), "the runtime and guest libraries identify a copy");
     }
 
     static void images() throws IOException {

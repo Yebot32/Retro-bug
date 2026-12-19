@@ -217,8 +217,36 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
         code.l(pass);
     }
 
+    // A32 NEON uses standard FP controls even when scalar VFP uses a different mode.
+    // Share the switch across straight-line arithmetic only. Any other instruction
+    // (including callbacks, memory accesses and scalar FP) restores guest controls.
+    const auto set_standard = [&](bool enable) {
+        if (ctx.standard_fpcr_active == enable) return;
+        code.MOV(Wscratch0, ctx.FPCR(!enable).Value());
+        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+        ctx.standard_fpcr_active = enable;
+    };
+    const bool batch_neon = !conf.very_verbose_debugging_output && ctx.FPCR(false) != ctx.FPCR();
     for (auto iter = block.begin(); iter != block.end(); ++iter) {
         IR::Inst* inst = &*iter;
+        if (batch_neon) {
+            switch (inst->GetOpcode()) {
+            case IR::Opcode::FPVectorAdd32:
+            case IR::Opcode::FPVectorSub32:
+            case IR::Opcode::FPVectorMul32:
+            case IR::Opcode::FPVectorEqual32:
+            case IR::Opcode::FPVectorGreater32:
+            case IR::Opcode::FPVectorGreaterEqual32:
+                set_standard(!inst->GetArg(2).GetU1());
+                break;
+            case IR::Opcode::A32GetVector:
+            case IR::Opcode::A32SetVector:
+                break;
+            default:
+                set_standard(false);
+                break;
+            }
+        }
 
         switch (inst->GetOpcode()) {
 #define OPCODE(name, type, ...)                    \
@@ -250,6 +278,7 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
         }
     }
 
+    set_standard(false);
     fpsr_manager.Spill();
 
     reg_alloc.AssertNoMoreUses();

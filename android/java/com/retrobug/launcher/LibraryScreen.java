@@ -297,7 +297,7 @@ final class LibraryScreen extends LinearLayout {
     }
 
     private boolean needsRuntimeUpdate(Game game) {
-        if (game.apk == null || !game.apk.isFile()) return false;
+        if (!game.hasConversionSource()) return false;
         try {
             ApplicationInfo copy = getContext().getPackageManager()
                     .getApplicationInfo(game.copyPackage(), PackageManager.GET_META_DATA);
@@ -326,7 +326,9 @@ final class LibraryScreen extends LinearLayout {
                 // The package may have changed since Android resolved its activity.
             }
         }
-        Toast.makeText(context, "Couldn't open " + game.label + ". Try making it playable again.", Toast.LENGTH_LONG).show();
+        String message = "Couldn't open " + game.label + ".";
+        if (!game.copyOnly) message += " Try making it playable again.";
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show();
         refresh();
     }
 
@@ -334,6 +336,10 @@ final class LibraryScreen extends LinearLayout {
 
     private boolean convert(final Game g, final long request) {
         final Context c = getContext();
+        if (g.copyOnly) {
+            Toast.makeText(c, "Add the original APK to rebuild this game.", Toast.LENGTH_LONG).show();
+            return false;
+        }
         final Game.State before = g.state;
         final String key = g.key;
         boolean started = ConvertJob.start(c, g, settings.get(g.packageName), new ConvertJob.Callback() {
@@ -352,11 +358,16 @@ final class LibraryScreen extends LinearLayout {
                         message = "Android could not replace the installed copy of " + g.label + " because its signature differs.";
                     }
                     Toast.makeText(c, message + " Long press the game and open Details.", Toast.LENGTH_LONG).show();
-                } else if (report != null && report.contains("\nobb: ") && !report.contains("\nobb: installed")) {
-                    // Installed, but its OBB copy failed: the game would sit at its loading screen without saying why.
-                    String why = report.substring(report.lastIndexOf("\nobb: ") + 6).trim();
-                    Toast.makeText(c, g.label + " is ready, but its OBB wasn't copied: " + why
-                            + ". Long press it → Data to try again.", Toast.LENGTH_LONG).show();
+                }
+                String warning = "";
+                if (report != null) for (String line : report.split("\n")) {
+                    if (line.startsWith("Backup skipped: ")) warning += line + "\n";
+                    if (line.startsWith("obb: ") && !line.equals("obb: installed for the copy"))
+                        warning += "OBB installation failed. " + line.substring(5) + "\n";
+                }
+                if (!warning.isEmpty()) {
+                    GameMenu.rememberResult(c, g, warning.trim());
+                    Toast.makeText(c, g.label + " · " + warning + "See Data for details.", Toast.LENGTH_LONG).show();
                 }
                 refresh();
                 if (request != 0 && request == playRequest && (ok || before == Game.State.READY)) {

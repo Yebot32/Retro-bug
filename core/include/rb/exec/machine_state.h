@@ -244,6 +244,8 @@ class Executor {
   /// Self-modifying code (AD-7): drop anything compiled for guest addresses in [from, to).
   virtual void Invalidate(GuestAddr from, GuestAddr to) = 0;
   virtual CodeTier tier() const = 0;
+  /// Called by the owner of the guest lock when choosing an audio checkpoint.
+  [[nodiscard]] virtual bool recently_compiled() const { return false; }
   /// False when this tier could not be constructed, so `Run` answers `Internal` for every call rather than
   /// executing anything. Tier I is always available; the JIT tier is not (no execmem, or a back end that
   /// would not build), and a caller that is about to print one row per tier wants to ask before it runs —

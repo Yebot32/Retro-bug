@@ -35,6 +35,27 @@ class Ggl {
   Ggl(const Ggl&) = delete;
   Ggl& operator=(const Ggl&) = delete;
 
+  // An OpenSL callback needs a turn before the device runs out of samples.
+  // Keep the FIFO order, but ask current owners to yield sooner while it waits.
+  class AudioCallback {
+   public:
+    explicit AudioCallback(Ggl& g) : prior_(audio_lock_) { audio_lock_ = &g; }
+    ~AudioCallback() { audio_lock_ = prior_; }
+    AudioCallback(const AudioCallback&) = delete;
+    AudioCallback& operator=(const AudioCallback&) = delete;
+
+   private:
+    Ggl* prior_;
+  };
+
+  [[nodiscard]] bool audio_contended() const {
+    return audio_contended_.load(std::memory_order_relaxed);
+  }
+
+  [[nodiscard]] bool audio_waiting() const {
+    return audio_waiters_.load(std::memory_order_relaxed) != 0;
+  }
+
   /// Waits for this thread's turn (FIFO) and takes the lock. Not recursive: a thread that already holds it
   /// gets nothing new — the call is counted in `misuses()` and returns — because a second hold could only be
   /// released by a second `Release`, and the RAII helpers below are the supported way in.
@@ -145,14 +166,23 @@ class Ggl {
     else first_ = &self;
     last_ = &self;
     ++waiters_;
+    const bool audio = audio_lock_ == this;
+    if (audio) {
+      audio_contended_.store(true, std::memory_order_relaxed);
+      audio_waiters_.fetch_add(1, std::memory_order_relaxed);
+    }
     self.ready.wait(lk, [&] {
       return first_ == &self && owner_.load(std::memory_order_relaxed) == std::thread::id{};
     });
     first_ = self.next;
     if (first_ == nullptr) last_ = nullptr;
+    if (audio) audio_waiters_.fetch_sub(1, std::memory_order_relaxed);
     --waiters_;
   }
 
+  inline static thread_local Ggl* audio_lock_ = nullptr;
+  std::atomic<bool> audio_contended_{false};
+  std::atomic<unsigned> audio_waiters_{0};
   mutable std::mutex mu_;
   Waiter* first_ = nullptr;
   Waiter* last_ = nullptr;

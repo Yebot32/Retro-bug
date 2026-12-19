@@ -21,6 +21,7 @@ import android.widget.Toast;
 
 final class SettingsScreen extends LinearLayout {
     interface Host {
+        void checkUpdates();
         void back();
         void openDeveloper();
         /** The accent changed: the screens are rebuilt in it. */
@@ -133,6 +134,8 @@ final class SettingsScreen extends LinearLayout {
         list.addView(overlayHelp);
 
         list.addView(header(c, "About"));
+        list.addView(row(c, "Check for updates", "Check GitHub for the latest stable release.", null,
+                new OnClickListener() { @Override public void onClick(View v) { host.checkUpdates(); } }));
         list.addView(row(c, "RetroBug", "Play classic 32-bit Android games on a 64-bit phone or tablet.", null, null));
         String version = "1";
         try {

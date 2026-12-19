@@ -1,9 +1,8 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // A game's menu, opened by a long press on its tile. The header is the game's page: its best artwork from inside the
-// APK, dimmed and softened, with the icon, title and the one action a tap would take. Below it, five tabs —
-// Settings (per game), Mods and Patches (empty until M6 fills them), Data (the OBB, save export and import), Delete
-// (the converted copy, or the added APK; the original installed game is never touched).
+// APK, dimmed and softened, with the icon, title and the one action a tap would take. Below it, three tabs.
+// Settings includes mods and patches. Data handles saves and OBBs. Delete only affects RetroBug's files.
 package com.retrobug.launcher;
 
 import android.app.AlertDialog;
@@ -34,8 +33,8 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 final class GameMenu {
-    private static final String[] TABS = {"Settings", "Mods", "Patches", "Data", "Delete"};
-    private static final int DATA_TAB = 3;
+    private static final String[] TABS = {"Settings", "Data", "Delete"};
+    private static final int DATA_TAB = 1;
     private int current = 0;
     /** The Data tab's line for work in progress (an OBB copy, an export), shown until the tab is rebuilt. */
     private String busy;
@@ -229,7 +228,9 @@ final class GameMenu {
                 s.append("package   ").append(game.packageName).append('\n');
                 s.append("version   ").append(game.versionCode).append('\n');
                 s.append("size      ").append(game.apk.length() >> 20).append(" MB").append('\n');
-                s.append("source    ").append(game.installed ? "installed on this device" : "added APK").append('\n');
+                String source = game.copyOnly ? "installed RetroBug copy"
+                        : game.installed ? "installed on this device" : "added APK";
+                s.append("source    ").append(source).append('\n');
                 try {
                     Set<String> abis = ApkScan.abis(game.apk);
                     s.append("libraries ").append(abis).append('\n');
@@ -358,8 +359,6 @@ final class GameMenu {
         View v;
         switch (k) {
             case 0: v = settingsTab(); break;
-            case 1: v = modsTab(); break;
-            case 2: v = patchesTab(); break;
             case DATA_TAB: v = dataTab(); break;
             default: v = deleteTab(); break;
         }
@@ -381,8 +380,10 @@ final class GameMenu {
         LinearLayout list = list();
         final boolean copy = copyInstalled();
         if (copy) {
-            list.addView(row("Rebuild copy", "Apply the current RetroBug runtime, Android target, mods, patches and aspect.",
-                    game.state == Game.State.READY, new View.OnClickListener() {
+            String rebuildInfo = game.copyOnly ? "Add the original APK to rebuild this game."
+                    : "Apply the current RetroBug runtime, Android target, mods, patches and aspect.";
+            list.addView(row("Rebuild copy", rebuildInfo,
+                    !game.copyOnly && game.state == Game.State.READY, new View.OnClickListener() {
                         @Override public void onClick(View v) {
                             Game current = library.current(game.key);
                             if (current != null && current.state == Game.State.READY) {
@@ -410,7 +411,21 @@ final class GameMenu {
                         cpuValue[0].setText(cpuText());
                     }
                 });
-        if (game.hasCode) list.addView(cpu);
+        if (game.hasCode) {
+            list.addView(cpu);
+            final TextView[] coreValue = new TextView[1];
+            list.addView(valueRow("Guest CPU cores", coreText(),
+                    "Auto uses the game profile. Try One to reduce stutter in games with many worker threads. "
+                    + "Device reports the number of cores on your phone. Restart the game after changing this setting.",
+                    coreValue, new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            settings.cores = settings.cores.equals("auto") ? "one"
+                                    : settings.cores.equals("one") ? "device" : "auto";
+                            store.put(game.packageName, settings);
+                            coreValue[0].setText(coreText());
+                        }
+                    }));
+        }
         final TextView[] targetValue = new TextView[1];
         list.addView(valueRow("Android target", "Android " + version(settings.target),
                 "Older targets avoid some newer Android rules. Rebuild the copy to apply a change.",
@@ -450,10 +465,20 @@ final class GameMenu {
                         aspectValue[0].setText(aspectText());
                     }
                 }));
+        list.addView(section("Mods and patches"));
+        addModPicker(list);
+        addPatchPicker(list);
+        extras = list();
+        list.addView(extras);
+        refreshExtras();
         return scroll(list);
     }
 
     private String cpuText() { return settings.cpu.equals("safe") ? "Safe" : "Fast"; }
+
+    private String coreText() {
+        return settings.cores.equals("one") ? "One" : settings.cores.equals("device") ? "Device" : "Auto";
+    }
 
     private String scaleText() { return settings.scale == 100 ? "Full" : settings.scale + " %"; }
 
@@ -480,23 +505,33 @@ final class GameMenu {
         }
     }
 
-    // ------------------------------------------------------------------ Patches (M6)
+    private LinearLayout extras;
+    private int extrasRequest;
 
-    /**
-     * The game's patches, each with a switch. A change takes effect when the copy is rebuilt:
-     * patches are applied to the game's libraries as the copy is made, and the saves are backed up first.
-     */
-    private View patchesTab() {
-        LinearLayout list = list();
-        final java.util.List<Patch> all = PatchStore.available(c, game);
-        list.addView(section("Patches"));
-        if (all.isEmpty()) {
-            list.addView(row("No patches for this game yet", "A patch is a small .rbpatch file of fixes made for this "
-                    + "game's version. Add one below; it is checked against the game before it is used.", false, null));
-        } else {
-            list.addView(row("Rebuild the copy in Settings to apply changes",
-                    "Your saves are backed up first. The original game is never changed.", false, null));
-        }
+    // Read archives off the UI thread and refresh only the switches, keeping the scroll position.
+    private void refreshExtras() {
+        if (current != 0) return;
+        final int request = ++extrasRequest;
+        background(new Runnable() {
+            @Override public void run() {
+                final java.util.List<Mod> mods = ModStore.available(c, game.packageName);
+                final java.util.List<Patch> patches = PatchStore.available(c, game);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                    @Override public void run() {
+                        if (request != extrasRequest || current != 0) return;
+                        extras.removeAllViews();
+                        if (mods.isEmpty() && patches.isEmpty()) return;
+                        extras.addView(row("Rebuild the copy to apply changes",
+                                "Hold an imported item to remove it.", false, null));
+                        addMods(extras, mods);
+                        addPatches(extras, patches);
+                    }
+                });
+            }
+        });
+    }
+
+    private void addPatches(LinearLayout list, java.util.List<Patch> all) {
         for (final Patch p : all) {
             String last = PatchStore.lastResult(c, game, p.id);
             String sub = (p.description.isEmpty() ? "" : p.description + "\n")
@@ -519,7 +554,7 @@ final class GameMenu {
                                 + "afterwards to take it out of the game.", "Remove", new Runnable() {
                             @Override public void run() {
                                 PatchStore.remove(c, game, p);
-                                select(current);
+                                refreshExtras();
                             }
                         });
                         return true;
@@ -528,7 +563,10 @@ final class GameMenu {
             }
             list.addView(r);
         }
-        list.addView(row("Add a patch file", "Pick a .rbpatch file made for this game", true, new View.OnClickListener() {
+    }
+
+    private void addPatchPicker(LinearLayout list) {
+        list.addView(row("Add a patch", "Choose a .rbpatch fix for this version of the game", true, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 library.pickFile(i, new Consumer<Uri>() {
@@ -536,25 +574,14 @@ final class GameMenu {
                         String why = PatchStore.add(c, game, uri);
                         Toast.makeText(c, why == null ? "Patch added. Turn it on, then rebuild the game's copy." : why,
                                 Toast.LENGTH_LONG).show();
-                        select(current);
+                        refreshExtras();
                     }
                 });
             }
         }));
-        return scroll(list);
     }
 
-    // ------------------------------------------------------------------ Mods (M6)
-
-    /** The game's mods (asset packs), each with a switch; changes apply when the copy is rebuilt. */
-    private View modsTab() {
-        LinearLayout list = list();
-        final java.util.List<Mod> all = ModStore.available(c, game.packageName);
-        list.addView(section("Mods"));
-        list.addView(row(all.isEmpty() ? "No mods for this game yet" : "Rebuild the copy in Settings to apply changes",
-                all.isEmpty() ? "A mod is a .zip of replacement pictures, sounds or text for this game (mod.properties and "
-                        + "files/…). Only the game's assets are changed, never its code."
-                        : "Your saves are backed up first. The original game is never changed.", false, null));
+    private void addMods(LinearLayout list, java.util.List<Mod> all) {
         for (final Mod m : all) {
             String sub = (m.description.isEmpty() ? "" : m.description + "\n") + m.files().size() + " file(s), "
                     + Math.max(1, m.size() >> 20) + " MB. Long press to remove.";
@@ -574,7 +601,7 @@ final class GameMenu {
                             + "afterwards to take it out of the game.", "Remove", new Runnable() {
                         @Override public void run() {
                             ModStore.remove(c, game, m);
-                            select(current);
+                            refreshExtras();
                         }
                     });
                     return true;
@@ -582,7 +609,10 @@ final class GameMenu {
             });
             list.addView(r);
         }
-        list.addView(row("Add a mod", "Pick a mod .zip made for this game", true, new View.OnClickListener() {
+    }
+
+    private void addModPicker(LinearLayout list) {
+        list.addView(row("Add a mod", "Choose a mod ZIP with new artwork, music or translations", true, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
                         .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/octet-stream",
@@ -595,9 +625,9 @@ final class GameMenu {
                                 final String why = ModStore.add(c, game, uri);
                                 content.post(new Runnable() {
                                     @Override public void run() {
-                                        Toast.makeText(c, why == null ? "Mod added. Turn it on, then update the game's copy."
+                                        Toast.makeText(c, why == null ? "Mod added. Turn it on, then rebuild the game's copy."
                                                 : why, Toast.LENGTH_LONG).show();
-                                        if (current == 1) select(1);
+                                        refreshExtras();
                                     }
                                 });
                             }
@@ -606,7 +636,6 @@ final class GameMenu {
                 });
             }
         }));
-        return scroll(list);
     }
 
     // ------------------------------------------------------------------ Data (OBB and saves)
@@ -614,6 +643,13 @@ final class GameMenu {
     private View dataTab() {
         LinearLayout list = list();
         final boolean copy = copyInstalled();
+        String result = c.getSharedPreferences("data-results", Context.MODE_PRIVATE).getString(game.packageName, null);
+        if (result != null && busy == null) {
+            list.addView(section("Last operation"));
+            TextView message = HoloTheme.text(c, result, 15, HoloTheme.accent(c), HoloTheme.MEDIUM);
+            message.setPadding(HoloTheme.dp(c, 20), HoloTheme.dp(c, 6), HoloTheme.dp(c, 20), HoloTheme.dp(c, 8));
+            list.addView(message);
+        }
         list.addView(section("Game data (OBB)"));
         if (busy != null) {
             // Live progress: only this line changes while a copy runs (a whole-tab rebuild per tick was too heavy).
@@ -661,7 +697,8 @@ final class GameMenu {
         final boolean canAsk = copy && SaveClient.available(c, game);  // the copy writes its own OBB through its helper
         boolean upToDate = ObbStore.upToDate(c, game);
         list.addView(row("Install OBB", !copy ? "Make the game playable first"
-                : !canAsk ? "Update this game first (tap Update above): its copy is older than OBB support"
+                : !canAsk ? SaveClient.OLD_COPY
+                : src.isEmpty() && have.isEmpty() ? "Add an OBB or game-data ZIP first"
                 : upToDate && !have.isEmpty() ? "Already installed" : "Copies it into the folder RetroBug's copy reads",
                 canAsk && !src.isEmpty() && busy == null && !upToDate,
                 new View.OnClickListener() {
@@ -681,9 +718,9 @@ final class GameMenu {
                         confirm("Remove the OBB?", "RetroBug's copy of " + game.label + " loses its OBB. The original "
                                 + "game's OBB is not touched.", "Remove", new Runnable() {
                             @Override public void run() {
-                                ObbStore.remove(game);
-                                ObbStore.forgetAdded(c, game);
-                                select(DATA_TAB);
+                                busyWith("Removing OBB…", "OBB removed", new java.util.concurrent.Callable<String>() {
+                                    @Override public String call() { return ObbStore.remove(c, game); }
+                                });
                             }
                         });
                     }
@@ -696,8 +733,8 @@ final class GameMenu {
         boolean saves = helper;
         String why = !game.hasCode ? "This game has no Java code, so RetroBug can't reach its saves"
                 : !copy ? "Make the game playable first"
-                : !helper ? "Update this game first (tap Update above): its copy is older than saves" : null;
-        list.addView(row("Export saves", why != null ? why : "Saves the game's progress as a .zip wherever you choose",
+                : !helper ? SaveClient.OLD_COPY : null;
+        list.addView(row("Export saves", why != null ? why : "Backs up local game files. Cloud progress and data held by the original app are not included.",
                 saves && busy == null, new View.OnClickListener() {
                     @Override public void onClick(View v) { exportSaves(); }
                 }));
@@ -713,16 +750,21 @@ final class GameMenu {
                 }));
         final View undo = row("Undo import", "Puts back the progress from before the last import", false, null);
         list.addView(undo);
-        if (saves) {
+        if (saves && busy == null) {
             background(new Runnable() {
                 @Override public void run() {
                     final Boolean can = SaveClient.hasUndo(c, game);
                     content.post(new Runnable() {
                         @Override public void run() {
-                            if (current != DATA_TAB || undo.getParent() == null || !Boolean.TRUE.equals(can)) return;
+                            if (current != DATA_TAB || undo.getParent() == null) return;
                             ViewGroup parent = (ViewGroup) undo.getParent();
                             int at = parent.indexOfChild(undo);
                             parent.removeView(undo);
+                            if (!Boolean.TRUE.equals(can)) {
+                                parent.addView(row("Undo import", can == null ? "Could not check for a backup. Reopen Data to retry."
+                                        : "No previous import to undo", false, null), at);
+                                return;
+                            }
                             parent.addView(row("Undo import", "Puts back the progress from before the last import", true,
                                     new View.OnClickListener() {
                                         @Override public void onClick(View v) { undoImport(); }
@@ -744,6 +786,10 @@ final class GameMenu {
         return t;
     }
 
+    static void rememberResult(Context context, Game game, String message) {
+        context.getSharedPreferences("data-results", Context.MODE_PRIVATE).edit().putString(game.packageName, message).apply();
+    }
+
     private void background(Runnable r) { new Thread(r, "rb-data").start(); }
 
     /** Runs `work` off the UI thread with `label` as the Data tab's busy line, then toasts its answer (null = `ok`). */
@@ -758,11 +804,12 @@ final class GameMenu {
                 } catch (Exception e) {
                     why = e.getMessage() != null ? e.getMessage() : "Something went wrong (" + e.getClass().getSimpleName() + ")";
                 }
-                final String msg = why == null ? ok : why;
-                content.post(new Runnable() {
+                final String msg = why == null ? ok : label.replace("…", "") + " failed. " + why;
+                rememberResult(c, game, msg);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
                     @Override public void run() {
                         busy = null;
-                        if (current == DATA_TAB) select(DATA_TAB);
+                        if (dialog.isShowing() && current == DATA_TAB) select(DATA_TAB);
                         Toast.makeText(c, msg, Toast.LENGTH_LONG).show();
                     }
                 });
@@ -828,7 +875,7 @@ final class GameMenu {
                         "application/x-zip-compressed"});
         library.pickFile(i, new Consumer<Uri>() {
             @Override public void accept(final Uri uri) {
-                busyWith("Importing saves…", "Saves imported. " + game.label + " starts from them next time.",
+                busyWith("Importing saves…", "Local files restored. Check your progress in the game. Undo import is available here.",
                         new java.util.concurrent.Callable<String>() {
                             @Override public String call() { return SaveClient.importFrom(c, game, uri); }
                         });

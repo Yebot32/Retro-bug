@@ -81,6 +81,14 @@ final class ApkScan {
         return (abis.contains("armeabi") || abis.contains("armeabi-v7a")) && !abis.contains("arm64-v8a");
     }
 
+    /** An installed copy carries both RetroBug's arm64 runtime and its guest system libraries. */
+    static boolean isRetroBugCopy(File apk) throws IOException {
+        try (ZipFile zip = new ZipFile(apk)) {
+            return zip.getEntry("lib/arm64-v8a/librbguest.so") != null
+                    && zip.getEntry("assets/rb32sys/libc.so") != null;
+        }
+    }
+
     /**
      * Whether {@code className} — a launcher activity — is, or descends from, android.app.NativeActivity, according to
      * the APK's own classes*.dex. NativeActivity.onCreate loads the game's library and resolves

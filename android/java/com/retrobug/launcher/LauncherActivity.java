@@ -119,6 +119,18 @@ public class LauncherActivity extends Activity {
 
     private enum Screen { HOME, PREFS, DEV, LIBRARY, SETTINGS, DIAGNOSTICS, REPORT, RUN }
 
+    private final ReleaseUpdate updates = new ReleaseUpdate();
+    private boolean autoUpdates;
+    boolean atLibrary() { return screen_ == Screen.HOME; }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            updates.present(this, false);
+            if (autoUpdates && atLibrary()) updates.check(this, false);
+        }
+    }
+
     private Screen screen_ = Screen.HOME;
     private String reportTitle_ = "";
 
@@ -152,11 +164,7 @@ public class LauncherActivity extends Activity {
         boolean scripted = diagnosticsAllowed() && isDiagnosticLaunch(getIntent());
         if (!scripted) music = new MenuMusic(this);
         show(Screen.HOME);
-        if (saved == null && !scripted) {
-            ReleaseUpdate.check(this, new ReleaseUpdate.Visibility() {
-                @Override public boolean canShow() { return screen_ == Screen.HOME && hasWindowFocus(); }
-            });
-        }
+        autoUpdates = !scripted;
         /*
          * An unattended run, so that a test does not depend on tapping the right pixel.
          *
@@ -347,6 +355,9 @@ public class LauncherActivity extends Activity {
 
     private void show(Screen which) {
         screen_ = which;
+        if (which == Screen.HOME) getWindow().getDecorView().post(new Runnable() {
+            @Override public void run() { updates.present(LauncherActivity.this, false); }
+        });
         syncMusic();
         View next;
         switch (which) {
@@ -400,6 +411,7 @@ public class LauncherActivity extends Activity {
 
     private View prefs() {
         return new SettingsScreen(this, new SettingsScreen.Host() {
+            @Override public void checkUpdates() { updates.check(LauncherActivity.this, true); }
             @Override public void back() { show(Screen.HOME); }
             @Override public void openDeveloper() { show(Screen.DEV); }
             @Override public void musicChanged() { syncMusic(); }

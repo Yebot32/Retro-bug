@@ -857,6 +857,7 @@ void Boot::StartMonitor() {
   // compare graphics counters so a black screen can be distinguished from a rendering game.
   monitor_ = std::thread([this, prof, jit] {
     std::uint64_t last_t = 0, last_i = 0, last_activity = 0, last_contended = 0;
+    std::uint64_t last_locks = 0;
     int quiet_windows = 0;
     for (int round = 0; round < 60; ++round) {
       {
@@ -906,6 +907,10 @@ void Boot::StartMonitor() {
       const auto contended = proc_->abi().contended_slices();
       line += " | guest lock had waiters at " + std::to_string(contended - last_contended) + " slice boundaries";
       last_contended = contended;
+      const auto locks = proc_->ggl().acquisitions();
+      line += " | acquisitions " + std::to_string(locks - last_locks) +
+              " host calls " + std::to_string(proc_->abi().host_activity() - last_activity);
+      last_locks = locks;
       if (jit != nullptr) {
         const std::uint64_t t = jit->translated(), inv = jit->invalidations();
         line += " | translated " + std::to_string(t - last_t) + " instr, " + std::to_string(inv - last_i) +

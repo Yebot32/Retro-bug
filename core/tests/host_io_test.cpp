@@ -102,9 +102,26 @@ void files_round_trip() {
   Rig r;
   std::system("rm -rf /data/local/tmp/rb_hostio");
   CHECK_CTX(r.Sys(323 /*mkdirat*/, AtFdcwd, r.Str(kDir), 0755) == 0, "mkdirat");
+#if defined(__linux__)
+  const auto notify = r.Sys(360 /*inotify_init1*/, 0x80800 /*NONBLOCK | CLOEXEC*/);
+  CHECK(notify >= 0);
+  const auto watch = r.Sys(317 /*inotify_add_watch*/, notify, r.Str(kDir), 0x100 /*IN_CREATE*/);
+  CHECK(watch >= 0);
+#endif
   const std::string path = std::string{kDir} + "/a.txt";
   const std::int32_t fd = r.Sys(322 /*openat*/, AtFdcwd, r.Str(path), O_CREAT | O_RDWR | O_TRUNC, 0644);
   CHECK_CTX(fd >= 3, "openat -> " + std::to_string(fd));
+#if defined(__linux__)
+  if (notify >= 0) {
+    const auto event = r.Zero(256);
+    CHECK(r.Sys(3 /*read*/, notify, event, 256) >= 22);
+    CHECK(r.U32(event) == static_cast<std::uint32_t>(watch));
+    CHECK((r.U32(event + 4) & 0x100) != 0);
+    CHECK(r.Read(event + 16, 5) == "a.txt");
+    CHECK(r.Sys(318 /*inotify_rm_watch*/, notify, watch) == 0);
+    CHECK(r.Sys(6 /*close*/, notify) == 0);
+  }
+#endif
   CHECK(r.Sys(4 /*write*/, fd, r.Str("hello world"), 11) == 11);
   const std::uint32_t res = r.Zero(8);
   CHECK(r.Sys(140 /*_llseek*/, fd, 0, 0, res, SEEK_SET) == 0 && r.U32(res) == 0);
@@ -128,6 +145,11 @@ void files_round_trip() {
   CHECK_CTX(n > 0 && r.Read(dents, static_cast<std::size_t>(n)).find("a.txt") != std::string::npos,
             "getdents64 -> " + std::to_string(n));
   r.Sys(6, dfd);
+  CHECK(r.Sys(92 /*truncate*/, r.Str(path), 64) == 0);
+  struct stat resized{};
+  CHECK(::stat(path.c_str(), &resized) == 0 && resized.st_size == 64);
+  CHECK(r.Sys(92, r.Str(path), -1) == -EINVAL);
+  CHECK(r.Sys(92, 0x80000, 64) == -EFAULT);
   const std::string moved = std::string{kDir} + "/b.txt";
   CHECK(r.Sys(329 /*renameat*/, AtFdcwd, r.Str(path), AtFdcwd, r.Str(moved)) == 0);
   CHECK(r.Sys(334 /*faccessat*/, AtFdcwd, r.Str(path), F_OK) == -ENOENT);

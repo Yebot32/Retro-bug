@@ -12,6 +12,7 @@
 #include <android/sensor.h>
 
 #include <cstdio>
+#include <unistd.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -194,13 +195,20 @@ void RegisterAndroidThunks(HostSlots& slots, abi::ForwardingJni& fwd, JavaVM* vm
       if (!st->Handle(s.r[0], &a, "AAsset", why)) return false;
       off64_t start = 0, length = 0;
       const int fd = AAsset_openFileDescriptor64(static_cast<AAsset*>(a), &start, &length);
-      if (wide) {
-        if (s.r[1] != 0) st->mem().Write(s.r[1], &start, 8);
-        if (s.r[2] != 0) st->mem().Write(s.r[2], &length, 8);
-      } else {
-        const std::int32_t st32 = static_cast<std::int32_t>(start), len32 = static_cast<std::int32_t>(length);
-        if (s.r[1] != 0) st->mem().Write(s.r[1], &st32, 4);
-        if (s.r[2] != 0) st->mem().Write(s.r[2], &len32, 4);
+      // As in Armbat's guest_android.cpp, hand off the descriptor only if both
+      // offsets reached the caller. The original A32 API returns their low words.
+      if (fd < 0) {
+        s.r[0] = UINT32_MAX;
+        return true;
+      }
+      const auto put = [&](std::uint32_t at, off64_t value) {
+        const auto low = static_cast<std::uint32_t>(value);
+        return at && (wide ? st->mem().Write(at, &value, 8) : st->mem().Write(at, &low, 4));
+      };
+      if (!s.r[1] || !s.r[2] || !put(s.r[1], start) || !put(s.r[2], length)) {
+        ::close(fd);
+        s.r[0] = UINT32_MAX;
+        return true;
       }
       s.r[0] = static_cast<std::uint32_t>(fd);
       return true;

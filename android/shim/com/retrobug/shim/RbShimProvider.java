@@ -32,6 +32,11 @@ public final class RbShimProvider extends ContentProvider {
             for (String s : Arrays.asList(p.getProperty("shims", "").split(","))) if (!s.trim().isEmpty()) ids.add(s.trim());
             Log.i(Shims.TAG, "shims: " + ids + " for original targetSdk " + target + " (" + getContext().getPackageName() + ")");
             Shims.apply(getContext(), target, ids);
+            if ("com.tapulous.taptaprevenge4".equals(originalPackage(getContext().getPackageName()))) {
+                // The game constructs Android/data/<package>/files itself and expects Android
+                // to have created the app-specific directory before it extracts bundled tracks.
+                getContext().getExternalFilesDir(null);
+            }
         } catch (Throwable t) {
             Log.i(Shims.TAG, "shims FAILED: could not read assets/" + CONFIG + ": " + t);
         }

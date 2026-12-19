@@ -206,6 +206,11 @@ const char* Name(std::uint32_t number) {
     case nr::kTgkill: return "tgkill";
     case nr::kTkill: return "tkill";
     case nr::kRtTgsigqueueinfo: return "rt_tgsigqueueinfo";
+    case 92: return "truncate";
+    case 316: return "inotify_init";
+    case 317: return "inotify_add_watch";
+    case 318: return "inotify_rm_watch";
+    case 360: return "inotify_init1";
     case 376: return "process_vm_readv";
     case nr::kClockGetres: return "clock_getres";
     case nr::kUname: return "uname";
