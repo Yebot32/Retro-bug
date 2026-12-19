@@ -48,7 +48,7 @@ using VectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T>>
 
 template<typename EmitFn>
 static void MaybeStandardFPSCRValue(oaknut::CodeGenerator& code, EmitContext& ctx, bool fpcr_controlled, EmitFn emit) {
-    if (ctx.FPCR(fpcr_controlled) != ctx.FPCR()) {
+    if (!ctx.standard_fpcr_active && ctx.FPCR(fpcr_controlled) != ctx.FPCR()) {
         code.MOV(Wscratch0, ctx.FPCR(fpcr_controlled).Value());
         code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
         emit();

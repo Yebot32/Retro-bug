@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <array>
 #include <map>
+#include <memory>
 #include <optional>
 
 #include <mcl/stdint.hpp>
@@ -73,6 +75,19 @@ protected:
     void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
 
     FakeCall FastmemCallback(u64 host_pc);
+
+    // Direct-mapped A32 indirect branch targets. Tag includes Thumb, IT and FPSCR state.
+    // Allocated only by the A32 prelude, whose generated code embeds the stable data pointer.
+    struct DispatchEntry {
+        u64 tag{};
+        CodePtr target{};
+    };
+    static constexpr unsigned DispatchBits = 14;
+    using DispatchTable = std::array<DispatchEntry, 1u << DispatchBits>;
+    std::unique_ptr<DispatchTable> dispatch_table;
+    static constexpr size_t DispatchIndex(u64 tag) {
+        return (tag >> 1) & ((1u << DispatchBits) - 1);
+    }
 
     const size_t code_cache_size;
     oaknut::CodeBlock mem;

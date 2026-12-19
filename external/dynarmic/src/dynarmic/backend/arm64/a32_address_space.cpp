@@ -317,13 +317,37 @@ void A32AddressSpace::EmitPrelude() {
         }
 
         code.LDR(X0, l_this);
+        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
+            static_assert(sizeof(DispatchEntry) == 16 && offsetof(DispatchEntry, target) == 8);
+            static_assert(offsetof(A32JitState, regs) + 64 == offsetof(A32JitState, upper_location_descriptor));
+            dispatch_table = std::make_unique<DispatchTable>();
+            oaknut::Label miss;
+            // Same key as GetLocationDescriptor(). Keep the halt and budget checks above every hit.
+            code.LDUR(X1, Xstate, offsetof(A32JitState, regs) + 60);
+            code.UBFX(X2, X1, 1, DispatchBits);
+            code.LSL(X2, X2, 4);
+            code.MOV(X3, reinterpret_cast<u64>(dispatch_table->data()));
+            code.ADD(X2, X3, X2);
+            code.LDP(X3, X4, X2);
+            code.CMP(X1, X3);
+            code.B(NE, miss);
+            code.CBZ(X4, miss);
+            code.BR(X4);
+            code.l(miss);
+        }
         code.MOV(X1, Xstate);
         code.LDR(Xscratch0, l_addr);
         code.BLR(Xscratch0);
         code.BR(X0);
 
         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
-            return self.GetOrEmit(context.GetLocationDescriptor());
+            const auto descriptor = context.GetLocationDescriptor();
+            const auto target = self.GetOrEmit(descriptor);
+            if (self.dispatch_table) {
+                const auto tag = descriptor.Value();
+                (*self.dispatch_table)[DispatchIndex(tag)] = {tag, target};
+            }
+            return target;
         };
 
         code.align(8);
