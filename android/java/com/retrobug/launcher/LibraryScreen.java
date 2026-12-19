@@ -60,7 +60,8 @@ final class LibraryScreen extends LinearLayout {
     private final List<Game> visible = new ArrayList<>();
     final BugBanner banner;
     private final EditText search;
-    private final TextView count, add, more;
+    private final TextView count, add, more, clear, hint;
+    private final LinearLayout field;
     private String query = "";
     private long playRequest = 0;
     private Game pendingPlay;
@@ -76,11 +77,11 @@ final class LibraryScreen extends LinearLayout {
         this.art = new ArtCache(c, bg);
         this.settings = new GameSettingsStore(c);
         setOrientation(VERTICAL);
-        setBackgroundColor(HoloTheme.BG);
+        setBackground(HoloTheme.background());
         int gap = HoloTheme.dp(c, 12);
         setPadding(gap, gap, gap, 0);
         setFocusableInTouchMode(true);
-        TextView hint = HoloTheme.text(c, "Hold a game for settings and saves", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
+        hint = HoloTheme.text(c, "Hold a game for settings and saves", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
         banner = new BugBanner(c, hint, host);
         LinearLayout tools = new LinearLayout(c);
         tools.setOrientation(VERTICAL);
@@ -116,7 +117,7 @@ final class LibraryScreen extends LinearLayout {
         add.setOnClickListener(new OnClickListener() { public void onClick(View v) { host.addApk(); } });
         actions.addView(add);
         tools.addView(actions);
-        LinearLayout field = new LinearLayout(c);
+        field = new LinearLayout(c);
         field.setGravity(Gravity.CENTER_VERTICAL);
         field.setBackground(HoloTheme.rect(HoloTheme.PANEL_RAISED, 14, c));
         search = new EditText(c);
@@ -130,7 +131,7 @@ final class LibraryScreen extends LinearLayout {
         search.setMinimumHeight(HoloTheme.dp(c, 48));
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         field.addView(search, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        TextView clear = HoloTheme.barAction(c, "Clear");
+        clear = HoloTheme.barAction(c, "Clear");
         clear.setTextColor(HoloTheme.TEXT);
         clear.setVisibility(GONE);
         clear.setOnClickListener(new OnClickListener() { public void onClick(View v) { search.setText(""); } });
@@ -198,6 +199,22 @@ final class LibraryScreen extends LinearLayout {
         empty.setText(scanning ? "Looking for your games…" : !query.isEmpty() ? "No matches. Try another title."
                 : "Your library is empty. Tap + Add to choose a game or folder.");
         empty.setVisibility(visible.isEmpty() ? VISIBLE : GONE);
+    }
+
+    void restyle() {
+        Context c = getContext();
+        setBackground(HoloTheme.background());
+        count.setTextColor(HoloTheme.TEXT);
+        empty.setTextColor(HoloTheme.TEXT_2);
+        field.setBackground(HoloTheme.rect(HoloTheme.PANEL_RAISED, 14, c));
+        search.setTextColor(HoloTheme.TEXT);
+        search.setHintTextColor(HoloTheme.TEXT_2);
+        clear.setTextColor(HoloTheme.TEXT);
+        clear.setBackground(HoloTheme.tile(c));
+        more.setBackground(HoloTheme.tile(c));
+        hint.setTextColor(HoloTheme.TEXT_3);
+        banner.restyle();
+        adapter.notifyDataSetChanged();
     }
 
     @Override protected void onAttachedToWindow() {

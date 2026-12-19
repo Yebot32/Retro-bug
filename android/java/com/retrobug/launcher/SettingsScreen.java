@@ -73,7 +73,7 @@ final class SettingsScreen extends LinearLayout {
         super(c);
         this.host = host;
         setOrientation(VERTICAL);
-        setBackgroundColor(HoloTheme.BG);
+        setBackground(HoloTheme.background());
         TextView done = HoloTheme.barAction(c, "Done");
         done.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { host.back(); }
@@ -88,7 +88,15 @@ final class SettingsScreen extends LinearLayout {
         addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
         list.addView(header(c, "Personalise"));
-        final TextView accentValue = value(c, HoloTheme.ACCENT_NAMES[HoloTheme.accentIndex(c)]);
+        list.addView(themes(c));
+        TextView hint = HoloTheme.text(c, "Hold the KitKat or Oreo banner for a surprise.",
+                13, HoloTheme.TEXT_2, HoloTheme.MEDIUM);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, HoloTheme.dp(c, 6), 0, HoloTheme.dp(c, 8));
+        list.addView(hint);
+        int accentIndex = HoloTheme.accentIndex(c);
+        final TextView accentValue = value(c, accentIndex == 1 ? HoloTheme.theme.accentName
+                : HoloTheme.ACCENT_NAMES[accentIndex]);
         list.addView(row(c, "Accent colour", "Tap to change the highlight colour", accentValue,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
@@ -178,6 +186,59 @@ final class SettingsScreen extends LinearLayout {
                 }
             }));
         }
+    }
+
+    private View themes(final Context c) {
+        LinearLayout choices = new LinearLayout(c);
+        int gap = HoloTheme.dp(c, 6);
+        choices.setPadding(0, 0, 0, gap);
+        for (final LauncherTheme theme : LauncherTheme.values()) {
+            boolean selected = theme == HoloTheme.theme;
+            LinearLayout tile = new LinearLayout(c);
+            tile.setOrientation(VERTICAL);
+            tile.setGravity(Gravity.CENTER);
+            tile.setSelected(selected);
+            tile.setFocusable(true);
+            tile.setContentDescription(theme.label + " theme");
+            tile.setPadding(gap, gap, gap, gap);
+            tile.setBackground(HoloTheme.card(c));
+            android.widget.ImageView preview = new android.widget.ImageView(c) {
+                @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+                    super.onSizeChanged(w, h, oldW, oldH);
+                    if (w == 0 || h == 0 || getDrawable() == null) return;
+                    // Keep the sun or moon in view even on narrow cards.
+                    float width = getDrawable().getIntrinsicWidth();
+                    float height = getDrawable().getIntrinsicHeight();
+                    float scale = Math.max(w / width, h / height);
+                    android.graphics.Matrix m = new android.graphics.Matrix();
+                    m.setScale(scale, scale);
+                    m.postTranslate(Math.min(0, Math.max(w - width * scale, w * .64f - width * scale * .85f)),
+                            (h - height * scale) * .25f);
+                    setImageMatrix(m);
+                }
+            };
+            preview.setImageBitmap(BannerArt.landscape(c, theme));
+            preview.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
+            preview.setBackground(HoloTheme.rect(theme.bg, 10, c));
+            preview.setClipToOutline(true);
+            tile.addView(preview, new LayoutParams(LayoutParams.MATCH_PARENT, HoloTheme.dp(c, 50)));
+            TextView title = HoloTheme.text(c, theme.label, 14,
+                    selected ? HoloTheme.accent(c) : HoloTheme.TEXT, HoloTheme.MEDIUM);
+            title.setPadding(0, gap, 0, 0);
+            title.setGravity(Gravity.CENTER);
+            tile.addView(title);
+            tile.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (HoloTheme.theme == theme) return;
+                    HoloTheme.select(c, theme);
+                    host.restyle();
+                }
+            });
+            LayoutParams params = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+            if (choices.getChildCount() > 0) params.leftMargin = gap;
+            choices.addView(tile, params);
+        }
+        return choices;
     }
 
     private static int indexOf(String show) {

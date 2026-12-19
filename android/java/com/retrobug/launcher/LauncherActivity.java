@@ -159,8 +159,9 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        HoloTheme.load(this);
         getWindow().setStatusBarColor(HoloTheme.BG);
-        getWindow().setNavigationBarColor(HoloTheme.BG);
+        getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
         boolean scripted = diagnosticsAllowed() && isDiagnosticLaunch(getIntent());
         if (!scripted) music = new MenuMusic(this);
         show(Screen.HOME);
@@ -415,7 +416,12 @@ public class LauncherActivity extends Activity {
             @Override public void back() { show(Screen.HOME); }
             @Override public void openDeveloper() { show(Screen.DEV); }
             @Override public void musicChanged() { syncMusic(); }
-            @Override public void restyle() { show(Screen.PREFS); }
+            @Override public void restyle() {
+                getWindow().setStatusBarColor(HoloTheme.BG);
+                getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
+                if (library_ != null) library_.restyle();
+                show(Screen.PREFS);
+            }
         });
     }
 

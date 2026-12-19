@@ -54,11 +54,15 @@ final class GameTile extends LinearLayout {
         addView(badge, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
+    private LauncherTheme boundTheme;
+
     void bind(Game g) {
         if (game != g) name.setText(WORD_BREAK.matcher(g.label).replaceAll("\u200B"));
         game = g;
         int accent = HoloTheme.accent(getContext());
-        if (accent != lastAccent) {
+        if (accent != lastAccent || boundTheme != HoloTheme.theme) {
+            boundTheme = HoloTheme.theme;
+            name.setTextColor(HoloTheme.TEXT);
             setBackground(HoloTheme.card(getContext()));
             lastAccent = accent;
         }

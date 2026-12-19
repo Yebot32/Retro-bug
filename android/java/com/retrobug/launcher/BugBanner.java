@@ -3,7 +3,6 @@ package com.retrobug.launcher;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.hardware.Sensor;
@@ -31,7 +30,9 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         "000033003320002321100000000000000000000000000233010133221000133103200110000000000000000000000000000000000000000000"
     };
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final Bitmap art;
+    private Bitmap art;
+    private LauncherTheme skin;
+    private static final int SPECIAL = 5;
     private final TextView caption;
     private final CharSequence original;
     private final LibraryScreen.Host host;
@@ -51,11 +52,33 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         this.caption = caption;
         original = caption.getText();
         this.host = host;
-        art = BitmapFactory.decodeResource(getResources(),
-                getResources().getIdentifier("dusk", "drawable", c.getPackageName()));
-        setContentDescription("RetroBug");
+        restyle();
         setFocusable(true);
         setOnClickListener(this);
+    }
+
+    void restyle() {
+        if (skin == HoloTheme.theme) return;
+        finish();
+        skin = HoloTheme.theme;
+        boolean special = skin != LauncherTheme.DUSK;
+        animation = special ? new BannerScene(getContext()) : null;
+        art = special ? animation.idle() : BannerArt.resource(getContext(), "dusk");
+        setContentDescription(special ? "RetroBug, " + skin.label + ". Hold for a surprise." : "RetroBug");
+        setOnLongClickListener(special ? new OnLongClickListener() {
+            @Override public boolean onLongClick(View view) {
+                if (scene < 0) {
+                    scene = SPECIAL;
+                    detector.reset();
+                    caption.setText(skin == LauncherTheme.KITKAT ? "Snack break!" : "Into orbit!");
+                    caption.setTextColor(HoloTheme.accent(getContext()));
+                    beginMotion();
+                }
+                return true;
+            }
+        } : null);
+        setLongClickable(special);
+        invalidate();
     }
 
     @Override public void onClick(View v) {
@@ -149,12 +172,16 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         }
     };
 
+    private int duration() {
+        return scene < 0 ? 0 : scene == SPECIAL ? 2450 : MOUTH[scene].length() * 50 + 320;
+    }
+
     private void beginMotion() {
         removeCallbacks(fallback);
         start = SystemClock.uptimeMillis();
         removeCallbacks(end);
-        if (scene >= TAP_COUNT) postDelayed(nextCaption, scene == 4 ? 2250 : 4270);
-        postDelayed(end, MOUTH[scene].length() * 50L + 320L);
+        if (scene >= TAP_COUNT && scene != SPECIAL) postDelayed(nextCaption, scene == 4 ? 2250 : 4270);
+        postDelayed(end, duration());
         invalidate();
     }
 
@@ -194,9 +221,10 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         c.translate((getWidth() - scale * 960) / 2, (getHeight() - scale * 224) / 2);
         c.scale(scale, scale);
         int ms = start == 0 ? -1 : (int) (SystemClock.uptimeMillis() - start);
-        int duration = scene < 0 ? 0 : MOUTH[scene].length() * 50 + 320;
+        int duration = duration();
         if (ms > 0 && ms < duration) {
-            if (scene >= TAP_COUNT) animation.draw(c, scene == 4, ms, headLift(ms));
+            if (scene == SPECIAL) animation.tap(c, SPECIAL, ms, duration, 0);
+            else if (scene >= TAP_COUNT) animation.draw(c, scene == 4, ms, headLift(ms));
             else animation.tap(c, scene, ms, duration, headLift(ms));
         } else {
             c.drawBitmap(art, 0, 0, paint);

@@ -3,7 +3,6 @@ package com.retrobug.launcher;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -11,7 +10,8 @@ import android.graphics.Rect;
 
 /** Time-based animation in the original banner's 960 x 224 coordinates. */
 final class BannerScene {
-    private static final int GREEN = 0xffb8e76a, DARK = 0xff88bd4d, INK = 0xff24384a;
+    private final LauncherTheme theme;
+    private final int body, shade, ink;
     private static final int[] LEFT = {309,373,429,477,525,589,653,709,761};
     private final Rect[] glyphs = new Rect[8];
     // Canvas.restore() does not restore Paint. Keep sprite fades out of subsequent bitmap draws.
@@ -21,10 +21,20 @@ final class BannerScene {
     private final Path clip = new Path();
 
     BannerScene(Context c) {
-        this(load(c, "scenery"), load(c, "letters"));
+        this(BannerArt.landscape(c, HoloTheme.theme), BannerArt.resource(c, "letters"), HoloTheme.theme);
     }
 
     BannerScene(Bitmap hills, Bitmap word) {
+        this(hills, word, LauncherTheme.DUSK);
+    }
+
+    BannerScene(Bitmap hills, Bitmap word, LauncherTheme skin) {
+        theme = skin;
+        boolean kit = skin == LauncherTheme.KITKAT;
+        boolean oreo = skin == LauncherTheme.OREO;
+        body = kit ? 0xff8e4126 : oreo ? 0xfffaf6dd : 0xffb8e76a;
+        shade = kit ? 0xff51201a : oreo ? 0xff9fdcff : 0xff88bd4d;
+        ink = kit ? 0xffffd899 : oreo ? 0xff08224e : 0xff24384a;
         this.hills = hills;
         this.word = word;
         clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
@@ -33,9 +43,10 @@ final class BannerScene {
             glyphs[i] = new Rect(LEFT[i]-2, 63, LEFT[i+1]-2, i == 7 ? 179 : 155);
     }
 
-    private static Bitmap load(Context c, String name) {
-        return BitmapFactory.decodeResource(c.getResources(),
-                c.getResources().getIdentifier(name, "drawable", c.getPackageName()));
+    Bitmap idle() {
+        Bitmap b = Bitmap.createBitmap(960, 224, Bitmap.Config.ARGB_8888);
+        tap(new Canvas(b), 1, 0, 1000, 0);
+        return b;
     }
 
     private static float progress(float t, float from, float to) {
@@ -64,6 +75,8 @@ final class BannerScene {
         float t = ms * .001f, left = (duration - ms) * .001f;
         float active = ease(t,0,.36f) * ease(left,0,.42f);
         boolean hug = scene == 2;
+        boolean special = scene == 5;
+        float toss = special ? arc(t,.28f,1.97f) : 0;
         float reach = hug ? ease(t,0,.65f) * ease(left,0,.67f) : 0;
         float hold = ease(reach,.50f,1);
         float rock = sin((t-.65f)*4)*hold;
@@ -71,6 +84,10 @@ final class BannerScene {
         float nod = active * sin(t*7);
         float x = 245 + 26*reach;
         float y = 104 - 10*sin(reach*3.14159265f) - 2*rock - 2*nod;
+        if (special) {
+            y -= 19*arc(t,.28f,.85f) + 8*arc(t,1.86f,2.25f);
+            y += 5*arc(t,0,.28f) + 4*arc(t,.85f,1.08f);
+        }
         c.drawBitmap(hills,0,0,bitmapPaint);
         for (int i=1; i<glyphs.length; i++) c.drawBitmap(word,glyphs[i],glyphs[i],bitmapPaint);
 
@@ -79,29 +96,31 @@ final class BannerScene {
         // The far arm reaches behind the letter before the near hand curls around it.
         c.save();
         c.translate(51*reach,0);
-        arm(c,1,hold*12);
+        arm(c,1,hold*12 + 135*toss);
         c.restore();
-        rect(c,20,-6,16+51*reach,10,(0x00ffffff & DARK) | ((int)(255*reach)<<24));
-        rect(c,-24,-9,48,36,GREEN);
-        rect(c,-24,21,48,6,DARK);
+        rect(c,20,-6,16+51*reach,10,(0x00ffffff & shade) | ((int)(255*reach)<<24));
+        rect(c,-24,-9,48,36,body);
+        rect(c,-24,21,48,6,shade);
+        costume(c);
         for (int side=-1; side<=1; side+=2) {
             c.save();
             if (side < 0) c.rotate(34*hold,-12,27);
-            rect(c,side*12-6,27,12,12,GREEN);
-            rect(c,side*12-6,33,12,6,DARK);
+            rect(c,side*12-6,27,12,12,body);
+            rect(c,side*12-6,33,12,6,shade);
             c.restore();
         }
         c.save();
         c.translate(6*hold,-mouth);
         c.rotate(12*hold + rock + (hug ? 0 : 3*nod),6,-3);
-        rect(c,-24,-27,48,12,GREEN);
-        rect(c,-18,-33,36,6,GREEN);
-        rect(c,-12,-39,6,6,GREEN);
-        rect(c,6,-39,6,6,GREEN);
+        rect(c,-24,-27,48,12,body);
+        rect(c,-18,-33,36,6,body);
+        rect(c,-12,-39,6,6,body);
+        rect(c,6,-39,6,6,body);
+        face(c);
         for (int side=-1; side<=1; side+=2) {
             float eye = side*9;
-            rect(c,eye-3,-27,6,6-3*hold,INK);
-            if (hold>0) rect(c,eye-5*hold,-24,10*hold,3*hold,INK);
+            rect(c,eye-3,-27,6,6-3*hold,ink);
+            if (hold>0) rect(c,eye-5*hold,-24,10*hold,3*hold,ink);
             float blush = hug ? hold : wave;
             rect(c,side*15-3,-21,6,4,((int)(255*blush)<<24) | 0x00ffba85);
         }
@@ -118,22 +137,22 @@ final class BannerScene {
         c.translate(x,y);
         if (!hug) {
             // Raise the same arm that waves, then lower it along the reverse arc.
-            arm(c,-1,wave*(141 + 22*sin(14*t)));
+            arm(c,-1,wave*(141 + 22*sin(14*t)) + 130*toss);
         } else {
             // Bend at the elbow as the forearm comes across the front of the R.
             float elbowX = -36+32*reach, elbowY = 7+9*reach;
             float handX = -36+84*reach, handY = 9-11*hold;
             paint.setStrokeWidth(12);
             paint.setStrokeCap(Paint.Cap.SQUARE);
-            paint.setColor(GREEN);
+            paint.setColor(body);
             c.drawLine(-36,3,elbowX,elbowY,paint);
             c.drawLine(elbowX,elbowY,handX,handY,paint);
-            rect(c,-36,-9,6,6,GREEN);
-            rect(c,handX,handY+6,6,6,GREEN);
+            rect(c,-36,-9,6,6,body);
+            rect(c,handX,handY+6,6,6,body);
             if (hold>0) {
                 float a = hold*hold;
-                int outline = ((int)(255*a)<<24) | (INK & 0xffffff);
-                int hand = ((int)(255*a)<<24) | (GREEN & 0xffffff);
+                int outline = ((int)(255*a)<<24) | (ink & 0xffffff);
+                int hand = ((int)(255*a)<<24) | (body & 0xffffff);
                 rect(c,37,-12,21,19,outline);
                 rect(c,40,-9,15,13,hand);
                 rect(c,65,-18,28,19,outline);
@@ -148,6 +167,91 @@ final class BannerScene {
             }
         }
         c.restore();
+        if (special && toss > 0) treat(c, progress(t,.28f,1.97f), toss);
+    }
+
+    // Applied inside the existing body and head transforms for every pose.
+    private void costume(Canvas c) {
+        if (theme == LauncherTheme.KITKAT) {
+            for (int x=-21;x<22;x+=12) {
+                rect(c,x,-8,9,32,shade);
+                rect(c,x,-8,8,29,0xffb46138);
+                rect(c,x+2,-6,6,26,body);
+            }
+            rect(c,-25,1,50,17,0xffb51729);
+            rect(c,-25,1,50,3,0xffff5146);
+            rect(c,-16,6,31,8,0xffffedc7);
+            rect(c,-11,8,21,4,0xffd11e30);
+        } else if (theme == LauncherTheme.OREO) {
+            rect(c,-24,-9,48,6,0xff248dff);
+            cookie(c,0,9,1);
+        }
+    }
+
+    private void face(Canvas c) {
+        if (theme == LauncherTheme.KITKAT) {
+            rect(c,-18,-33,36,3,0xffe99659);
+            rect(c,-24,-18,48,3,shade);
+        } else if (theme == LauncherTheme.OREO) {
+            rect(c,-24,-28,48,9,0xff3ba3ff);
+            rect(c,-18,-33,36,4,0xffffffff);
+        }
+    }
+
+    private void cookie(Canvas c,float x,float y,float scale) {
+        c.save();
+        c.translate(x,y);
+        c.scale(scale,scale);
+        rect(c,-13,-6,26,12,ink);
+        rect(c,-10,-10,20,20,ink);
+        rect(c,-6,-13,12,26,ink);
+        rect(c,-8,-6,16,12,0xff365485);
+        rect(c,-6,-8,12,16,0xff365485);
+        rect(c,-5,-2,10,4,0xfffff6df);
+        rect(c,-2,-5,4,10,0xfffff6df);
+        c.restore();
+    }
+
+    // A long press tosses a wafer that snaps in two, or sends a cookie into orbit.
+    private void treat(Canvas c, float f, float lift) {
+        float size = ease(f,0,.13f)*ease(1-f,0,.13f);
+        boolean kit = theme == LauncherTheme.KITKAT;
+        float x = 206 - (kit ? 58 : 99)*lift;
+        float y = 102 - 64*sin(f*6.283185f)*lift;
+        c.save();
+        c.translate(x,y);
+        c.scale(size,size);
+        if (kit) {
+            float snap = ease(f,.36f,.49f)*ease(1-f,.18f,.35f);
+            c.rotate(360*f);
+            for (int side=-1; side<=1; side+=2) {
+                c.save();
+                c.translate(side*(14+18*snap),0);
+                c.rotate(side*32*snap);
+                rect(c,-14,-12,28,24,0xff54221b);
+                rect(c,-12,-10,24,18,0xffb65b31);
+                rect(c,-9,-7,18,12,0xff723019);
+                rect(c,-12,7,24,3,0xffffbd68);
+                c.restore();
+            }
+        } else {
+            c.rotate(720*f);
+            cookie(c,0,5,2);
+            rect(c,-23,-3,46,8,0xfffff8d5);
+            cookie(c,0,-6,1.8f);
+        }
+        c.restore();
+        float burst = arc(f,.36f,.78f);
+        if (burst > 0) {
+            for (int n=0;n<7;n++) {
+                float a=n*6.283185f/7;
+                float radius=27+42*progress(f,.36f,.78f);
+                float sx=x+radius*sin(a), sy=y+radius*sin(a+1.57f);
+                float r=7*burst;
+                rect(c,sx-r,sy-r/3,2*r,2*r/3,0xffffec9e);
+                rect(c,sx-r/3,sy-r,2*r/3,2*r,0xffffec9e);
+            }
+        }
     }
 
     void draw(Canvas c, boolean angry, int ms, float mouth) {
@@ -210,30 +314,32 @@ final class BannerScene {
         float grip = angry ? ease(t,3.42f,3.72f) - ease(t,4.98f,5.35f) : 0;
         float swing = flap-26*rumble*sin(25*t)+80*alarm+106*push;
         if (grip == 0) arm(c,1,swing);
-        rect(c,-24,-9,48,36,GREEN);
-        rect(c,-24,21,48,6,DARK);
+        rect(c,-24,-9,48,36,body);
+        rect(c,-24,21,48,6,shade);
+        costume(c);
         for (int side = -1; side <= 1; side += 2) {
             c.save();
             c.rotate(side*(27*jump+30*recovery)+rumble*20*sin(17*t),side*12,27);
-            rect(c,side*12-6,27,12,12,GREEN);
-            rect(c,side*12-6,33,12,6,DARK);
+            rect(c,side*12-6,27,12,12,body);
+            rect(c,side*12-6,33,12,6,shade);
             c.restore();
         }
         c.translate(0,-mouth);
         c.rotate(-6*rumble*sin(14*t+.7f) + 8*sigh,0,-14);
-        rect(c,-24,-27,48,12,GREEN);
-        rect(c,-18,-33,36,6,GREEN);
-        rect(c,-12,-39,6,6,GREEN);
-        rect(c,6,-39,6,6,GREEN);
+        rect(c,-24,-27,48,12,body);
+        rect(c,-18,-33,36,6,body);
+        rect(c,-12,-39,6,6,body);
+        rect(c,6,-39,6,6,body);
+        face(c);
         float blink = ease(t,impact-.045f,impact+.04f) - ease(t,impact+.27f,impact+.38f);
         float closed = Math.max(blink,ease(sigh,.24f,.58f));
         for (int side = -1; side <= 1; side += 2) {
             float eye = side*9;
-            rect(c,eye-3-2*closed,-27+3*closed,6+4*closed,6-3*closed,INK);
+            rect(c,eye-3-2*closed,-27+3*closed,6+4*closed,6-3*closed,ink);
             if (alarm > 0) {
                 c.save();
                 c.rotate(-side*28*alarm,eye,-29);
-                rect(c,eye-6,-29-3*alarm,12,4*alarm,INK);
+                rect(c,eye-6,-29-3*alarm,12,4*alarm,ink);
                 c.restore();
             }
         }
@@ -255,12 +361,12 @@ final class BannerScene {
             float rest = shoulder - swing*.017453293f;
             float handX = ax - 15*sin(rest)*(1-grip) + (hx-ax)*grip;
             float handY = ay + 15*(float)Math.cos(rest)*(1-grip) + (hy-ay)*grip;
-            paint.setColor(GREEN);
+            paint.setColor(body);
             paint.setStrokeWidth(11);
             paint.setStrokeCap(Paint.Cap.SQUARE);
             c.drawLine(ax,ay,handX,handY,paint);
-            rect(c,handX-7,handY-7,14,14,DARK);
-            rect(c,handX-6,handY-7,12,11,GREEN);
+            rect(c,handX-7,handY-7,14,14,shade);
+            rect(c,handX-6,handY-7,12,11,body);
         }
         float burst = progress(t,impact,impact+.46f);
         if (burst > 0 && burst < 1) {
@@ -279,9 +385,9 @@ final class BannerScene {
         c.save();
         c.translate(side*36,-3);
         c.rotate(-side*swing);
-        rect(c,-6,0,12,18,GREEN);
-        rect(c,side < 0 ? 0 : -6,-6,6,6,GREEN);
-        rect(c,side < 0 ? 0 : -6,18,6,6,GREEN);
+        rect(c,-6,0,12,18,body);
+        rect(c,side < 0 ? 0 : -6,-6,6,6,body);
+        rect(c,side < 0 ? 0 : -6,18,6,6,body);
         c.restore();
     }
 }

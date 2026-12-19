@@ -19,13 +19,33 @@ import android.widget.TextView;
 final class HoloTheme {
     private HoloTheme() {}
 
-    static final int BG = 0xFF141528;
-    static final int PANEL = 0xFF20223B;
-    static final int PANEL_RAISED = 0xFF303251;
-    static final int DIVIDER = 0xFF414462;
-    static final int TEXT = 0xFFFFF5DD;
-    static final int TEXT_2 = 0xFFCBCBE2;
-    static final int TEXT_3 = 0xFFA8AAC8;
+    // Views read the current palette on the UI thread. Rebind the cached library in place.
+    static LauncherTheme theme = LauncherTheme.DUSK;
+    static int BG, PANEL, PANEL_RAISED, DIVIDER, TEXT, TEXT_2, TEXT_3;
+    static { apply(theme); }
+
+    private static void apply(LauncherTheme t) {
+        theme = t;
+        BG = t.bg;
+        PANEL = t.panel;
+        PANEL_RAISED = t.raised;
+        DIVIDER = t.divider;
+        TEXT = t.text;
+        TEXT_2 = t.secondary;
+        TEXT_3 = t.hint;
+    }
+
+    static void load(Context c) { apply(LauncherTheme.from(prefs(c).getString("theme", ""))); }
+
+    static void select(Context c, LauncherTheme t) {
+        prefs(c).edit().putString("theme", t.name()).apply();
+        apply(t);
+    }
+
+    static Drawable background() {
+        return theme == LauncherTheme.DUSK ? new ColorDrawable(BG) :
+                new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, theme.bottom});
+    }
 
     static final int[] ACCENTS = {0xFF8AD9FF, 0xFFB9E98A, 0xFFFFC58F, 0xFFD0B3FF};
     static final String[] ACCENT_NAMES = {"Sky", "Mint", "Peach", "Lilac"};
@@ -38,13 +58,13 @@ final class HoloTheme {
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("ui", Context.MODE_PRIVATE); }
 
     static int accentIndex(Context c) {
-        int i = prefs(c).getInt("accent", 1);
+        int i = prefs(c).getInt(theme.accentKey(), 1);
         return i >= 0 && i < ACCENTS.length ? i : 1;
     }
 
-    static void setAccentIndex(Context c, int i) { prefs(c).edit().putInt("accent", i).apply(); }
+    static void setAccentIndex(Context c, int i) { prefs(c).edit().putInt(theme.accentKey(), i).apply(); }
 
-    static int accent(Context c) { return ACCENTS[accentIndex(c)]; }
+    static int accent(Context c) { int i = accentIndex(c); return i == 1 ? theme.accent : ACCENTS[i]; }
 
     /** The accent at Holo's pressed-highlight alpha (40 %). */
     static int pressed(Context c) { return (accent(c) & 0x00FFFFFF) | 0x66000000; }

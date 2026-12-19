@@ -29,6 +29,14 @@ public class LibraryRulesTest {
     static Set<String> set(String... s) { return new TreeSet<>(Arrays.asList(s)); }
 
     public static void main(String[] a) {
+        check(LauncherTheme.from(null) == LauncherTheme.DUSK, "default theme");
+        check(LauncherTheme.from("unknown") == LauncherTheme.DUSK, "unknown theme");
+        check("accent".equals(LauncherTheme.DUSK.accentKey()), "legacy accent");
+        Set<String> keys = new HashSet<>();
+        for (LauncherTheme theme : LauncherTheme.values()) {
+            check(LauncherTheme.from(theme.name()) == theme, "restore " + theme);
+            check(keys.add(theme.accentKey()), "independent accent for " + theme);
+        }
         // Content sizes exclude the library padding. Short phones used to lose the entire banner.
         for (float density : new float[] {1f, 2.625f, 3.5f}) {
             for (int[] size : new int[][] {{360,760}, {480,300}, {568,320}, {660,380}, {699,390},
