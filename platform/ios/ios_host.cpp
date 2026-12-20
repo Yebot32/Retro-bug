@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <deque>
+#include <tuple>
 #include <cstring>
 #include <memory>
 #include <string_view>
@@ -272,8 +274,40 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
   // address, so the guest gets a shadow in its own window — filled from the mapping when read access was asked for,
   // written back on flush and on unmap when write access was requested. Record mappings by the driver's
   // pointer: rebinding a target may select a different buffer, and a shared buffer may use another target.
-  struct GlMap { std::uint32_t guest, mapped, len, access; };
+  struct GlMap { std::uint32_t guest, mapped, len, access; GLenum target = 0; GLintptr offset = 0; };
   auto maps = std::make_shared<std::map<void*, GlMap>>();
+  // Parked shadows for unmapped buffers, keyed by the request that made them: re-mapping the same
+  // (target, offset, len, access) reuses the guest page instead of Map/Unmap, whose Rebalance does a
+  // host mprotect per granule. Measured on Android (Tab S9): staging was 699 ms of glMapBufferRange's
+  // 760 ms per 10 s, the driver only 47 ms. A parked shadow is re-initialised on every reuse -- copied
+  // from the driver when read access was asked for, zeroed otherwise, matching a fresh page -- so a
+  // guest that kept a stale pointer after unmap cannot leak bytes into the next mapping. Bounded:
+  // the oldest entry is freed when the cache fills.
+  using ShadowKey = std::tuple<GLenum, GLintptr, GLsizeiptr, GLbitfield>;
+  struct ShadowEntry { std::uint32_t guest, mapped; };
+  auto shadow_cache = std::make_shared<std::map<ShadowKey, ShadowEntry>>();
+  auto shadow_order = std::make_shared<std::deque<ShadowKey>>();  // oldest first
+  constexpr std::size_t kShadowCacheMax = 64;
+  const auto park_shadow = [this, shadow_cache, shadow_order](const GlMap& m) {
+    const ShadowKey key{m.target, m.offset, static_cast<GLsizeiptr>(m.len), m.access};
+    if (shadow_cache->count(key) != 0) {  // a shadow for this key is already parked: free this one
+      std::string e;
+      p_.memory().Unmap(m.guest, m.mapped, &e);
+      return;
+    }
+    if (shadow_cache->size() >= kShadowCacheMax) {
+      const ShadowKey oldest = shadow_order->front();
+      shadow_order->pop_front();
+      const auto it = shadow_cache->find(oldest);
+      if (it != shadow_cache->end()) {
+        std::string e;
+        p_.memory().Unmap(it->second.guest, it->second.mapped, &e);
+        shadow_cache->erase(it);
+      }
+    }
+    (*shadow_cache)[key] = ShadowEntry{m.guest, m.mapped};
+    shadow_order->push_back(key);
+  };
   using MapBuffer = void* (*)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
   using GetBufferPointer = void (*)(GLenum, GLenum, void**);
   using UnmapBuffer = GLboolean (*)(GLenum);
@@ -285,38 +319,70 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (get_buffer_pointer) get_buffer_pointer(target, GL_BUFFER_MAP_POINTER, &host);
     return host;
   };
-  AddSpecial("glMapBufferRange", [this, maps, map_buffer, get_buffer_pointer, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
-      *why = "this device has no GLES buffer mapping functions";
-      return false;
-    }
-    const std::uint32_t target = s.r[0], access = s.r[3];
-    const GLintptr off = static_cast<std::int32_t>(s.r[1]);
-    const GLsizeiptr len = static_cast<std::int32_t>(s.r[2]);
-    void* host = map_buffer(target, off, len, access);
+  const auto stage_mapping = [this, maps, shadow_cache, shadow_order, park_shadow](
+                                 exec::MachineState& s, void* host, GLsizeiptr len, GLintptr offset,
+                                 GLbitfield access, UnmapBuffer unmap, std::string* why) {
+    const auto target = s.r[0];
     if (host == nullptr) { s.r[0] = 0; return true; }  // the GL error is the driver's to report
     if (len <= 0) {
-      unmap_buffer(target);
+      unmap(target);
       s.r[0] = 0;
       return true;
     }
-    std::string e;
     if (const auto stale = maps->find(host); stale != maps->end()) {
       // A buffer deleted without an explicit unmap may have released this driver address.
-      p_.memory().Unmap(stale->second.guest, stale->second.mapped, &e);
+      const GlMap old = stale->second;
       maps->erase(stale);
+      park_shadow(old);
     }
+    const ShadowKey key{target, offset, len, access};
+    if (const auto cached = shadow_cache->find(key); cached != shadow_cache->end()) {
+      const ShadowEntry entry = cached->second;
+      if ((access & GL_MAP_READ_BIT) != 0) {
+        if (!p_.memory().Write(entry.guest, host, static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      } else {
+        thread_local std::vector<char> zeros;
+        if (zeros.size() < static_cast<std::size_t>(len)) zeros.resize(static_cast<std::size_t>(len));
+        std::fill(zeros.begin(), zeros.begin() + len, '\0');
+        if (!p_.memory().Write(entry.guest, zeros.data(), static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      }
+      shadow_cache->erase(cached);
+      shadow_order->erase(std::remove(shadow_order->begin(), shadow_order->end(), key), shadow_order->end());
+      (*maps)[host] = GlMap{entry.guest, entry.mapped, static_cast<std::uint32_t>(len), access, target, offset};
+      s.r[0] = entry.guest;
+      return true;
+    }
+    std::string e;
     std::uint32_t mapped = static_cast<std::uint32_t>((static_cast<std::size_t>(len) + mem::kGuestPage - 1) & ~std::size_t{mem::kGuestPage - 1});
     const std::uint32_t guest = p_.MapFree(mapped, mem::kRead | mem::kWrite, &e);
     if (guest == 0 || ((access & GL_MAP_READ_BIT) != 0 && !p_.memory().Write(guest, host, static_cast<std::size_t>(len)))) {
       if (guest != 0) p_.memory().Unmap(guest, mapped, &e);
-      unmap_buffer(target);
+      unmap(target);
       *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " bytes in guest memory: " + e;
       return false;
     }
-    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access};
+    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access, target, offset};
     s.r[0] = guest;
     return true;
+  };
+  AddSpecial("glMapBufferRange", [this, stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
+                                   exec::MachineState& s, std::string* why) {
+    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
+      *why = "this device has no GLES buffer mapping functions";
+      return false;
+    }
+    const GLintptr offset = static_cast<std::int32_t>(s.r[1]);
+    const GLsizeiptr length = static_cast<std::int32_t>(s.r[2]);
+    const auto access = s.r[3];
+    return stage_mapping(s, map_buffer(s.r[0], offset, length, access), length, offset, access, unmap_buffer, why);
   });
   AddSpecial("glFlushMappedBufferRange", [this, maps, bound_mapping](exec::MachineState& s, std::string* why) {
     using Fn = void (*)(GLenum, GLintptr, GLsizeiptr);
@@ -338,9 +404,8 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     f(s.r[0], off, len);
     return true;
   });
-  AddSpecial("glUnmapBuffer", [this, maps, bound_mapping, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!unmap_buffer) { *why = "OpenGLES.framework has no glUnmapBuffer"; return false; }
-    void* host = maps->empty() ? nullptr : bound_mapping(s.r[0]);
+  const auto finish_mapping = [this, maps, park_shadow](exec::MachineState& s, void* host, UnmapBuffer unmap,
+                                          std::string* why) {
     const auto it = maps->find(host);
     bool copied = true;
     if (it != maps->end()) {
@@ -348,13 +413,19 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
       if ((m.access & GL_MAP_WRITE_BIT) != 0 && (m.access & GL_MAP_FLUSH_EXPLICIT_BIT) == 0) {
         copied = p_.memory().Read(m.guest, host, m.len);
       }
-      std::string e;
-      p_.memory().Unmap(m.guest, m.mapped, &e);
       maps->erase(it);
+      // Park, not Unmap: the next identical map reuses this page. Write-back above already ran, and
+      // reuse re-initialises the shadow, so parking cannot leak the guest's bytes into a later mapping.
+      park_shadow(m);
     }
-    s.r[0] = unmap_buffer(s.r[0]);
+    s.r[0] = unmap(s.r[0]);
     if (!copied) *why = "glUnmapBuffer: guest shadow is unreadable";
     return copied;
+  };
+  AddSpecial("glUnmapBuffer", [maps, bound_mapping, unmap_buffer, finish_mapping](
+                               exec::MachineState& s, std::string* why) {
+    if (!unmap_buffer) { *why = "OpenGLES.framework has no glUnmapBuffer"; return false; }
+    return finish_mapping(s, maps->empty() ? nullptr : bound_mapping(s.r[0]), unmap_buffer, why);
   });
   AddSpecial("glGetBufferPointerv", [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
     if (!get_buffer_pointer) { *why = "OpenGLES.framework has no glGetBufferPointerv"; return false; }
