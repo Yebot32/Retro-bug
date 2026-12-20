@@ -692,6 +692,22 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(j.FieldOf(j.ObjectOf(metrics), "densityDpi") == 320);
 
   const auto pm = invoke('L', activity, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+  const auto packs = j.FindClass("com/unity3d/player/AssetPackManagerWrapper");
+  const auto init = j.GetMethodID(packs, "init",
+      "(Landroid/content/Context;)Lcom/unity3d/player/AssetPackManagerWrapper;", true);
+  CHECK(init != 0);
+  const auto wrapper = j.Call('L', true, 0, packs, init, {activity});
+  CHECK(wrapper != 0);
+  CHECK(invoke('Z', wrapper, "playCoreApiMissing", "()Z") == 1);
+  const auto path = invoke('L', wrapper, "getAssetPackPath", "(Ljava/lang/String;)Ljava/lang/String;",
+                           {j.NewString(u"missing")});
+  CHECK(path != 0 && j.GetStringChars(path).empty());
+  const auto intent = j.NewInstance("android/content/Intent");
+  const auto flagged = invoke('L', intent, "addFlags", "(I)Landroid/content/Intent;", {4});
+  CHECK(j.ObjectOf(flagged) == j.ObjectOf(intent));
+  const auto results = invoke('L', pm, "queryIntentActivities", "(Landroid/content/Intent;I)Ljava/util/List;",
+                              {flagged, 0x20});
+  CHECK(invoke('Z', results, "isEmpty", "()Z") == 1);
   const auto application = invoke('L', pm, "getApplicationInfo",
       "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;", {j.NewString(u"fixture.unity"), 0x80});
   CHECK(j.FieldOf(j.ObjectOf(application), "targetSdkVersion") == 27);

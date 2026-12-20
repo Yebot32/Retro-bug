@@ -172,6 +172,22 @@ void PutString(Java& vm, int object, const char* field, const std::u16string& te
   vm.DeleteLocalRef(value);
 }
 
+// APK assets remain available through AssetManager. There is no Play Core
+// service on iOS and no separately installed pack directory to advertise.
+void InstallAssetPacks(Java& vm) {
+  constexpr char wrapper[] = "com/unity3d/player/AssetPackManagerWrapper";
+  vm.DefineClass(wrapper, "java/lang/Object");
+  const auto ref = vm.NewInstance(wrapper);
+  const auto manager = vm.ObjectOf(ref);
+  vm.DeleteLocalRef(ref);
+  vm.DefineMethod(wrapper, "init", "(Landroid/content/Context;)Lcom/unity3d/player/AssetPackManagerWrapper;",
+                  true, [manager](Java& j, int, const auto&) { return j.MakeRef(manager); });
+  vm.DefineMethod(wrapper, "playCoreApiMissing", "()Z", false,
+                  [](Java&, int, const auto&) { return 1u; });
+  vm.DefineMethod(wrapper, "getAssetPackPath", "(Ljava/lang/String;)Ljava/lang/String;", false,
+                  [](Java& j, int, const auto&) { return j.NewString(u""); });
+}
+
 void InstallIntent(Java& vm) {
   vm.DefineClass(kIntent, "java/lang/Object");
   vm.DefineField(kIntent, "ACTION_MAIN", "Ljava/lang/String;", true);
@@ -181,6 +197,16 @@ void InstallIntent(Java& vm) {
               action_main);
   vm.DeleteLocalRef(action_main);
   vm.DeleteLocalRef(intent_class);
+  vm.DefineMethod(kIntent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", false,
+                  [](Java& j, int self, const auto& args) {
+    PutObject(j, self, "category", args.at(0));
+    return j.MakeRef(self);
+  });
+  vm.DefineMethod(kIntent, "addFlags", "(I)Landroid/content/Intent;", false,
+                  [](Java& j, int self, const auto& args) {
+    j.PutField(self, "flags", j.FieldOf(self, "flags") | args.at(0));
+    return j.MakeRef(self);
+  });
   vm.DefineField(kIntent, "action", "Ljava/lang/String;", false);
   vm.DefineField(kIntent, "package", "Ljava/lang/String;", false);
   vm.DefineMethod(kIntent, "<init>", "()V", false, [](Java&, int, const auto&) { return 0u; });
@@ -231,7 +257,17 @@ void InstallPackageManager(Java& vm, const ApkIdentity& identity, const std::u16
   vm.DefineClass(kBundle, "java/lang/Object");
   vm.DefineClass(kManager, "java/lang/Object");
   vm.DefineField(kManager, "GET_META_DATA", "I", true);
+  // External Android activities are unavailable inside the guest.
+  vm.DefineClass("java/util/List", "java/lang/Object");
+  vm.DefineMethod("java/util/List", "isEmpty", "()Z", false,
+                  [](Java& j, int self, const auto&) { return j.FieldOf(self, "size") == 0; });
+  vm.DefineMethod("java/util/List", "size", "()I", false,
+                  [](Java& j, int self, const auto&) { return j.FieldOf(self, "size"); });
+  vm.DefineMethod(kManager, "queryIntentActivities", "(Landroid/content/Intent;I)Ljava/util/List;", false,
+                  [](Java& j, int, const auto&) { return j.NewInstance("java/util/List"); });
+  vm.DefineField(kManager, "GET_INTENT_FILTERS", "I", true);
   const auto manager = vm.FindClass(kManager);
+  vm.SetField('I', true, manager, vm.GetFieldID(manager, "GET_INTENT_FILTERS", "I", true), 0x20);
   vm.SetField('I', true, manager, vm.GetFieldID(manager, "GET_META_DATA", "I", true), 0x80);
   for (const auto& [name, value] : {std::pair{"PERMISSION_GRANTED", 0u}, {"PERMISSION_DENIED", 0xffffffffu}}) {
     vm.DefineField(kManager, name, "I", true);
@@ -951,6 +987,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
                     lookup(false, true));
   java.DefineClass(kActivity, "android/app/Activity");
   java.DefineClass(kSurface, "java/lang/Object");
+  InstallAssetPacks(java);
   InstallIntent(java);
   InstallLegacyFmod(java, services);
   InstallApkAccess(java, apk, services.native_library_dir);
