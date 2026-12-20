@@ -1001,6 +1001,16 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   // members so FromReflectedMethod/Field recover their original JNI IDs.
   constexpr auto helper = kReflection;
   java.DefineClass(helper, "java/lang/Object");
+  java.DefineClass("java/lang/reflect/Field", "java/lang/Object");
+  java.DefineMethod("java/lang/reflect/Field", "getDeclaringClass", "()Ljava/lang/Class;", false,
+                    [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "declaringClass")); });
+  java.DefineMethod(helper, "getFieldSignature", "(Ljava/lang/reflect/Field;)Ljava/lang/String;", true,
+                    [](Java& j, int, const auto& args) -> Java::Ref {
+    std::string name, sig;
+    bool is_static = false;
+    if (!j.FromReflected(args.at(0), true, &name, &sig, &is_static)) return 0;
+    return j.NewString(std::u16string(sig.begin(), sig.end()));
+  });
   const auto lookup = [](bool ctor, bool field) {
     return [ctor, field](Java& j, int, const auto& args) -> Java::Ref {
       const auto text = [&](unsigned i) {

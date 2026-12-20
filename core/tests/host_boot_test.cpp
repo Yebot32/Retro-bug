@@ -772,6 +772,19 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   j.ExceptionClear();
   const auto field_lookup = j.GetMethodID(helper, "getFieldID",
       "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;", true);
+  const auto version_cls = j.FindClass("android/os/Build$VERSION");
+  const auto sdk = j.Call('L', true, helper, 0, field_lookup,
+      {version_cls, j.NewString(u"SDK_INT"), j.NewString(u""), 1});
+  CHECK(sdk != 0);
+  CHECK(j.IsSameObject(invoke('L', sdk, "getDeclaringClass", "()Ljava/lang/Class;"), version_cls));
+  const auto signature_id = j.GetMethodID(helper, "getFieldSignature",
+      "(Ljava/lang/reflect/Field;)Ljava/lang/String;", true);
+  CHECK(j.GetStringChars(j.Call('L', true, helper, 0, signature_id, {sdk})) == u"I");
+  CHECK(j.FromReflected(sdk, true, &member_name, &descriptor, &static_member) ==
+        j.GetFieldID(version_cls, "SDK_INT", "I", true));
+  CHECK(!j.GetFieldID(version_cls, "SDK_INT", "", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
   const auto player_cls = j.FindClass("com/unity3d/player/UnityPlayer");
   const auto field_ref = j.Call('L', true, helper, 0, field_lookup,
       {player_cls, j.NewString(u"currentActivity"), j.NewString(u"Landroid/app/Activity;"), 1});
