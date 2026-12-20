@@ -455,7 +455,8 @@ rb::host::BootConfig MakeConfig(Platform& p) {
     std::string report = "graphics: " + std::to_string(swaps - last_swaps) + " successful swaps, " +
         std::to_string(calls - last_calls) + " eglSwapBuffers calls, " + std::to_string(clears - last_clears) +
         " glClear calls, " + std::to_string(draws - last_draws) + " draw calls (" +
-        std::to_string(swaps) + " successful swaps total)";
+        std::to_string(swaps) + " successful swaps total)" +
+        p.slots->SwapGapReport();
     last_swaps = swaps;
     last_calls = calls;
     last_clears = clears;

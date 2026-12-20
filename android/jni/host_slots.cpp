@@ -241,7 +241,13 @@ bool Waits(const std::string& name) {
   static const std::set<std::string> k = {"eglSwapBuffers", "eglMakeCurrent", "eglInitialize", "eglTerminate",
                                           "eglWaitGL", "eglWaitClient", "eglWaitNative", "eglSwapInterval",
                                           "eglCreateWindowSurface", "eglDestroySurface", "eglDestroyContext",
-                                          "glFinish", "glFlush"};
+                                          "glFinish", "glFlush",
+                                          // Sync waits block on the GPU for up to their timeout and take only
+                                          // register arguments (the `h` handle is a host table lookup), so they
+                                          // read no guest memory the GGL protects. Holding the lock here made
+                                          // every other guest thread (audio, choreographer) wait out each
+                                          // frame's fence wait.
+                                          "glClientWaitSync", "glWaitSync"};
   return k.count(name) != 0;
 }
 
@@ -327,7 +333,23 @@ std::optional<std::uint32_t> HostSlots::Resolve(const std::string& name) {
                            .count()),
                    std::memory_order_relaxed);
     if (ok) {
-      if (swap && s.r[0] == EGL_TRUE) successful_swaps_.fetch_add(1, std::memory_order_relaxed);
+      if (swap && s.r[0] == EGL_TRUE) {
+        successful_swaps_.fetch_add(1, std::memory_order_relaxed);
+        const std::uint64_t now_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        const std::uint64_t prev = last_swap_ns_.exchange(now_ns, std::memory_order_relaxed);
+        if (prev != 0 && now_ns > prev) {
+          const std::uint64_t gap = now_ns - prev;
+          const std::size_t bucket = gap < 12'000'000ULL ? 0 : gap < 20'000'000ULL   ? 1 : gap < 33'000'000ULL
+                                                                                        ? 2 : gap < 50'000'000ULL
+                                                                                              ? 3 : gap < 100'000'000ULL ? 4 : 5;
+          swap_gap_buckets_[bucket].fetch_add(1, std::memory_order_relaxed);
+          std::uint64_t worst = swap_gap_max_ns_.load(std::memory_order_relaxed);
+          while (gap > worst && !swap_gap_max_ns_.compare_exchange_weak(worst, gap, std::memory_order_relaxed)) {
+          }
+        }
+      }
       return true;
     }
     s.r[0] = 0;
@@ -1125,6 +1147,20 @@ std::vector<std::pair<std::string, std::uint64_t>> HostSlots::CallCounts() {
   out.reserve(thunk_calls_.size());
   for (const ThunkCall& c : thunk_calls_) out.emplace_back(c.name, c.calls.load(std::memory_order_relaxed));
   return out;
+}
+
+std::string HostSlots::SwapGapReport() {
+  std::uint64_t counts[6] = {};
+  for (std::size_t i = 0; i < 6; ++i) counts[i] = swap_gap_buckets_[i].exchange(0, std::memory_order_relaxed);
+  const std::uint64_t worst = swap_gap_max_ns_.exchange(0, std::memory_order_relaxed);
+  last_swap_ns_.store(0, std::memory_order_relaxed);  // don't measure a gap across the reset boundary
+  char buf[160];
+  std::snprintf(buf, sizeof buf, " | pacing: <12:%llu <20:%llu <33:%llu <50:%llu <100:%llu >=100:%llu max:%.1fms",
+                static_cast<unsigned long long>(counts[0]), static_cast<unsigned long long>(counts[1]),
+                static_cast<unsigned long long>(counts[2]), static_cast<unsigned long long>(counts[3]),
+                static_cast<unsigned long long>(counts[4]), static_cast<unsigned long long>(counts[5]),
+                static_cast<double>(worst) / 1e6);
+  return buf;
 }
 
 std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> HostSlots::CallTimes() {

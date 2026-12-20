@@ -7,6 +7,7 @@
 // 1024..4095) is opt-in: the in-app runtime turns it on (`enable_thunks`); the launcher keeps its own GL slots.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -116,6 +117,8 @@ class HostSlots {
   /// Every bound thunk's cumulative (name, calls, handler nanoseconds), for ranking thunks by time.
   std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> CallTimes();
   std::uint64_t SuccessfulSwaps() const { return successful_swaps_.load(std::memory_order_relaxed); }
+  /// Formats and resets the swap-gap histogram (monitor thread only, via frame_stats).
+  std::string SwapGapReport();
   /// glMapBufferRange split (v0.1.4 diagnostics): handler nanoseconds spent in the driver call vs in
   /// staging the guest shadow (MapFree/Map/Write). Deltas over the monitor window separate driver cost
   /// from guest-memory cost.
@@ -153,6 +156,11 @@ class HostSlots {
   std::atomic<std::uint64_t> successful_swaps_{0};
   std::atomic<std::uint64_t> map_driver_ns_{0};
   std::atomic<std::uint64_t> map_stage_ns_{0};
+  /// Swap pacing (v0.1.4 diagnostics): inter-successful-swap gaps bucketed by milliseconds
+  /// (<12, <20, <33, <50, <100, >=100) plus the worst gap, since the last `SwapGapReport()` reset.
+  std::array<std::atomic<std::uint64_t>, 6> swap_gap_buckets_{};
+  std::atomic<std::uint64_t> swap_gap_max_ns_{0};
+  std::atomic<std::uint64_t> last_swap_ns_{0};  ///< steady_clock epoch ns of the last successful swap
   mutable std::mutex counters_mu_;  ///< leaf: registry insertions and refusal details
 };
 
