@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "art_java.h"
@@ -459,6 +461,41 @@ rb::host::BootConfig MakeConfig(Platform& p) {
     last_clears = clears;
     last_draws = draws;
     return report;
+  };
+  // v0.1.4 perf diagnostics: host thunks ranked by handler time in this 10 s window (ms / calls).
+  c.thunk_stats = [&p, last = std::map<std::string, std::pair<std::uint64_t, std::uint64_t>>{},
+                    last_map = std::pair<std::uint64_t, std::uint64_t>{0, 0}]() mutable -> std::string {
+    if (!p.slots) return {};
+    const auto map_now = p.slots->MapBufferSplitNs();
+    std::string split;
+    if (map_now.first > last_map.first || map_now.second > last_map.second) {
+      char sb[80];
+      std::snprintf(sb, sizeof sb, " | mapsplit: driver %.1fms stage %.1fms",
+                    static_cast<double>(map_now.first - last_map.first) / 1e6,
+                    static_cast<double>(map_now.second - last_map.second) / 1e6);
+      split = sb;
+    }
+    last_map = map_now;
+    std::vector<std::tuple<std::uint64_t, std::uint64_t, std::string>> delta;
+    for (const auto& [name, calls, ns] : p.slots->CallTimes()) {
+      const auto prior = last[name];
+      last[name] = {calls, ns};
+      if (ns > prior.second) delta.emplace_back(ns - prior.second, calls - prior.first, name);
+    }
+    if (delta.empty()) return split;
+    std::sort(delta.begin(), delta.end(),
+              [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
+    // `split` first: logcat truncates these lines near 1 KB, and the driver/stage split is the
+    // measurement this segment exists for, so it must survive the truncation.
+    std::string out = split.empty() ? "thunks:" : split + " | thunks:";
+    for (std::size_t i = 0; i < delta.size() && i < 4; ++i) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf, " %s %.1fms/%llu", std::get<2>(delta[i]).c_str(),
+                    static_cast<double>(std::get<0>(delta[i])) / 1e6,
+                    static_cast<unsigned long long>(std::get<1>(delta[i])));
+      out += buf;
+    }
+    return out;
   };
   return c;
 }

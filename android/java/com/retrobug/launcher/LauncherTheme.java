@@ -7,7 +7,7 @@ enum LauncherTheme {
     KITKAT("KitKat 4.4", 0xff8a2435, 0xff321723, 0xff592d2a, 0xff692739, 0xff984851,
             0xfffff8ea, 0xffffdfcc, 0xffffd4bc, 0xffffdc9c, "Wafer"),
     OREO("Oreo 8.0", 0xff204d88, 0xff101b35, 0xff242638, 0xff253e68, 0xff466791,
-            0xfffff9ea, 0xffd6ecff, 0xffc6ddf9, 0xffbcf29b, "Hero green");
+            0xfffff9ea, 0xffd6ecff, 0xffc6ddf9, 0xffedbd94, "Milk chocolate");
 
     final String label, accentName;
     final int bg, bottom, panel, raised, divider, text, secondary, hint, accent;

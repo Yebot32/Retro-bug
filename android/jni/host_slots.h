@@ -16,6 +16,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "rb/abi/thunk.h"
@@ -44,6 +46,7 @@ class HostSlots {
     explicit ThunkCall(const std::string& symbol) : name(symbol) {}
     std::string name;
     std::atomic<std::uint64_t> calls{0};
+    std::atomic<std::uint64_t> ns{0};  ///< wall time inside the handler (v0.1.4 perf diagnostics)
     std::string refused;  ///< why the first refused call was refused; empty while every call was forwarded
     unsigned refusals = 0;
   };
@@ -108,7 +111,17 @@ class HostSlots {
   const std::vector<DlCall>& dl_calls() const { return dl_calls_; }
   /// How often the thunk for `name` has been called, 0 if it has none: safe from any thread (the overlay's readout).
   std::uint64_t CallsOf(const std::string& name);
+  /// Every bound thunk's cumulative call count (name, calls), for the runtime's 10 s diagnostics line.
+  std::vector<std::pair<std::string, std::uint64_t>> CallCounts();
+  /// Every bound thunk's cumulative (name, calls, handler nanoseconds), for ranking thunks by time.
+  std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> CallTimes();
   std::uint64_t SuccessfulSwaps() const { return successful_swaps_.load(std::memory_order_relaxed); }
+  /// glMapBufferRange split (v0.1.4 diagnostics): handler nanoseconds spent in the driver call vs in
+  /// staging the guest shadow (MapFree/Map/Write). Deltas over the monitor window separate driver cost
+  /// from guest-memory cost.
+  std::pair<std::uint64_t, std::uint64_t> MapBufferSplitNs() const {
+    return {map_driver_ns_.load(std::memory_order_relaxed), map_stage_ns_.load(std::memory_order_relaxed)};
+  }
   void ReportThunks(const std::function<void(const std::string&)>& say) const;
   const std::vector<LogLine>& log() const { return log_; }
   unsigned log_dropped() const { return log_dropped_; }
@@ -138,6 +151,8 @@ class HostSlots {
   std::uint32_t string_page_next_ = 0;
   std::size_t string_page_left_ = 0;
   std::atomic<std::uint64_t> successful_swaps_{0};
+  std::atomic<std::uint64_t> map_driver_ns_{0};
+  std::atomic<std::uint64_t> map_stage_ns_{0};
   mutable std::mutex counters_mu_;  ///< leaf: registry insertions and refusal details
 };
 

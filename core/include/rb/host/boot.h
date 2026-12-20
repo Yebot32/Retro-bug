@@ -77,6 +77,8 @@ struct BootConfig {
   std::function<std::vector<std::string>()> java_thread_dump;
   /// Frame progress sampled once per monitor interval. Empty on platforms without counters.
   std::function<std::string()> frame_stats;
+  /// Top host thunks by calls since the previous monitor interval (v0.1.4 perf diagnostics). Empty when absent.
+  std::function<std::string()> thunk_stats;
   /// A guest native called exit(). The default logs the line and exits the process.
   std::function<void(int status)> on_guest_exit;
   /// Extra lines for a guest fault report: the platform's host-call ring, GL/EGL and pending-exception state.

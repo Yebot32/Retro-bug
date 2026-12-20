@@ -79,17 +79,6 @@ final class BannerScene {
         }
     }
 
-    private void costumeTail(Canvas c) {
-        if (theme != LauncherTheme.OREO) return;
-        for (int i=0;i<15;i++) {
-            float y=-9+i*1.25f+i*.32f*sin(breeze*2-i*.43f);
-            float h=12+i*1.45f;
-            rect(c,-20-i*4,y,5,h,0xff66be36);
-            rect(c,-20-i*4,y+h-6,5,6,0xff368733);
-            rect(c,-20-i*4,y,5,3,0xffc2f778);
-        }
-    }
-
     private void scaleHero(Canvas c, float pose) {
         if (theme == LauncherTheme.DUSK) return;
         float scale = 1+.48f*(1-pose);
@@ -141,7 +130,6 @@ final class BannerScene {
         c.save();
         c.translate(x,y);
         scaleHero(c,reach);
-        costumeTail(c);
         // The far arm reaches behind the letter before the near hand curls around it.
         c.save();
         c.translate(51*reach,0);
@@ -378,7 +366,6 @@ final class BannerScene {
         float squash = hit*.18f + .13f*sigh + .12f*arc(t,3.21f,3.62f);
         c.translate(0,39*squash);
         c.scale(1+.4f*squash,1-squash);
-        costumeTail(c);
         float flap = 85*rumble + 51*jump + 22*down + 40*recovery;
         arm(c,-1,flap+26*rumble*sin(25*t)+46*alarm+30*push);
         float grip = angry ? ease(t,3.42f,3.72f) - ease(t,4.98f,5.35f) : 0;

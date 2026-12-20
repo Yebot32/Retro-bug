@@ -295,6 +295,10 @@ class GuestProcess {
   void StopThreads();
 
   void Log(const std::string& line) const;
+  /// First free run of `bytes` below `ceiling_`, or 0. The hint is only a scan start: every candidate is
+  /// still validated with `IsMapped`, and a scan that finds nothing falls back to a full scan from the floor,
+  /// so a hint that is stale (another map took the page, or a hole opened below it) can never change the
+  /// answer, only the time taken to find it.
   GuestAddr FindFree(std::size_t bytes) const;
   loader::GuestModule* LoadOne(const std::vector<std::uint8_t>& image, const std::string& soname,
                                bool scope, std::string* err);
@@ -327,6 +331,10 @@ class GuestProcess {
   bool scope_loaded_ = false;
   BionicLayout layout_{};
   GuestAddr ceiling_ = 0;
+  /// Last address `FindFree` returned: the next scan starts here (a map/unmap cycle reuses the same page
+  /// instead of rescanning the window). `mutable` because `FindFree` is const; atomic because a stale
+  /// hint is harmless and two guest threads may both call `MapFree`.
+  mutable std::atomic<GuestAddr> free_hint_{0x0001'0000u};
   GuestAddr stack_top_ = 0;
   GuestAddr globals_ = 0, stub_ = 0, auxv_ = 0, at_random_ = 0;
   GuestAddr thread_ = 0, tp_ = 0, thread_mapping_ = 0;

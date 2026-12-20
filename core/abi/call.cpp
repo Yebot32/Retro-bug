@@ -60,6 +60,13 @@ std::string Hex32(std::uint32_t v) {
   return 1;
 }
 
+/// Monotonic nanoseconds for the perf diagnostics (two vDSO clock reads per timed region).
+[[nodiscard]] std::uint64_t SteadyNs() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
 }  // namespace
 
 bool PlaceArgs(mem::GuestMemory& memory, MachineState& state, GuestAddr fn, const Args32& args,
@@ -567,7 +574,9 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
     if (slice > kAudioCheckpoint && ggl_.audio_contended() && engine->recently_compiled()) {
       slice = kAudioCheckpoint;
     }
+    const std::uint64_t guest_t0 = SteadyNs();
     run = engine->Run(state, slice);
+    note_guest_run(SteadyNs() - guest_t0);
     const unsigned done = std::min(run.instructions_executed, remaining);
     remaining -= done;
     held += done;
@@ -606,6 +615,7 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
       // stepped past the SVC, so a Budget stop here would have a re-entered turn (ThreadMain,
       // CallGuestToCompletion) resume after it with r0 still holding arg0 — a silently skipped syscall.
       note_host_activity();
+      const std::uint64_t sys_t0 = SteadyNs();
       syscall::Outcome o = monitor_->Begin(state, run.svc_number, &thread);
       if (o.verdict == syscall::Verdict::kBlocking) {
         // The wait runs with the GGL released, so other guest threads run meanwhile; the answer is recorded
@@ -621,6 +631,7 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
         if (waited.restartable_futex) thread.interrupted_futex_arg = state.r[0];
         o = monitor_->Finish(state, std::move(waited));
       }
+      note_syscall(SteadyNs() - sys_t0);
       if (o.verdict == syscall::Verdict::kExit) {
         run.reason = exec::StopReason::Exited;
         run.detail = o.detail;
@@ -702,6 +713,7 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
       }
     } restore_wait{thread, prior_kind, prior_arg, prior_slot, prior_step, prior_since};
     bool ok = false;
+    const std::uint64_t slot_t0 = SteadyNs();
     if (slot) {
       if (slot->lock == SlotLock::kHoldsGgl) {
         ok = slot->fn(state, &herr);
@@ -717,6 +729,7 @@ exec::RunResult AbiContext::RunThread(runtime::GuestThread& thread, unsigned bud
       // Re-acquired after a released slot, or after a held slot whose nested guest call released it inside.
       if (group_stop()) break;
     }
+    if (slot) note_host_slot(SteadyNs() - slot_t0);
     if (!ok) {
       run.reason = exec::StopReason::Fault;
       run.detail = "host call at slot " + std::to_string(run.host_slot) +

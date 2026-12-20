@@ -598,18 +598,28 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
 GuestAddr GuestProcess::FindFree(std::size_t bytes) const {
   const std::uint32_t size = RoundUp(static_cast<std::uint32_t>(bytes), mem::kGuestPage);
   constexpr GuestAddr kFloor = 0x0001'0000u;
-  for (GuestAddr cand = kFloor; static_cast<std::uint64_t>(cand) + size <= ceiling_; cand += mem::kGuestPage) {
-    bool free = true;
-    for (GuestAddr pg = cand; pg < cand + size; pg += mem::kGuestPage) {
-      if (mem_->IsMapped(pg)) {
-        free = false;
-        cand = pg;  // resume past the occupied page
-        break;
+  // Scan `size` bytes at a time from `start`; an occupied page resumes the scan past that page, as before.
+  const auto scan = [&](GuestAddr start) -> GuestAddr {
+    if (start < kFloor) start = kFloor;
+    for (GuestAddr cand = start; static_cast<std::uint64_t>(cand) + size <= ceiling_; cand += mem::kGuestPage) {
+      bool free = true;
+      for (GuestAddr pg = cand; pg < cand + size; pg += mem::kGuestPage) {
+        if (mem_->IsMapped(pg)) {
+          free = false;
+          cand = pg;  // resume past the occupied page
+          break;
+        }
       }
+      if (free) return cand;
     }
-    if (free) return cand;
-  }
-  return 0;
+    return 0;
+  };
+  if (const GuestAddr at = scan(free_hint_.load(std::memory_order_relaxed)); at != 0) return at;
+  // Nothing at or above the hint (it drifted past every hole, or the window filled above it): a full scan
+  // from the floor still finds a lower hole, and the hint moves to what it found.
+  const GuestAddr at = scan(kFloor);
+  if (at != 0) free_hint_.store(at, std::memory_order_relaxed);
+  return at;
 }
 
 GuestAddr GuestProcess::MapFree(std::size_t bytes, unsigned prot, std::string* err) {
