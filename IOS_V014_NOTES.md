@@ -1,0 +1,30 @@
+# RetroBug iOS v0.1.4 — session notes
+
+## State (2026-12-20)
+- Authority tree: `build/release-v012-src`, branch `ios/v0.1.4` (from `codex/ipad-0622` @ a8142d8, v0.1.3/644).
+- Pushed to origin. NOT merged to main, nothing published.
+- iPad: iPad13,17 / iPadOS 27.2, USB paired. RetroBug 0.1.3 (644) installed via Sideloadly.
+  Games present incl. FN Skittles, Gumball, Mighty Micros, Android KitKat.
+- Console: `build/ios-unity/ios-tools/Scripts/python.exe tools/retrobug_ipad.py <status|games|screen|launch|log|...>`
+- CI: `.github/workflows/host-and-ios.yml` is `workflow_dispatch` only (macOS 10x billing).
+  `gh` is NOT logged in on this PC; git push works via credential manager. CI must be
+  dispatched manually from the Actions tab (or `gh auth login` first). Then download IPA
+  artifact and install via Sideloadly (Windows) — never uninstall RetroBug first.
+
+## Done
+- `49d100e` Ported Android shadow-page cache (96ca35d, stage 699->24 ms/10 s on Tab S9)
+  to iOS `platform/ios/ios_host.cpp`: glMapBufferRange stages via parked-shadow reuse
+  keyed (target, offset, len, access); glUnmapBuffer parks instead of freeing; reuse
+  re-initialises (driver copy on READ, zeroed otherwise). OES mapbuffer NOT ported
+  (no symbol evidence on iOS). No other files changed.
+
+## Next
+1. Dispatch host-and-ios workflow on ios/v0.1.4 (skip_ipa=false). Verify Linux host
+   lane + iOS compile + IPA artifact.
+2. Sideloadly install IPA over 0.1.3. Tier I default (ctor_tier=1, enable_jit=false;
+   JIT only via MAP_JIT probe + runtime_jit).
+3. Live-screenshot test FN Skittles vs Skittles + Gumball to actual controllable
+   gameplay (not splash/menu). Confirm screenshots are live, not frozen Fruit Ninja
+   startup image. Check logs for staging/unmap errors.
+4. Then: ArmBat review for iOS-relevant items; Android->iOS parity gaps (mascot,
+   themes); optional JIT test via StikDebug only after Tier I baseline is green.
