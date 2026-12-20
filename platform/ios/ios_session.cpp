@@ -1038,7 +1038,13 @@ bool RbIosSession::Boot(std::string* err) {
   const auto exports = [module](const char* name) {
     return module != nullptr && module->FindExport(name).has_value();
   };
-  if (unity_apk) {
+  if (unity_apk || exports("Java_com_unity3d_player_UnityPlayer_nativeRender")) {
+    // A renamed Unity build (Rovio's libABK.so, ...) ships no libunity.so, so the layout
+    // heuristic misses it; the UnityPlayer natives are the evidence instead.
+    if (!unity_apk && self->host != nullptr) {
+      self->unity_apk = true;
+      self->host->EnableUnityWindow(self->width, self->height);
+    }
     unity = std::make_unique<rb::platform::ios::UnityBootstrap>(*boot, *java, unity_tasks);
     self->Log("engine: experimental UnityPlayer lifecycle");
   } else if (dlgl_apk || lib == "libdlgl.so") {
