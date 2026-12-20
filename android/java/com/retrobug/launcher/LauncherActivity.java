@@ -160,8 +160,7 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         HoloTheme.load(this);
-        getWindow().setStatusBarColor(HoloTheme.BG);
-        getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
+        styleSystemBars();
         boolean scripted = diagnosticsAllowed() && isDiagnosticLaunch(getIntent());
         if (!scripted) music = new MenuMusic(this);
         show(Screen.HOME);
@@ -417,8 +416,7 @@ public class LauncherActivity extends Activity {
             @Override public void openDeveloper() { show(Screen.DEV); }
             @Override public void musicChanged() { syncMusic(); }
             @Override public void restyle() {
-                getWindow().setStatusBarColor(HoloTheme.BG);
-                getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
+                styleSystemBars();
                 if (library_ != null) library_.restyle();
                 show(Screen.PREFS);
             }
@@ -1582,5 +1580,11 @@ public class LauncherActivity extends Activity {
     private int dp(int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics());
+    }
+    private void styleSystemBars() {
+        // Keep light system icons legible even when the OEM forces black bars.
+        boolean oreo = HoloTheme.theme == LauncherTheme.OREO;
+        getWindow().setStatusBarColor(oreo ? 0xff263238 : HoloTheme.BG);
+        getWindow().setNavigationBarColor(oreo ? 0xff000000 : HoloTheme.theme.bottom);
     }
 }

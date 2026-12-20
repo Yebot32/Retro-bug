@@ -70,7 +70,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
                 if (scene < 0) {
                     scene = SPECIAL;
                     detector.reset();
-                    caption.setText(skin == LauncherTheme.KITKAT ? "Snack break!" : "Into orbit!");
+                    caption.setText(skin == LauncherTheme.KITKAT ? "Android 4.4" : "Android 8.0");
                     caption.setTextColor(HoloTheme.accent(getContext()));
                     beginMotion();
                 }

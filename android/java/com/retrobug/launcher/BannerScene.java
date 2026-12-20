@@ -32,9 +32,9 @@ final class BannerScene {
         theme = skin;
         boolean kit = skin == LauncherTheme.KITKAT;
         boolean oreo = skin == LauncherTheme.OREO;
-        body = kit ? 0xff8e4126 : oreo ? 0xfffaf6dd : 0xffb8e76a;
-        shade = kit ? 0xff51201a : oreo ? 0xff9fdcff : 0xff88bd4d;
-        ink = kit ? 0xffffd899 : oreo ? 0xff08224e : 0xff24384a;
+        body = kit ? 0xffa4c639 : oreo ? 0xffc6ff60 : 0xffb8e76a;
+        shade = kit ? 0xff668919 : oreo ? 0xff79ad37 : 0xff88bd4d;
+        ink = kit ? 0xffffffff : oreo ? 0xff122839 : 0xff24384a;
         this.hills = hills;
         this.word = word;
         clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
@@ -167,53 +167,31 @@ final class BannerScene {
             }
         }
         c.restore();
-        if (special && toss > 0) treat(c, progress(t,.28f,1.97f), toss);
+        if (special && toss > 0) easterEgg(c, progress(t,.28f,1.97f), toss);
     }
 
     // Applied inside the existing body and head transforms for every pose.
     private void costume(Canvas c) {
         if (theme == LauncherTheme.KITKAT) {
-            for (int x=-21;x<22;x+=12) {
-                rect(c,x,-8,9,32,shade);
-                rect(c,x,-8,8,29,0xffb46138);
-                rect(c,x+2,-6,6,26,body);
-            }
-            rect(c,-25,1,50,17,0xffb51729);
-            rect(c,-25,1,50,3,0xffff5146);
-            rect(c,-16,6,31,8,0xffffedc7);
-            rect(c,-11,8,21,4,0xffd11e30);
+            rect(c,-19,16,38,3,shade);
         } else if (theme == LauncherTheme.OREO) {
-            rect(c,-24,-9,48,6,0xff248dff);
-            cookie(c,0,9,1);
+            rect(c,-24,-9,48,32,0xff192635);
+            paint.setColor(0xffffb300);
+            c.drawCircle(0,7,14,paint);
+            paint.setColor(0xff192635);
+            c.drawCircle(0,7,8,paint);
         }
     }
 
     private void face(Canvas c) {
-        if (theme == LauncherTheme.KITKAT) {
-            rect(c,-18,-33,36,3,0xffe99659);
-            rect(c,-24,-18,48,3,shade);
-        } else if (theme == LauncherTheme.OREO) {
-            rect(c,-24,-28,48,9,0xff3ba3ff);
-            rect(c,-18,-33,36,4,0xffffffff);
+        if (theme == LauncherTheme.OREO) {
+            rect(c,-24,-30,48,13,0xff182634);
+            rect(c,-18,-27,36,7,0xfff5f6ed);
         }
     }
 
-    private void cookie(Canvas c,float x,float y,float scale) {
-        c.save();
-        c.translate(x,y);
-        c.scale(scale,scale);
-        rect(c,-13,-6,26,12,ink);
-        rect(c,-10,-10,20,20,ink);
-        rect(c,-6,-13,12,26,ink);
-        rect(c,-8,-6,16,12,0xff365485);
-        rect(c,-6,-8,12,16,0xff365485);
-        rect(c,-5,-2,10,4,0xfffff6df);
-        rect(c,-2,-5,4,10,0xfffff6df);
-        c.restore();
-    }
-
-    // A long press tosses a wafer that snaps in two, or sends a cookie into orbit.
-    private void treat(Canvas c, float f, float lift) {
+    // Long press recalls the spinning KitKat K and Oreo's swimming octopus.
+    private void easterEgg(Canvas c, float f, float lift) {
         float size = ease(f,0,.13f)*ease(1-f,0,.13f);
         boolean kit = theme == LauncherTheme.KITKAT;
         float x = 206 - (kit ? 58 : 99)*lift;
@@ -222,23 +200,34 @@ final class BannerScene {
         c.translate(x,y);
         c.scale(size,size);
         if (kit) {
-            float snap = ease(f,.36f,.49f)*ease(1-f,.18f,.35f);
-            c.rotate(360*f);
-            for (int side=-1; side<=1; side+=2) {
-                c.save();
-                c.translate(side*(14+18*snap),0);
-                c.rotate(side*32*snap);
-                rect(c,-14,-12,28,24,0xff54221b);
-                rect(c,-12,-10,24,18,0xffb65b31);
-                rect(c,-9,-7,18,12,0xff723019);
-                rect(c,-12,7,24,3,0xffffbd68);
-                c.restore();
-            }
-        } else {
             c.rotate(720*f);
-            cookie(c,0,5,2);
-            rect(c,-23,-3,46,8,0xfffff8d5);
-            cookie(c,0,-6,1.8f);
+            paint.setColor(0xffda232a);
+            c.drawCircle(0,0,35,paint);
+            rect(c,-16,-21,9,42,0xffffffff);
+            paint.setStrokeWidth(9);
+            paint.setStrokeCap(Paint.Cap.BUTT);
+            paint.setColor(0xffffffff);
+            c.drawLine(-10,4,14,-20,paint);
+            c.drawLine(-4,-3,16,20,paint);
+        } else {
+            c.rotate(16*sin(f*12));
+            paint.setColor(0xff121419);
+            paint.setStrokeWidth(6);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            for (int i=0;i<8;i++) {
+                float leg_x=(i-3.5f)*4, leg_y=0;
+                for (int k=1;k<=9;k++) {
+                    float next=(i-3.5f)*(4+k*.7f)+k*sin(k*.62f+f*19+i*.5f);
+                    float end=k*(3.6f-.5f*Math.abs(i-3.5f));
+                    c.drawLine(leg_x,leg_y,next,end,paint);
+                    leg_x=next;
+                    leg_y=end;
+                }
+            }
+            c.drawCircle(0,-13,24,paint);
+            paint.setColor(0xffffffff);
+            c.drawCircle(-9,-12,4,paint);
+            c.drawCircle(9,-12,4,paint);
         }
         c.restore();
         float burst = arc(f,.36f,.78f);

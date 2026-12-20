@@ -62,6 +62,7 @@ final class GameTile extends LinearLayout {
         int accent = HoloTheme.accent(getContext());
         if (accent != lastAccent || boundTheme != HoloTheme.theme) {
             boundTheme = HoloTheme.theme;
+            setElevation(HoloTheme.theme == LauncherTheme.OREO ? HoloTheme.dp(getContext(), 2) : 0);
             name.setTextColor(HoloTheme.TEXT);
             setBackground(HoloTheme.card(getContext()));
             lastAccent = accent;
@@ -90,7 +91,7 @@ final class GameTile extends LinearLayout {
                 break;
             case UNREADABLE:
                 badge.setText(game.why != null ? "Can't play here" : "Can't read this file");
-                badge.setTextColor(0xFFFFAB9B);
+                badge.setTextColor(HoloTheme.theme == LauncherTheme.OREO ? 0xffb00020 : 0xFFFFAB9B);
                 break;
             default:
                 badge.setText("Set up");

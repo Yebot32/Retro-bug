@@ -218,6 +218,7 @@ final class LibraryScreen extends LinearLayout {
     }
 
     @Override protected void onAttachedToWindow() {
+        add.setTextColor(HoloTheme.onAccent());
         add.setBackground(HoloTheme.button(getContext(), true));
         more.setTextColor(HoloTheme.accent(getContext()));
         super.onAttachedToWindow();

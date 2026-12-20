@@ -4,10 +4,10 @@ package com.retrobug.launcher;
 enum LauncherTheme {
     DUSK("Pixel Dusk", 0xff141528, 0xff141528, 0xff20223b, 0xff303251, 0xff414462,
             0xfffff5dd, 0xffcbcbe2, 0xffa8aac8, 0xffb9e98a, "Mint"),
-    KITKAT("KitKat", 0xff45151f, 0xff1e1015, 0xff51282b, 0xff6a3437, 0xff935256,
-            0xfffff1d7, 0xffffd3b8, 0xffe4b4a8, 0xffff9888, "Cherry"),
-    OREO("Oreo", 0xff102a56, 0xff080f20, 0xff193457, 0xff264976, 0xff45688f,
-            0xfffffbed, 0xffcde6ff, 0xffa8c7e7, 0xff77dcff, "Glacier");
+    KITKAT("KitKat 4.4", 0xff101010, 0xff000000, 0xff212121, 0xff333333, 0xff454545,
+            0xffffffff, 0xffdddddd, 0xffbbbbbb, 0xff33b5e5, "Holo blue"),
+    OREO("Oreo 8.0", 0xfff5f5f5, 0xffeceff1, 0xffffffff, 0xffe0eaf4, 0xffcfd8dc,
+            0xff202124, 0xff455a64, 0xff54636b, 0xff1558b0, "Pixel blue");
 
     final String label, accentName;
     final int bg, bottom, panel, raised, divider, text, secondary, hint, accent;

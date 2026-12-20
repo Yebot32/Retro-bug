@@ -1,5 +1,5 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
-// Shared dusk palette and native launcher controls.
+// Shared launcher palette and native launcher controls.
 package com.retrobug.launcher;
 
 import android.content.Context;
@@ -64,7 +64,13 @@ final class HoloTheme {
 
     static void setAccentIndex(Context c, int i) { prefs(c).edit().putInt(theme.accentKey(), i).apply(); }
 
-    static int accent(Context c) { int i = accentIndex(c); return i == 1 ? theme.accent : ACCENTS[i]; }
+    private static final int[] LIGHT_SURFACE_ACCENTS = {0xff006487, 0xff1558b0, 0xff994000, 0xff673ab7};
+
+    static int accent(Context c) {
+        int i = accentIndex(c);
+        if (i == 1) return theme.accent;
+        return theme == LauncherTheme.OREO ? LIGHT_SURFACE_ACCENTS[i] : ACCENTS[i];
+    }
 
     /** The accent at Holo's pressed-highlight alpha (40 %). */
     static int pressed(Context c) { return (accent(c) & 0x00FFFFFF) | 0x66000000; }
@@ -119,7 +125,7 @@ final class HoloTheme {
         TextView b = text(c, label, 16, primary ? 0xFF0B2A36 : TEXT, MEDIUM);
         b.setTextColor(new android.content.res.ColorStateList(
                 new int[][] {{-android.R.attr.state_enabled}, {}},
-                new int[] {TEXT_3, primary ? darkOn(accent(c)) : TEXT}));
+                new int[] {TEXT_3, primary ? onAccent() : TEXT}));
         b.setGravity(Gravity.CENTER);
         b.setMinimumHeight(dp(c, 48));
 
@@ -157,6 +163,8 @@ final class HoloTheme {
     static GradientDrawable rect(int color, float radiusDp, Context c) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
+        if (theme == LauncherTheme.KITKAT) radiusDp = 0;
+        if (theme == LauncherTheme.OREO) radiusDp = Math.min(radiusDp, 4);
         g.setCornerRadius(dp(c, radiusDp));
         return g;
     }
@@ -166,6 +174,7 @@ final class HoloTheme {
         return 0xFF000000 | ((r * 3 / 4) << 16) | ((g * 3 / 4) << 8) | (b * 3 / 4);
     }
 
-    /** Text that reads on the accent: near-black for the light Holo accents. */
-    static int darkOn(int accent) { return 0xFF141528; }
+    static int onAccent() {
+        return theme == LauncherTheme.OREO ? 0xffffffff : 0xff141528;
+    }
 }
