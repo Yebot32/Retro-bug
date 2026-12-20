@@ -222,6 +222,8 @@ final class LibraryScreen extends LinearLayout {
         add.setBackground(HoloTheme.button(getContext(), true));
         more.setTextColor(HoloTheme.accent(getContext()));
         super.onAttachedToWindow();
+        // The detached grid misses adapter notifications while Settings is open.
+        grid.invalidateViews();
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_PACKAGE_ADDED);
         f.addAction(Intent.ACTION_PACKAGE_REMOVED);
