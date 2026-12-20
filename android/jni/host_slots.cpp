@@ -5,6 +5,7 @@
 #include "host_slots.h"
 #include "thunks.h"
 #include "rb/gfx/program_names.h"
+#include "rb/gfx/pvrtc.h"
 #include "rb/gfx/shader_link.h"
 #include "rb/abi/guest_log.h"
 
@@ -441,6 +442,63 @@ void HostSlots::enable_thunks() {
     return true;
   });
   // ---- the GL/EGL calls a signature cannot express
+  // Older games sometimes ship only PVRTC1 assets. Preserve native compressed paths
+  // for other formats, native PVRTC devices, and pixel-buffer offsets.
+  for (bool sub : {false, true}) {
+    const char* name = sub ? "glCompressedTexSubImage2D" : "glCompressedTexImage2D";
+    AddSpecial(name, [this, sub](exec::MachineState& s, std::string* why) {
+      std::uint32_t args[5] = {};
+      if (!p_.memory().Read(s.r[13], args, sub ? 20 : 16)) {
+        *why = "compressed texture: missing stack arguments";
+        return false;
+      }
+      const GLenum format = sub ? args[2] : s.r[2];
+      auto native = [&](bool buffer = false) {
+        void* fn = sub ? reinterpret_cast<void*>(glCompressedTexSubImage2D)
+                       : reinterpret_cast<void*>(glCompressedTexImage2D);
+        return abi::ThunkCaller::Call(sub ? "v:uiiiiiuip" : "v:uiuiiiip", fn, s, p_.memory(),
+                                      handles_, why, buffer ? GlBufferBound : nullptr, GL_PIXEL_UNPACK_BUFFER_BINDING);
+      };
+      if (format < 0x8c00 || format > 0x8c03) return native();
+      const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+      const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
+      if (es3 && GlBufferBound(GL_PIXEL_UNPACK_BUFFER_BINDING)) return native(true);
+      const auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+      if (extensions) {
+        const std::string_view list(extensions), ext("GL_IMG_texture_compression_pvrtc");
+        const auto pos = list.find(ext);
+        if (pos != std::string_view::npos && (pos == 0 || list[pos-1] == ' ') &&
+            (pos+ext.size() == list.size() || list[pos+ext.size()] == ' ')) return native();
+      }
+      const unsigned w = sub ? args[0] : s.r[3], h = sub ? args[1] : args[0];
+      const unsigned bytes = args[sub ? 3 : 2], source = args[sub ? 4 : 3];
+      const bool two = (format & 1) != 0;
+      if (!w || !h || w > 4096 || h > 4096 || (w & (w-1)) || (h & (h-1)) ||
+          bytes != std::max(w, two ? 16u : 8u) * std::max(h, 8u) / (two ? 4 : 2) ||
+          (!sub && args[1] != 0)) {
+        *why = "PVRTC: invalid dimensions, border or compressed size";
+        return false;
+      }
+      std::vector<std::uint8_t> compressed(bytes), rgba;
+      if (!p_.memory().Read(source, compressed.data(), bytes) ||
+          !gfx::DecodePvrtc(compressed.data(), bytes, w, h, two, format >= 0x8c02, rgba)) {
+        *why = "PVRTC: unreadable or invalid guest texture";
+        return false;
+      }
+      // Compressed data ignores row strides and skips. The temporary RGBA pixels must too.
+      constexpr GLenum keys[] = {GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS};
+      GLint saved[4] = {};
+      const int count = es3 ? 4 : 1;
+      for (int i=0; i<count; ++i) {
+        glGetIntegerv(keys[i], &saved[i]);
+        glPixelStorei(keys[i], i == 0 ? 1 : 0);
+      }
+      if (sub) glTexSubImage2D(s.r[0], s.r[1], s.r[2], s.r[3], w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      else glTexImage2D(s.r[0], s.r[1], GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      for (int i=0; i<count; ++i) glPixelStorei(keys[i], saved[i]);
+      return true;
+    });
+  }
   // glGetString / eglQueryString: the answer is a host pointer to a constant string — copied once into guest memory.
   AddSpecial("glGetString", [this](exec::MachineState& s, std::string* why) {
     using Fn = const unsigned char* (*)(unsigned);
@@ -766,23 +824,61 @@ void HostSlots::enable_thunks() {
       *why = "glShaderSource: count " + std::to_string(count) + " is absurd";
       return false;
     }
-    std::vector<const char*> ptrs(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-      std::uint32_t at = 0;
-      if (!p_.memory().Read(strings + 4u * i, &at, 4) ||
-          (ptrs[i] = static_cast<const char*>(p_.memory().HostForAccess(at))) == nullptr) {
-        *why = "glShaderSource: string " + std::to_string(i) + " is not guest memory";
-        return false;
-      }
+    // Some drivers fail on fragmented source. Copy only the specified guest bytes,
+    // reading NUL-terminated fragments a mapped page at a time.
+    if (count == 0) {
+      glShaderSource(shader, 0, nullptr, nullptr);
+      return true;
     }
-    const void* lens = lengths == 0 ? nullptr : p_.memory().HostForAccess(lengths);
-    using Fn = void (*)(unsigned, int, const char* const*, const int*);
-    const auto f = reinterpret_cast<Fn>(HostSymbol("libGLESv2.so", "glShaderSource"));
-    if (f == nullptr) {
-      *why = "glShaderSource is not exported by this device's libGLESv2.so";
+    std::vector<std::uint32_t> addresses(count);
+    std::vector<GLint> sizes(count, -1);
+    auto& memory = p_.memory();
+    if (!memory.Read(strings, addresses.data(), 4*count) ||
+        (lengths && !memory.Read(lengths, sizes.data(), 4*count))) {
+      *why = "glShaderSource: invalid fragment or length array";
       return false;
     }
-    f(shader, static_cast<int>(count), ptrs.data(), static_cast<const int*>(lens));
+    std::string joined;
+    constexpr std::size_t max_source = 16u << 20;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto at = addresses[i];
+      if (sizes[i] >= 0) {
+        const auto n = static_cast<std::size_t>(sizes[i]);
+        if (!n) continue;
+        if (n > max_source - joined.size()) {
+          *why = "glShaderSource: source exceeds 16 MiB";
+          return false;
+        }
+        const auto pos = joined.size();
+        joined.resize(pos + n);
+        if (!memory.Read(at, joined.data() + pos, n)) {
+          *why = "glShaderSource: unreadable fragment";
+          return false;
+        }
+      } else {
+        std::uint64_t cursor = at;
+        char page[mem::kGuestPage];
+        for (;;) {
+          const auto n = mem::kGuestPage - (cursor % mem::kGuestPage);
+          if (cursor > UINT32_MAX || !memory.Read(static_cast<std::uint32_t>(cursor), page, n)) {
+            *why = "glShaderSource: unterminated guest string";
+            return false;
+          }
+          const auto* end = static_cast<const char*>(std::memchr(page, 0, n));
+          const auto size = end ? static_cast<std::size_t>(end - page) : n;
+          if (size > max_source - joined.size()) {
+            *why = "glShaderSource: source exceeds 16 MiB";
+            return false;
+          }
+          joined.append(page, size);
+          if (end) break;
+          cursor += n;
+        }
+      }
+    }
+    const char* text = joined.c_str();
+    const GLint length = static_cast<GLint>(joined.size());
+    glShaderSource(shader, 1, &text, &length);
     return true;
   });
   // Unity uses this extension when Android advertises it. Keep the driver's pointers on the host side.
