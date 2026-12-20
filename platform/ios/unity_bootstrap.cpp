@@ -817,8 +817,14 @@ void InstallServiceConnection(Java& vm) {
     return result;
   };
   // Android services are unavailable. Unity can still create its ServiceConnection before bindService returns false.
-  // ReflectionHelper uses an int handle and dispatches by name, unlike the
-  // long handle and reflected Method used by the older JNIBridge below.
+  // ReflectionHelper dispatches by name. Preserve the descriptor as well as
+  // the handle, since even small values can belong to a long-signature proxy.
+  vm.DefineMethod(kReflection, "newProxyInstance", "(JLjava/lang/Class;)Ljava/lang/Object;", true,
+                  [proxy](Java& j, int, const auto& args) {
+    const auto ref = proxy(j, args.at(1), args.at(0));
+    if (ref) j.PutField(j.ObjectOf(ref), "unityProxy", 2);
+    return ref;
+  });
   const auto unity_proxy = [proxy](Java& j, Java::Ref cls, std::uint64_t handle) {
     const auto ref = proxy(j, cls, static_cast<std::uint32_t>(handle));
     if (ref) j.PutField(j.ObjectOf(ref), "unityProxy", 1);
@@ -855,10 +861,12 @@ void InstallServiceConnection(Java& vm) {
   vm.DefineMethod(kRunnable, "run", "()V", false, [](Java& j, int self, const auto&) {
     const auto handle = j.FieldOf(self, "nativeHandle");
     if (handle == 0) return 0u;
-    if (j.FieldOf(self, "unityProxy")) {
+    if (const auto kind = j.FieldOf(self, "unityProxy")) {
       const auto method = j.NewString(u"run");
       const auto result = j.CallNative(kReflection,
-          "nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", {handle, method, 0});
+          kind == 2 ? "nativeProxyInvoke(JLjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+                    : "nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+          {handle, method, 0});
       j.DeleteLocalRef(result);
       j.DeleteLocalRef(method);
       return 0u;

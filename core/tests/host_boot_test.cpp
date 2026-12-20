@@ -820,6 +820,18 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   invoke('V', j.Call('L', true, helper, 0, one, {42, run_cls}), "run", "()V");
   invoke('V', j.Call('L', true, helper, 0, many, {42, interfaces}), "run", "()V");
   CHECK(callbacks == 2);
+  const auto wide = j.GetMethodID(helper, "newProxyInstance", "(JLjava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(wide != 0);
+  j.set_native_invoker([&](const auto& method, auto, const auto& args, auto*) {
+    CHECK(method == "nativeProxyInvoke(JLjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;");
+    CHECK(args.size() == 3 && j.GetStringChars(args[1]) == u"run" && args[2] == 0);
+    CHECK(args[0] == (callbacks == 2 ? 42ull : 0x10000002aull));
+    ++callbacks;
+    return 0u;
+  });
+  invoke('V', j.Call('L', true, helper, 0, wide, {42, run_cls}), "run", "()V");
+  invoke('V', j.Call('L', true, helper, 0, wide, {0x10000002aull, run_cls}), "run", "()V");
+  CHECK(callbacks == 4);
   j.set_native_invoker({});
   const auto handler = j.NewObject(handler_class, j.GetMethodID(handler_class, "<init>", "()V", false), {});
   CHECK(invoke('Z', handler, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 0);
