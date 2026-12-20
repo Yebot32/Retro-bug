@@ -531,7 +531,6 @@ GuestAddr ForwardingJni::ClassHandle(HostRef cls, bool delete_local, std::string
 
 GuestAddr ForwardingJni::IdHandle(HostId id, bool is_field, bool is_static, const std::string& name,
                                   const std::string& sig, std::string* err) {
-  if (id == 0) return 0;
   IdRec rec;
   rec.id = id;
   rec.is_field = is_field;
@@ -540,6 +539,23 @@ GuestAddr ForwardingJni::IdHandle(HostId id, bool is_field, bool is_static, cons
   if (is_field ? !FieldKind(sig, &rec.kind) : !jni::ParseSignature(sig, &rec.params, &rec.kind)) {
     if (err != nullptr) *err = "'" + sig + "' is not a readable JNI " + (is_field ? "field" : "method") + " signature";
     return 0;
+  }
+  if (id == 0) {
+    // The host Java table does not define this member (common for Unity's optional calls:
+    // Scanner, Intent.addCategory, analytics, ...). A real JVM throws NoSuchMethodError and
+    // Unity's nativeRender does not always check, so it then calls with ID 0 and hard-faults
+    // the render thread. Hand out a stub ID instead: calls become harmless defaults, so a
+    // benign miss degrades instead of killing the frame loop.
+    rec.stub = true;
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    for (std::size_t i = 0; i < ids_.size(); ++i) {
+      if (ids_[i].stub && ids_[i].name == rec.name && ids_[i].is_field == is_field &&
+          ids_[i].is_static == is_static) {
+        return kIdBase + 4u * static_cast<std::uint32_t>(i);
+      }
+    }
+    ids_.push_back(std::move(rec));
+    return kIdBase + 4u * static_cast<std::uint32_t>(ids_.size() - 1);
   }
   std::lock_guard<std::mutex> lk(ids_mu_);
   const auto key = std::make_pair(id, is_field);
@@ -676,6 +692,18 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
        rec.name == "startSession(Landroid/content/Context;)V" ||
        rec.name == "endSession(Landroid/content/Context;)V" ||
        rec.name.rfind("logEvent(", 0) == 0);
+  if (rec.stub) {
+    if (construct) {
+      std::string e;
+      const HostRef target = FromGuest(s.r[1], &e);
+      if (!e.empty() || target == 0) {
+        *err = rec.name + " called on a null class";
+        return false;
+      }
+      return ReturnKind(s, 'L', java_.AllocObject(target), err);
+    }
+    return ReturnKind(s, family, 0, err);
+  }
   if (!legacy_pause && !legacy_agent && (construct ? rec.kind != 'V' : !Compatible(family, rec.kind))) {
     *err = rec.name + " returns '" + std::string(1, rec.kind) + "', called through the '" + std::string(1, family) +
            "' family";
@@ -753,6 +781,10 @@ bool ForwardingJni::FieldFamily(std::uint32_t i, exec::MachineState& s, std::str
   if (!Compatible(kind, rec.kind)) {
     *err = rec.name + " has type '" + std::string(1, rec.kind) + "', accessed as '" + std::string(1, kind) + "'";
     return false;
+  }
+  if (rec.stub) {
+    if (!is_set) return ReturnKind(s, kind, 0, err);
+    return true;
   }
   std::string e;
   const HostRef target = FromGuest(s.r[1], &e);
@@ -923,7 +955,8 @@ bool ForwardingJni::Slot(std::uint32_t i, exec::MachineState& s, std::string* er
       if (a == 0) return refuse("null class");
       const HostId id = is_field ? java_.GetFieldID(a, name, sig, is_static) : java_.GetMethodID(a, name, sig, is_static);
       s.r[0] = IdHandle(id, is_field, is_static, name, sig, &why);
-      if (id != 0 && s.r[0] == 0) return refuse(why);
+      if (s.r[0] == 0) return refuse(why);
+      if (id == 0) java_.ExceptionClear();  // a stub replaced the miss: swallow NoSuchMethod/NoSuchField
       return true;
     }
     case 226: {  // NewWeakGlobalRef

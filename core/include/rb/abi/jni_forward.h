@@ -151,6 +151,7 @@ class ForwardingJni {
     std::vector<char> params;  ///< methods
     char kind = 'V';           ///< a method's return kind, a field's type kind
     std::string name;          ///< for messages: name + sig
+    bool stub = false;         ///< a lookup miss: calls return defaults instead of faulting on ID 0
   };
 
   bool Slot(std::uint32_t index, exec::MachineState& s, std::string* err);
