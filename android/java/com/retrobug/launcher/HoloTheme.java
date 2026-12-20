@@ -94,7 +94,21 @@ final class HoloTheme {
         s.addState(new int[] {android.R.attr.state_pressed}, active);
         s.addState(new int[] {android.R.attr.state_selected}, active);
         s.addState(new int[] {android.R.attr.state_focused}, active);
-        s.addState(new int[] {}, rect(PANEL, 16, c));
+        GradientDrawable surface = rect(PANEL, 16, c);
+        if (theme != LauncherTheme.DUSK) {
+            boolean kit = theme == LauncherTheme.KITKAT;
+            surface.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            surface.setColors(kit ? new int[]{0xff8a4130,0xff62291f,0xff41181a}
+                    : new int[]{0xff333341,0xff212130,0xff141622});
+            surface.setStroke(dp(c, 1), kit ? 0xffbf6550 : 0xff556483);
+            GradientDrawable edge = rect(kit ? 0xff351015 : 0xff0b1020, 16, c);
+            GradientDrawable filling = rect(kit ? 0xffdf9650 : 0xffd6ecff, 16, c);
+            android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
+                    new Drawable[]{edge, filling, surface});
+            layers.setLayerInset(1, dp(c,2), 0, dp(c,2), dp(c,3));
+            layers.setLayerInset(2, 0, 0, 0, dp(c,5));
+            s.addState(new int[]{}, layers);
+        } else s.addState(new int[]{}, surface);
         return s;
     }
 

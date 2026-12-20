@@ -32,9 +32,9 @@ final class BannerScene {
         theme = skin;
         boolean kit = skin == LauncherTheme.KITKAT;
         boolean oreo = skin == LauncherTheme.OREO;
-        body = kit ? 0xffa4c639 : oreo ? 0xffc6ff60 : 0xffb8e76a;
-        shade = kit ? 0xff668919 : oreo ? 0xff79ad37 : 0xff88bd4d;
-        ink = kit ? 0xffffffff : oreo ? 0xff122839 : 0xff24384a;
+        body = kit ? 0xff70361f : oreo ? 0xff8cd54a : 0xffb8e76a;
+        shade = kit ? 0xff401911 : oreo ? 0xff79ad37 : 0xff88bd4d;
+        ink = kit ? 0xffffdc92 : oreo ? 0xff122839 : 0xff24384a;
         this.hills = hills;
         this.word = word;
         clip.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
@@ -52,34 +52,39 @@ final class BannerScene {
     private void backdrop(Canvas c) {
         c.drawBitmap(hills,0,0,bitmapPaint);
         if (theme == LauncherTheme.OREO) {
-            for (int i=0;i<20;i++) {
+            for (int i=0;i<15;i++) {
                 float phase=breeze+i*2.3f;
-                float x=160+i*31+15*sin(phase);
-                float y=167+(i%4)*12+3*sin(phase*2);
-                rect(c,x,y,18+9*sin(phase),4,0xbafff5cf);
-                rect(c,x+7,y-4,9,4,0x9976fff7);
+                float x=122+i*46+6*sin(phase);
+                float y=(i%2==0 ? 176 : 31)+11*sin(phase*2);
+                paint.setColor(0xdeffffff);
+                c.drawCircle(x,y,4+2*sin(phase),paint);
             }
         } else if (theme == LauncherTheme.KITKAT) {
-            for (int i=0;i<13;i++) {
-                float x=36+i*72+6*sin(breeze+i);
-                float y=29+(i*17)%22+9*sin(breeze*2+i);
-                float r=4+3*sin(breeze*2+i);
-                int color=i%2==0 ? 0xffffdf96 : 0xff76efff;
-                rect(c,x-r,y-2,2*r,4,color);
-                rect(c,x-2,y-r,4,2*r,color);
+            for (int i=0;i<10;i++) {
+                float x=(i<5 ? 55 : 624)+i*31+6*sin(breeze+i);
+                float y=28+(i*83)%170+9*sin(breeze*2+i);
+                float r=5+3*sin(breeze*2+i);
+                rect(c,x-r,y-2,2*r,4,0xffffd777);
+                rect(c,x-2,y-r,4,2*r,0xffffefbe);
             }
         }
     }
 
     private void costumeTail(Canvas c) {
-        if (theme == LauncherTheme.DUSK) return;
-        boolean cape = theme == LauncherTheme.OREO;
-        for (int i=0;i<17;i++) {
-            float y=-9+i*(cape ? .95f : .28f)+i*.45f*sin(breeze*3-i*.43f);
-            float h=cape ? 9+i*1.7f : 11;
-            rect(c,-24-i*4,y,5,h,cape ? 0xffe74739 : 0xffff543f);
-            rect(c,-24-i*4,y+h-4,5,4,cape ? 0xff972348 : 0xffffba45);
+        if (theme != LauncherTheme.OREO) return;
+        for (int i=0;i<15;i++) {
+            float y=-9+i*1.25f+i*.4f*sin(breeze*3-i*.43f);
+            float h=12+i*1.45f;
+            rect(c,-20-i*4,y,5,h,0xff66be36);
+            rect(c,-20-i*4,y+h-6,5,6,0xff368733);
+            rect(c,-20-i*4,y,5,3,0xffc2f778);
         }
+    }
+
+    private void scaleHero(Canvas c, float pose) {
+        if (theme == LauncherTheme.DUSK) return;
+        float scale = 1+.48f*(1-pose);
+        c.scale(scale,scale);
     }
 
     private static float progress(float t, float from, float to) {
@@ -126,6 +131,7 @@ final class BannerScene {
 
         c.save();
         c.translate(x,y);
+        scaleHero(c,reach);
         costumeTail(c);
         // The far arm reaches behind the letter before the near hand curls around it.
         c.save();
@@ -169,6 +175,7 @@ final class BannerScene {
 
         c.save();
         c.translate(x,y);
+        scaleHero(c,reach);
         if (!hug) {
             // Raise the same arm that waves, then lower it along the reverse arc.
             arm(c,-1,wave*(141 + 22*sin(14*t)) + 130*toss);
@@ -207,24 +214,45 @@ final class BannerScene {
     // Applied inside the existing body and head transforms for every pose.
     private void costume(Canvas c) {
         if (theme == LauncherTheme.KITKAT) {
-            rect(c,-24,-8,48,31,0xff45215f);
-            rect(c,-25,-10,50,9,0xffff543f);
-            rect(c,-24,17,48,5,0xff22deeb);
-            rect(c,-7,2,14,12,0xffffc153);
-            rect(c,-3,5,6,6,0xffec3845);
+            rect(c,-25,-10,50,37,shade);
+            for(int x=-24;x<24;x+=12) {
+                rect(c,x,-9,10,34,body);
+                rect(c,x,-9,10,3,0xffd08752);
+                rect(c,x,-6,2,29,0xffad6040);
+                rect(c,x+8,-6,2,31,0xff632b19);
+            }
         } else if (theme == LauncherTheme.OREO) {
-            rect(c,-24,-9,48,32,0xff192635);
-            paint.setColor(0xffffb300);
-            c.drawCircle(0,7,14,paint);
-            paint.setColor(0xff192635);
-            c.drawCircle(0,7,8,paint);
+            paint.setColor(0xff101017);
+            c.drawCircle(0,11,24,paint);
+            paint.setColor(0xfff8fff7);
+            c.drawCircle(0,9,23,paint);
+            paint.setColor(0xff16141a);
+            c.drawCircle(0,6,23,paint);
+            paint.setColor(0xff655960);
+            for (int i=0;i<16;i++) {
+                float a=i*.392699f;
+                c.drawCircle(18*sin(a),6+18*sin(a+1.5708f),1.7f,paint);
+            }
+            c.drawOval(-14,-2,14,14,paint);
+            paint.setColor(0xff1b151e);
+            c.drawOval(-11,0,11,12,paint);
+            paint.setColor(0xffe4dacf);
+            c.drawOval(-6,1,6,11,paint);
+            paint.setColor(0xff15111a);
+            c.drawCircle(0,6,3,paint);
         }
     }
 
     private void face(Canvas c) {
         if (theme == LauncherTheme.OREO) {
-            rect(c,-24,-30,48,13,0xff182634);
-            rect(c,-18,-27,36,7,0xfff5f6ed);
+            rect(c,-26,-29,52,15,0xff121722);
+            rect(c,-20,-35,40,7,0xff121722);
+            rect(c,-23,-28,46,11,0xffe3edf2);
+            rect(c,-17,-32,34,7,0xffffffff);
+        } else if (theme == LauncherTheme.KITKAT) {
+            rect(c,-18,-33,36,3,0xffda965e);
+            rect(c,-24,-27,4,10,0xffb56944);
+            rect(c,-24,-18,48,4,shade);
         }
     }
 
@@ -332,6 +360,7 @@ final class BannerScene {
         paint.setAlpha(255);
         c.save();
         c.translate(x,y);
+        scaleHero(c,Math.max(down,push));
         c.rotate(angle);
         float squash = hit*.18f + .13f*sigh + .12f*arc(t,3.21f,3.62f);
         c.translate(0,39*squash);
@@ -414,6 +443,8 @@ final class BannerScene {
         c.translate(side*36,-3);
         c.rotate(-side*swing);
         rect(c,-6,0,12,18,body);
+        if (theme == LauncherTheme.OREO) rect(c,-6,4,12,12,0xffeef7fa);
+        if (theme == LauncherTheme.KITKAT) rect(c,-6,1,3,16,0xffc47548);
         rect(c,side < 0 ? 0 : -6,-6,6,6,body);
         rect(c,side < 0 ? 0 : -6,18,6,6,body);
         c.restore();

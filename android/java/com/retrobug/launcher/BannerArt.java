@@ -26,112 +26,114 @@ final class BannerArt {
         Path border = new Path();
         border.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
         canvas.clipPath(border);
-        canvas.scale(4, 4);
-        sky(canvas, t);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boolean kit = t == LauncherTheme.KITKAT;
+        p.setShader(new LinearGradient(0,0,0,224,kit
+                ? new int[]{0xfffc4143,0xffea0c1d,0xffa60621}
+                : new int[]{0xff0042a0,0xff098ffa,0xff0635a6},null,Shader.TileMode.CLAMP));
+        canvas.drawRect(0,0,960,224,p);
+        p.setShader(null);
+        canvas.save();
+        canvas.translate(516,111);
+        p.setColor(0x18ffffff);
+        Path ray = new Path();
+        ray.moveTo(0,0);
+        ray.lineTo(570,-42);
+        ray.lineTo(570,42);
+        ray.close();
+        for(int i=0;i<24;i++) {
+            canvas.drawPath(ray,p);
+            canvas.rotate(15);
+        }
+        canvas.restore();
+        if (kit) wrapper(canvas,p);
+        else splash(canvas,p);
         return image;
     }
 
-    private static void sky(Canvas c, LauncherTheme t) {
-        boolean ocean = t == LauncherTheme.OREO;
-        Paint p = new Paint();
-        int[] sky = ocean ? new int[]{0xff235394,0xff39bad1,0xffffd68a}
-                : new int[]{0xff472281,0xffb13480,0xffff684e,0xffffce65};
-        p.setShader(new LinearGradient(0,0,0,35,sky,null,Shader.TileMode.CLAMP));
-        c.drawRect(0,0,240,56,p);
-        p.setShader(null);
-        java.util.Random rng = new java.util.Random(44);
-        for (int i=0;i<47;i++) {
-            int x=rng.nextInt(240), y=rng.nextInt(16);
-            p.setColor(0xbbfff3cf);
-            c.drawRect(x,y,x+1,y+1,p);
-        }
-        for (int i=0;i<14;i++) {
-            int x=rng.nextInt(240), y=10+rng.nextInt(21);
-            p.setColor(ocean ? 0x66fffadf : 0x66ff9b95);
-            c.drawRect(x-8,y,x+12,y+1,p);
-            c.drawRect(x-4,y-2,x+5,y,p);
-        }
-        for (int r=18;r>=10;r-=4) {
-            p.setColor(r==10 ? 0xffffefad : 0x33ffbb54);
-            for (int y=-r;y<r;y++) {
-                int dx=(int)Math.round(Math.sqrt(r*r-(y+.5)*(y+.5)));
-                if (r!=10 || y<4 || y%3!=0) c.drawRect(201-dx,19+y,201+dx,20+y,p);
+    private static void wrapper(Canvas c, Paint p) {
+        c.save();
+        c.rotate(-5,516,111);
+        p.setColor(0xffa50b15);
+        c.drawOval(222,22,820,218,p);
+        p.setColor(0xfffffaf2);
+        c.drawOval(218,12,816,208,p);
+        p.setColor(0xffde0e22);
+        c.drawOval(226,20,808,200,p);
+        p.setColor(0xfffff5df);
+        c.drawOval(230,24,804,196,p);
+        p.setColor(0xffe80a1a);
+        c.drawOval(239,32,795,188,p);
+        c.restore();
+        for(int side=0;side<2;side++) {
+            c.save();
+            c.translate(side==0 ? -110 : 839,side==0 ? 100 : 16);
+            c.rotate(side==0 ? -22 : 23);
+            for(int i=0;i<3;i++) {
+                c.translate(48,0);
+                float y=i==1 ? 46 : 3;
+                p.setColor(0xff371212);
+                c.drawRoundRect(0,y,47,280,7,7,p);
+                p.setColor(0xffba6740);
+                c.drawRoundRect(2,y+2,43,270,5,5,p);
+                p.setColor(0xff76351e);
+                c.drawRoundRect(8,y+10,43,270,4,4,p);
+                p.setColor(0xff512014);
+                c.drawRect(38,y+12,44,270,p);
+                for(int n=0;n<3;n++) {
+                    p.setColor(n%2==0 ? 0xffffd880 : 0xffd18d42);
+                    c.drawRect(6,y+4+n*5,40,y+8+n*5,p);
+                }
             }
-        }
-        if (ocean) coast(c,p,rng);
-        else mountains(c,p);
-    }
-
-    private static void mountains(Canvas c, Paint p) {
-        // Faceted ridges echo the diagonal colour bands of the Nexus wallpaper.
-        int[] colors={0xffed4358,0xffff9350,0xff9f3270,0xffe14b74,
-                0xff413185,0xff7252bd,0xff20183f,0xff178baf};
-        for (int layer=0;layer<4;layer++) {
-            for (int x=0;x<240;x++) {
-                int period=39+layer*7;
-                int phase=(x+12*layer+7)%period;
-                int slope=Math.abs(phase-period/2);
-                int y=10+layer*7+slope*3/4+Math.min(x,240-x)/6;
-                p.setColor(colors[layer*2+(phase<period/2 ? 0 : 1)]);
-                c.drawRect(x,y,x+1,56,p);
-            }
-        }
-        p.setColor(0xff21163e);
-        for (int i=0;i<16;i++) {
-            int x=i<8 ? i*6 : 239-(i-8)*6;
-            int top=25+(i%8)*3+(i*7)%9;
-            for(int y=top;y<56;y++) {
-                int w=Math.min(7,(y-top)/3-(y-top)%5/3);
-                c.drawRect(x-w,y,x+w+1,y+1,p);
-            }
+            c.restore();
         }
     }
 
-    private static void coast(Canvas c, Paint p, java.util.Random rng) {
-        for (int x=0;x<240;x++) {
-            int y=27+(int)(4*Math.sin(x*.12)+2*Math.cos(x*.3));
-            p.setColor(0xff328592);
-            c.drawRect(x,y,x+1,33,p);
+    private static void splash(Canvas c, Paint p) {
+        for(int x=0;x<960;x+=4) {
+            int y=(int)(204+11*Math.sin(.035*x)+8*Math.cos(.09*x)
+                    -96*Math.exp(-x/95.)-116*Math.exp((x-960)/85.));
+            p.setColor(0xff9cdcff);
+            c.drawRect(x,y-7,x+4,224,p);
+            p.setColor(0xfff7fcff);
+            c.drawRect(x,y,x+4,224,p);
         }
-        p.setShader(new LinearGradient(0,32,0,56,0xff107ea0,0xff42eacc,Shader.TileMode.CLAMP));
-        c.drawRect(0,32,240,56,p);
-        p.setShader(null);
-        for(int i=0;i<106;i++) {
-            int x=rng.nextInt(240), y=32+rng.nextInt(24);
-            p.setColor(0x888ffff0);
-            c.drawRect(x,y,x+1+rng.nextInt(5),y+1,p);
-        }
-        for(int y=32;y<55;y+=2) {
-            int w=2+rng.nextInt(9);
-            p.setColor(0xffffe09a);
-            c.drawRect(201-w,y,201+w,y+1,p);
-        }
-        for(int x=0;x<240;x++) {
-            int y=39+Math.min(x,239-x)/3+(int)(2*Math.sin(x*.17));
-            p.setColor(0xfffff3c8);
-            c.drawRect(x,y,x+1,56,p);
-            p.setColor(0xffedab69);
-            c.drawRect(x,y+2,x+1,56,p);
-            p.setColor(0xff103a52);
-            c.drawRect(x,y+6,x+1,56,p);
-        }
-        palm(c,p,15,12,1);
-        palm(c,p,30,27,-1);
-        palm(c,p,228,18,-1);
+        cookie(c,p,869,111,81);
+        cookie(c,p,48,157,68);
+        cookie(c,p,104,40,33);
     }
 
-    private static void palm(Canvas c, Paint p, int x, int y, int dir) {
-        p.setColor(0xff102e49);
-        for(int i=0;i<56-y;i++) {
-            int base=x-dir*i*i/115;
-            c.drawRect(base-1,y+i,base+2,y+i+1,p);
+    static void cookie(Canvas c, Paint p, float x, float y, float r) {
+        c.save();
+        c.translate(x,y);
+        c.scale(r/80,r/80);
+        p.setColor(0xff14101a);
+        c.drawCircle(6,13,80,p);
+        p.setColor(0xfffffbef);
+        c.drawCircle(4,7,79,p);
+        p.setColor(0xff17141c);
+        c.drawCircle(0,0,80,p);
+        p.setColor(0xff443b44);
+        for(int n=0;n<36;n++) {
+            c.drawRect(-3,-75,3,-63,p);
+            c.rotate(10);
         }
-        for(int n=-3;n<=3;n++) {
-            if(n==0) continue;
-            for(int i=0;i<15;i++) {
-                int u=x+n*i/3, v=y+i*i/15-i*(4-Math.abs(n))/2;
-                c.drawRect(u-1,v,u+2,v+3+(i%3),p);
-            }
+        p.setColor(0xff302832);
+        c.drawCircle(0,0,57,p);
+        p.setColor(0xff19161d);
+        c.drawCircle(0,0,52,p);
+        // Embossed Android figure.
+        p.setColor(0xff625460);
+        c.drawArc(-25,-32,25,6,180,180,true,p);
+        c.drawRoundRect(-24,-9,24,24,4,4,p);
+        for(int side=-1;side<=1;side+=2) {
+            c.drawRoundRect(side*31-4,-9,side*31+4,18,4,4,p);
+            c.drawRoundRect(side*12-5,20,side*12+5,35,4,4,p);
+            c.drawRect(side*16-2,-36,side*16+2,-26,p);
         }
+        p.setColor(0xff17141c);
+        c.drawCircle(-10,-21,3,p);
+        c.drawCircle(10,-21,3,p);
+        c.restore();
     }
 }
