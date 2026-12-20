@@ -1582,9 +1582,7 @@ public class LauncherActivity extends Activity {
                 getResources().getDisplayMetrics());
     }
     private void styleSystemBars() {
-        // Keep light system icons legible even when the OEM forces black bars.
-        boolean oreo = HoloTheme.theme == LauncherTheme.OREO;
-        getWindow().setStatusBarColor(oreo ? 0xff263238 : HoloTheme.BG);
-        getWindow().setNavigationBarColor(oreo ? 0xff000000 : HoloTheme.theme.bottom);
+        getWindow().setStatusBarColor(HoloTheme.BG);
+        getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
     }
 }

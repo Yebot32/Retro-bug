@@ -43,10 +43,43 @@ final class BannerScene {
             glyphs[i] = new Rect(LEFT[i]-2, 63, LEFT[i+1]-2, i == 7 ? 179 : 155);
     }
 
-    Bitmap idle() {
-        Bitmap b = Bitmap.createBitmap(960, 224, Bitmap.Config.ARGB_8888);
-        tap(new Canvas(b), 1, 0, 1000, 0);
-        return b;
+    private float breeze;
+
+    void setBreeze(long ms) {
+        breeze = ms % 6000 / 6000f * 6.283185f;
+    }
+
+    private void backdrop(Canvas c) {
+        c.drawBitmap(hills,0,0,bitmapPaint);
+        if (theme == LauncherTheme.OREO) {
+            for (int i=0;i<20;i++) {
+                float phase=breeze+i*2.3f;
+                float x=160+i*31+15*sin(phase);
+                float y=167+(i%4)*12+3*sin(phase*2);
+                rect(c,x,y,18+9*sin(phase),4,0xbafff5cf);
+                rect(c,x+7,y-4,9,4,0x9976fff7);
+            }
+        } else if (theme == LauncherTheme.KITKAT) {
+            for (int i=0;i<13;i++) {
+                float x=36+i*72+6*sin(breeze+i);
+                float y=29+(i*17)%22+9*sin(breeze*2+i);
+                float r=4+3*sin(breeze*2+i);
+                int color=i%2==0 ? 0xffffdf96 : 0xff76efff;
+                rect(c,x-r,y-2,2*r,4,color);
+                rect(c,x-2,y-r,4,2*r,color);
+            }
+        }
+    }
+
+    private void costumeTail(Canvas c) {
+        if (theme == LauncherTheme.DUSK) return;
+        boolean cape = theme == LauncherTheme.OREO;
+        for (int i=0;i<17;i++) {
+            float y=-9+i*(cape ? .95f : .28f)+i*.45f*sin(breeze*3-i*.43f);
+            float h=cape ? 9+i*1.7f : 11;
+            rect(c,-24-i*4,y,5,h,cape ? 0xffe74739 : 0xffff543f);
+            rect(c,-24-i*4,y+h-4,5,4,cape ? 0xff972348 : 0xffffba45);
+        }
     }
 
     private static float progress(float t, float from, float to) {
@@ -88,11 +121,12 @@ final class BannerScene {
             y -= 19*arc(t,.28f,.85f) + 8*arc(t,1.86f,2.25f);
             y += 5*arc(t,0,.28f) + 4*arc(t,.85f,1.08f);
         }
-        c.drawBitmap(hills,0,0,bitmapPaint);
+        backdrop(c);
         for (int i=1; i<glyphs.length; i++) c.drawBitmap(word,glyphs[i],glyphs[i],bitmapPaint);
 
         c.save();
         c.translate(x,y);
+        costumeTail(c);
         // The far arm reaches behind the letter before the near hand curls around it.
         c.save();
         c.translate(51*reach,0);
@@ -173,7 +207,11 @@ final class BannerScene {
     // Applied inside the existing body and head transforms for every pose.
     private void costume(Canvas c) {
         if (theme == LauncherTheme.KITKAT) {
-            rect(c,-19,16,38,3,shade);
+            rect(c,-24,-8,48,31,0xff45215f);
+            rect(c,-25,-10,50,9,0xffff543f);
+            rect(c,-24,17,48,5,0xff22deeb);
+            rect(c,-7,2,14,12,0xffffc153);
+            rect(c,-3,5,6,6,0xffec3845);
         } else if (theme == LauncherTheme.OREO) {
             rect(c,-24,-9,48,32,0xff192635);
             paint.setColor(0xffffb300);
@@ -255,7 +293,7 @@ final class BannerScene {
         c.translate(11*wave*rumble, 5*sin(24*t)*rumble + 6*hit);
         float zoom = 1 + .09f*rumble + .065f*hit;
         c.scale(zoom, zoom, 480, 112);
-        c.drawBitmap(hills, 0, 0, bitmapPaint);
+        backdrop(c);
         c.restore();
 
         for (int i = 1; i < glyphs.length; i++) {
@@ -298,6 +336,7 @@ final class BannerScene {
         float squash = hit*.18f + .13f*sigh + .12f*arc(t,3.21f,3.62f);
         c.translate(0,39*squash);
         c.scale(1+.4f*squash,1-squash);
+        costumeTail(c);
         float flap = 85*rumble + 51*jump + 22*down + 40*recovery;
         arm(c,-1,flap+26*rumble*sin(25*t)+46*alarm+30*push);
         float grip = angry ? ease(t,3.42f,3.72f) - ease(t,4.98f,5.35f) : 0;

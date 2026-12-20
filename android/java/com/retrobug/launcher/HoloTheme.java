@@ -64,12 +64,9 @@ final class HoloTheme {
 
     static void setAccentIndex(Context c, int i) { prefs(c).edit().putInt(theme.accentKey(), i).apply(); }
 
-    private static final int[] LIGHT_SURFACE_ACCENTS = {0xff006487, 0xff1558b0, 0xff994000, 0xff673ab7};
-
     static int accent(Context c) {
         int i = accentIndex(c);
-        if (i == 1) return theme.accent;
-        return theme == LauncherTheme.OREO ? LIGHT_SURFACE_ACCENTS[i] : ACCENTS[i];
+        return i == 1 ? theme.accent : ACCENTS[i];
     }
 
     /** The accent at Holo's pressed-highlight alpha (40 %). */
@@ -163,8 +160,6 @@ final class HoloTheme {
     static GradientDrawable rect(int color, float radiusDp, Context c) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        if (theme == LauncherTheme.KITKAT) radiusDp = 0;
-        if (theme == LauncherTheme.OREO) radiusDp = Math.min(radiusDp, 4);
         g.setCornerRadius(dp(c, radiusDp));
         return g;
     }
@@ -175,6 +170,6 @@ final class HoloTheme {
     }
 
     static int onAccent() {
-        return theme == LauncherTheme.OREO ? 0xffffffff : 0xff141528;
+        return 0xff141528;
     }
 }

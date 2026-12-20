@@ -24,7 +24,7 @@ final class BannerArt {
         Bitmap image = Bitmap.createBitmap(960, 224, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(image);
         Path border = new Path();
-        border.addRoundRect(0, 0, 960, 224, 0, 0, Path.Direction.CW);
+        border.addRoundRect(0, 0, 960, 224, 16, 16, Path.Direction.CW);
         canvas.clipPath(border);
         canvas.scale(4, 4);
         sky(canvas, t);
@@ -32,57 +32,106 @@ final class BannerArt {
     }
 
     private static void sky(Canvas c, LauncherTheme t) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        if (t == LauncherTheme.KITKAT) {
-            // Nexus-era folded paper, with a dark seam behind the wordmark.
-            c.drawColor(0xff623e84);
-            polygon(c,p,0xffef4950, 0,0, 106,0, 0,52);
-            polygon(c,p,0xffff8246, 0,0, 46,0, 0,26);
-            polygon(c,p,0xffa82b60, 0,52, 106,0, 139,0, 0,56);
-            polygon(c,p,0xff392d69, 0,56, 150,0, 201,0, 85,56);
-            polygon(c,p,0xff1766ae, 69,56, 202,0, 240,0, 240,56);
-            polygon(c,p,0xff1eb6ce, 115,56, 240,5, 240,56);
-            polygon(c,p,0xff86ce63, 184,56, 240,30, 240,56);
-            polygon(c,p,0xffffc640, 218,56, 240,45, 240,56);
-            return;
-        }
-        // Aerial surf on the rocky Pixel coast.
-        p.setShader(new LinearGradient(0,0,235,56,
-                new int[]{0xff003951,0xff006780,0xff00a9ac,0xff89efe0},null, Shader.TileMode.CLAMP));
+        boolean ocean = t == LauncherTheme.OREO;
+        Paint p = new Paint();
+        int[] sky = ocean ? new int[]{0xff235394,0xff39bad1,0xffffd68a}
+                : new int[]{0xff472281,0xffb13480,0xffff684e,0xffffce65};
+        p.setShader(new LinearGradient(0,0,0,35,sky,null,Shader.TileMode.CLAMP));
         c.drawRect(0,0,240,56,p);
         p.setShader(null);
-        java.util.Random random = new java.util.Random(80);
-        for (int i=0;i<1700;i++) {
-            p.setColor(i%2==0 ? 0x24ffffff : 0x16002242);
-            float x=random.nextFloat()*240, y=random.nextFloat()*56;
-            c.drawLine(x,y,x+random.nextFloat()*3,y-1,p);
+        java.util.Random rng = new java.util.Random(44);
+        for (int i=0;i<47;i++) {
+            int x=rng.nextInt(240), y=rng.nextInt(16);
+            p.setColor(0xbbfff3cf);
+            c.drawRect(x,y,x+1,y+1,p);
         }
-        for (int y=0;y<56;y++) {
-            float coast=223-y*.78f+5*(float)Math.sin(.19*y)+3*(float)Math.sin(.42*y);
-            p.setColor(0x66e3ffff);
-            c.drawRect(coast-12-random.nextFloat()*5,y,240,y+1,p);
-            p.setColor(0xddeaffff);
-            c.drawRect(coast-random.nextFloat()*9,y,240,y+1,p);
-            p.setColor(0xffffdfa8);
-            c.drawRect(coast,y,240,y+1,p);
+        for (int i=0;i<14;i++) {
+            int x=rng.nextInt(240), y=10+rng.nextInt(21);
+            p.setColor(ocean ? 0x66fffadf : 0x66ff9b95);
+            c.drawRect(x-8,y,x+12,y+1,p);
+            c.drawRect(x-4,y-2,x+5,y,p);
         }
-        for (int i=0;i<85;i++) {
-            float x=191+random.nextFloat()*57, y=random.nextFloat()*60;
-            if (x+y*.8f<224) continue;
-            float r=1+random.nextFloat()*6;
-            p.setColor(0xff23343c);
-            c.drawCircle(x,y,r,p);
-            p.setColor(i%2==0 ? 0xff526166 : 0xff766b61);
-            c.drawCircle(x+1,y-1,r*.75f,p);
+        for (int r=18;r>=10;r-=4) {
+            p.setColor(r==10 ? 0xffffefad : 0x33ffbb54);
+            for (int y=-r;y<r;y++) {
+                int dx=(int)Math.round(Math.sqrt(r*r-(y+.5)*(y+.5)));
+                if (r!=10 || y<4 || y%3!=0) c.drawRect(201-dx,19+y,201+dx,20+y,p);
+            }
+        }
+        if (ocean) coast(c,p,rng);
+        else mountains(c,p);
+    }
+
+    private static void mountains(Canvas c, Paint p) {
+        // Faceted ridges echo the diagonal colour bands of the Nexus wallpaper.
+        int[] colors={0xffed4358,0xffff9350,0xff9f3270,0xffe14b74,
+                0xff413185,0xff7252bd,0xff20183f,0xff178baf};
+        for (int layer=0;layer<4;layer++) {
+            for (int x=0;x<240;x++) {
+                int period=39+layer*7;
+                int phase=(x+12*layer+7)%period;
+                int slope=Math.abs(phase-period/2);
+                int y=10+layer*7+slope*3/4+Math.min(x,240-x)/6;
+                p.setColor(colors[layer*2+(phase<period/2 ? 0 : 1)]);
+                c.drawRect(x,y,x+1,56,p);
+            }
+        }
+        p.setColor(0xff21163e);
+        for (int i=0;i<16;i++) {
+            int x=i<8 ? i*6 : 239-(i-8)*6;
+            int top=25+(i%8)*3+(i*7)%9;
+            for(int y=top;y<56;y++) {
+                int w=Math.min(7,(y-top)/3-(y-top)%5/3);
+                c.drawRect(x-w,y,x+w+1,y+1,p);
+            }
         }
     }
 
-    private static void polygon(Canvas c, Paint p, int color, float... points) {
-        Path path = new Path();
-        path.moveTo(points[0], points[1]);
-        for (int i=2;i<points.length;i+=2) path.lineTo(points[i],points[i+1]);
-        path.close();
-        p.setColor(color);
-        c.drawPath(path,p);
+    private static void coast(Canvas c, Paint p, java.util.Random rng) {
+        for (int x=0;x<240;x++) {
+            int y=27+(int)(4*Math.sin(x*.12)+2*Math.cos(x*.3));
+            p.setColor(0xff328592);
+            c.drawRect(x,y,x+1,33,p);
+        }
+        p.setShader(new LinearGradient(0,32,0,56,0xff107ea0,0xff42eacc,Shader.TileMode.CLAMP));
+        c.drawRect(0,32,240,56,p);
+        p.setShader(null);
+        for(int i=0;i<106;i++) {
+            int x=rng.nextInt(240), y=32+rng.nextInt(24);
+            p.setColor(0x888ffff0);
+            c.drawRect(x,y,x+1+rng.nextInt(5),y+1,p);
+        }
+        for(int y=32;y<55;y+=2) {
+            int w=2+rng.nextInt(9);
+            p.setColor(0xffffe09a);
+            c.drawRect(201-w,y,201+w,y+1,p);
+        }
+        for(int x=0;x<240;x++) {
+            int y=39+Math.min(x,239-x)/3+(int)(2*Math.sin(x*.17));
+            p.setColor(0xfffff3c8);
+            c.drawRect(x,y,x+1,56,p);
+            p.setColor(0xffedab69);
+            c.drawRect(x,y+2,x+1,56,p);
+            p.setColor(0xff103a52);
+            c.drawRect(x,y+6,x+1,56,p);
+        }
+        palm(c,p,15,12,1);
+        palm(c,p,30,27,-1);
+        palm(c,p,228,18,-1);
+    }
+
+    private static void palm(Canvas c, Paint p, int x, int y, int dir) {
+        p.setColor(0xff102e49);
+        for(int i=0;i<56-y;i++) {
+            int base=x-dir*i*i/115;
+            c.drawRect(base-1,y+i,base+2,y+i+1,p);
+        }
+        for(int n=-3;n<=3;n++) {
+            if(n==0) continue;
+            for(int i=0;i<15;i++) {
+                int u=x+n*i/3, v=y+i*i/15-i*(4-Math.abs(n))/2;
+                c.drawRect(u-1,v,u+2,v+3+(i%3),p);
+            }
+        }
     }
 }

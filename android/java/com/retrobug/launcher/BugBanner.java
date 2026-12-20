@@ -16,7 +16,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.TextView;
 
-/** The static wordmark costs one bitmap draw. Only a tap schedules more frames. */
+/** Pixel Dusk stays static. Animated skies update at a reduced rate while visible. */
 final class BugBanner extends View implements View.OnClickListener, SensorEventListener {
     private static final int TAP_COUNT = 3;
     private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time.",
@@ -63,7 +63,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         skin = HoloTheme.theme;
         boolean special = skin != LauncherTheme.DUSK;
         animation = special ? new BannerScene(getContext()) : null;
-        art = special ? animation.idle() : BannerArt.resource(getContext(), "dusk");
+        art = special ? null : BannerArt.resource(getContext(), "dusk");
         setContentDescription(special ? "RetroBug, " + skin.label + ". Hold for a surprise." : "RetroBug");
         setOnLongClickListener(special ? new OnLongClickListener() {
             @Override public boolean onLongClick(View view) {
@@ -212,6 +212,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) finish();
+        else invalidate();
         updateListener();
     }
 
@@ -222,10 +223,17 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         c.scale(scale, scale);
         int ms = start == 0 ? -1 : (int) (SystemClock.uptimeMillis() - start);
         int duration = duration();
+        boolean themed = skin != LauncherTheme.DUSK;
+        boolean ambient = themed && hasWindowFocus() && isShown() && getWindowVisibility() == VISIBLE
+                && android.animation.ValueAnimator.areAnimatorsEnabled();
+        if (themed) animation.setBreeze(ambient ? SystemClock.uptimeMillis() : 0);
         if (ms > 0 && ms < duration) {
             if (scene == SPECIAL) animation.tap(c, SPECIAL, ms, duration, 0);
             else if (scene >= TAP_COUNT) animation.draw(c, scene == 4, ms, headLift(ms));
             else animation.tap(c, scene, ms, duration, headLift(ms));
+        } else if (themed) {
+            animation.tap(c, 1, 0, 1000, 0);
+            if (ambient) postInvalidateDelayed(80);
         } else {
             c.drawBitmap(art, 0, 0, paint);
         }
