@@ -43,10 +43,19 @@ final class BannerScene {
             glyphs[i] = new Rect(LEFT[i]-2, 63, LEFT[i+1]-2, i == 7 ? 179 : 155);
     }
 
+    static final int BREEZE_MS = 6000;
     private float breeze;
+    private float smile;
+
+    void idle(Canvas c, long elapsed) {
+        // A little closed-eye smile when the library opens. Never override a voiced pose.
+        smile = theme == LauncherTheme.DUSK ? 0 : arc(elapsed / 1000f, .38f, 1.65f);
+        tap(c, 1, 0, 1000, 0);
+        smile = 0;
+    }
 
     void setBreeze(long ms) {
-        breeze = ms % 6000 / 6000f * 6.283185f;
+        breeze = ms % BREEZE_MS / (float) BREEZE_MS * 6.283185f;
     }
 
     private void backdrop(Canvas c) {
@@ -55,8 +64,8 @@ final class BannerScene {
             for (int i=0;i<15;i++) {
                 float phase=breeze+i*2.3f;
                 float x=122+i*46+6*sin(phase);
-                float y=(i%2==0 ? 176 : 31)+11*sin(phase*2);
-                paint.setColor(0xdeffffff);
+                float y=(i%2==0 ? 176 : 31)+7*sin(phase*2);
+                paint.setColor(0xbbfffbee);
                 c.drawCircle(x,y,4+2*sin(phase),paint);
             }
         } else if (theme == LauncherTheme.KITKAT) {
@@ -73,7 +82,7 @@ final class BannerScene {
     private void costumeTail(Canvas c) {
         if (theme != LauncherTheme.OREO) return;
         for (int i=0;i<15;i++) {
-            float y=-9+i*1.25f+i*.4f*sin(breeze*3-i*.43f);
+            float y=-9+i*1.25f+i*.32f*sin(breeze*2-i*.43f);
             float h=12+i*1.45f;
             rect(c,-20-i*4,y,5,h,0xff66be36);
             rect(c,-20-i*4,y+h-6,5,6,0xff368733);
@@ -159,9 +168,13 @@ final class BannerScene {
         face(c);
         for (int side=-1; side<=1; side+=2) {
             float eye = side*9;
-            rect(c,eye-3,-27,6,6-3*hold,ink);
+            rect(c,eye-3,-27,6,6-3*hold-3*smile,ink);
+            if (smile > 0) {
+                rect(c,eye-5,-25,3,4*smile,ink);
+                rect(c,eye+2,-25,3,4*smile,ink);
+            }
             if (hold>0) rect(c,eye-5*hold,-24,10*hold,3*hold,ink);
-            float blush = hug ? hold : wave;
+            float blush = hug ? hold : Math.max(wave, smile);
             rect(c,side*15-3,-21,6,4,((int)(255*blush)<<24) | 0x00ffba85);
         }
         c.restore();

@@ -16,7 +16,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.TextView;
 
-/** Pixel Dusk stays static. Animated skies update at a reduced rate while visible. */
+/** Pixel Dusk stays static. Candy themes settle after one ambient loop. */
 final class BugBanner extends View implements View.OnClickListener, SensorEventListener {
     private static final int TAP_COUNT = 3;
     private static final String[] LINES = {"Oh, hello! You found me!", "Me? I exist thanks to Yebot32!", "Like RetroBug? Bring a friend next time.",
@@ -38,7 +38,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
     private final LibraryScreen.Host host;
     private MediaPlayer voice;
     private int scene = -1;
-    private long start;
+    private long start, welcomeStart;
     private final ShakeDetector detector = new ShakeDetector();
     private final SensorManager sensors;
     private final Sensor accelerometer;
@@ -101,6 +101,7 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        welcomeStart = SystemClock.uptimeMillis();
         updateListener();
     }
 
@@ -212,7 +213,10 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) finish();
-        else invalidate();
+        else {
+            welcomeStart = SystemClock.uptimeMillis();
+            invalidate();
+        }
         updateListener();
     }
 
@@ -221,19 +225,21 @@ final class BugBanner extends View implements View.OnClickListener, SensorEventL
         c.save();
         c.translate((getWidth() - scale * 960) / 2, (getHeight() - scale * 224) / 2);
         c.scale(scale, scale);
-        int ms = start == 0 ? -1 : (int) (SystemClock.uptimeMillis() - start);
+        long now = SystemClock.uptimeMillis();
+        int ms = start == 0 ? -1 : (int) (now - start);
         int duration = duration();
         boolean themed = skin != LauncherTheme.DUSK;
-        boolean ambient = themed && hasWindowFocus() && isShown() && getWindowVisibility() == VISIBLE
+        long elapsed = now - welcomeStart;
+        boolean ambient = themed && elapsed < BannerScene.BREEZE_MS && hasWindowFocus() && isShown() && getWindowVisibility() == VISIBLE
                 && android.animation.ValueAnimator.areAnimatorsEnabled();
-        if (themed) animation.setBreeze(ambient ? SystemClock.uptimeMillis() : 0);
+        if (themed) animation.setBreeze(ambient ? elapsed : 0);
         if (ms > 0 && ms < duration) {
             if (scene == SPECIAL) animation.tap(c, SPECIAL, ms, duration, 0);
             else if (scene >= TAP_COUNT) animation.draw(c, scene == 4, ms, headLift(ms));
             else animation.tap(c, scene, ms, duration, headLift(ms));
         } else if (themed) {
-            animation.tap(c, 1, 0, 1000, 0);
-            if (ambient) postInvalidateDelayed(80);
+            animation.idle(c, ambient && scene < 0 ? elapsed : 0);
+            if (ambient) postInvalidateDelayed(50);
         } else {
             c.drawBitmap(art, 0, 0, paint);
         }

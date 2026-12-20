@@ -23,6 +23,20 @@ public final class BannerSceneTest {
         int depth = canvas.getSaveCount();
         int bad = 0, intervals = 0, frames = 0;
         boolean faded = false;
+        if (skin != LauncherTheme.DUSK) {
+            scene.idle(canvas, 0);
+            Bitmap resting = frame.copy(Bitmap.Config.ARGB_8888, false);
+            for (int ms = 50; ms <= BannerScene.BREEZE_MS; ms += 50) {
+                frame.eraseColor(0);
+                scene.setBreeze(ms);
+                scene.idle(canvas, ms);
+                if (canvas.getSaveCount() != depth || frame.getPixel(500, 100) != letters.getPixel(500, 100))
+                    throw new AssertionError(skin + " welcome at " + ms);
+                if (ms == 1000 && frame.sameAs(resting)) throw new AssertionError("Missing welcome");
+                frames++;
+            }
+            if (!frame.sameAs(resting)) throw new AssertionError(skin + " did not settle");
+        }
         for (int reaction : new int[] {2, 2, 0, 1}) {
             for (int ms = 1; ms < 3220; ms += 8) {
                 frame.eraseColor(0);

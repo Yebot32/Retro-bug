@@ -44,7 +44,7 @@ final class HoloTheme {
 
     static Drawable background() {
         return theme == LauncherTheme.DUSK ? new ColorDrawable(BG) :
-                new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, theme.bottom});
+                new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG, theme == LauncherTheme.KITKAT ? 0xff501b29 : 0xff162b50, theme.bottom});
     }
 
     static final int[] ACCENTS = {0xFF8AD9FF, 0xFFB9E98A, 0xFFFFC58F, 0xFFD0B3FF};
@@ -98,15 +98,14 @@ final class HoloTheme {
         if (theme != LauncherTheme.DUSK) {
             boolean kit = theme == LauncherTheme.KITKAT;
             surface.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-            surface.setColors(kit ? new int[]{0xff8a4130,0xff62291f,0xff41181a}
-                    : new int[]{0xff333341,0xff212130,0xff141622});
-            surface.setStroke(dp(c, 1), kit ? 0xffbf6550 : 0xff556483);
-            GradientDrawable edge = rect(kit ? 0xff351015 : 0xff0b1020, 16, c);
-            GradientDrawable filling = rect(kit ? 0xffdf9650 : 0xffd6ecff, 16, c);
+            surface.setColors(kit ? new int[]{0xff783e35,0xff51282a}
+                    : new int[]{0xff36384c,0xff202338});
+            // A single narrow filling under the card keeps the candy edge without a third layer.
+            GradientDrawable filling = rect(kit ? 0xffbb7350 : 0xff99afcd, 16, c);
             android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
-                    new Drawable[]{edge, filling, surface});
-            layers.setLayerInset(1, dp(c,2), 0, dp(c,2), dp(c,3));
-            layers.setLayerInset(2, 0, 0, 0, dp(c,5));
+                    new Drawable[]{filling, surface});
+            layers.setLayerInset(0, dp(c,1), 0, dp(c,1), 0);
+            layers.setLayerInset(1, 0, 0, 0, dp(c,2));
             s.addState(new int[]{}, layers);
         } else s.addState(new int[]{}, surface);
         return s;

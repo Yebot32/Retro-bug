@@ -29,13 +29,13 @@ final class BannerArt {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         boolean kit = t == LauncherTheme.KITKAT;
         p.setShader(new LinearGradient(0,0,0,224,kit
-                ? new int[]{0xfffc4143,0xffea0c1d,0xffa60621}
-                : new int[]{0xff0042a0,0xff098ffa,0xff0635a6},null,Shader.TileMode.CLAMP));
+                ? new int[]{0xfff85b51,0xffdd182b,0xffa60621}
+                : new int[]{0xff154b99,0xff2485d7,0xff163d83},null,Shader.TileMode.CLAMP));
         canvas.drawRect(0,0,960,224,p);
         p.setShader(null);
         canvas.save();
         canvas.translate(516,111);
-        p.setColor(0x18ffffff);
+        p.setColor(0x10fff6de);
         Path ray = new Path();
         ray.moveTo(0,0);
         ray.lineTo(570,-42);
@@ -95,7 +95,7 @@ final class BannerArt {
                     -96*Math.exp(-x/95.)-116*Math.exp((x-960)/85.));
             p.setColor(0xff9cdcff);
             c.drawRect(x,y-7,x+4,224,p);
-            p.setColor(0xfff7fcff);
+            p.setColor(0xfffffbef);
             c.drawRect(x,y,x+4,224,p);
         }
         cookie(c,p,869,111,81);

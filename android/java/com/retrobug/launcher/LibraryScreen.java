@@ -81,7 +81,7 @@ final class LibraryScreen extends LinearLayout {
         int gap = HoloTheme.dp(c, 12);
         setPadding(gap, gap, gap, 0);
         setFocusableInTouchMode(true);
-        hint = HoloTheme.text(c, "Hold a game for settings and saves", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
+        hint = HoloTheme.text(c, "Hold a game to manage saves and settings", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
         banner = new BugBanner(c, hint, host);
         LinearLayout tools = new LinearLayout(c);
         tools.setOrientation(VERTICAL);
