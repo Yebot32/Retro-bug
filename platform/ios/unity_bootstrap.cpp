@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "rb/host/boot.h"
+#include "rb/java/android_base.h"
 #include "rb/loader/apk_assets.h"
 
 namespace rb::platform::ios {
@@ -109,6 +110,44 @@ void InstallApkAccess(Java& vm, const std::string& apk, const std::string& nativ
   });
   vm.DefineClass("java/io/InputStream", "java/lang/Object");
   vm.DefineClass(kAssetStream, "java/io/InputStream");
+  // Unity reads boot.config with Scanner(stream, "UTF-8").useDelimiter("\\A").next().
+  // Only support the whole-stream pattern for APK assets.
+  constexpr char scanner[] = "java/util/Scanner";
+  vm.DefineClass(scanner, "java/lang/Object");
+  vm.DefineClass("java/util/NoSuchElementException", "java/lang/RuntimeException");
+  vm.DefineMethod(scanner, "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V", false,
+                  [](Java& j, int self, const auto& args) {
+    const auto charset = j.GetStringChars(args.at(1));
+    if (charset != u"UTF-8" && charset != u"utf-8" && charset != u"UTF8" && charset != u"utf8") {
+      j.SetPending("java/lang/IllegalArgumentException", "Unsupported asset scanner charset");
+      return 0u;
+    }
+    j.PutField(self, "stream", j.ObjectOf(args.at(0)));
+    return 0u;
+  });
+  vm.DefineMethod(scanner, "useDelimiter", "(Ljava/lang/String;)Ljava/util/Scanner;", false,
+                  [](Java& j, int self, const auto& args) {
+    const auto pattern = j.GetStringChars(args.at(0));
+    j.PutField(self, "whole", pattern == u"\\A" || pattern == u"\\Z" || pattern == u"\\z");
+    return j.MakeRef(self);
+  });
+  vm.DefineMethod(scanner, "next", "()Ljava/lang/String;", false,
+                  [state](Java& j, int self, const auto&) -> Java::Ref {
+    auto it = state->streams.find(static_cast<int>(j.FieldOf(self, "stream")));
+    if (it == state->streams.end() || !j.FieldOf(self, "whole") || it->second.position >= it->second.bytes.size()) {
+      j.SetPending("java/util/NoSuchElementException", "No whole asset available");
+      return 0;
+    }
+    auto& stream = it->second;
+    const auto text = stream.position == 0 ? java::DecodeUtf8(stream.bytes)
+        : java::DecodeUtf8({stream.bytes.begin() + stream.position, stream.bytes.end()});
+    stream.position = stream.bytes.size();
+    return j.NewString(text);
+  });
+  vm.DefineMethod(scanner, "close", "()V", false, [state](Java& j, int self, const auto&) {
+    state->streams.erase(static_cast<int>(j.FieldOf(self, "stream")));
+    return 0u;
+  });
   const auto open = [state, apk](Java& j, int, const auto& args) -> Java::Ref {
     const auto name = std::filesystem::path(j.GetStringChars(args.at(0))).generic_string();
     const auto entry = "assets/" + name;

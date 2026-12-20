@@ -488,6 +488,7 @@ void unity_can_cache_its_player_callbacks_and_power_methods() {
 void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   test::ZipWriter zip;
   zip.AddStored("assets/bin/Data/boot.config", test::Bytes("xyz"));
+  zip.AddStored("assets/utf.config", test::Bytes("a=1\nb=\xc3\xa9\n"));
   zip.AddStored("lib/armeabi-v7a/libil2cpp.so", test::Bytes("guest"));
   zip.AddStored("lib/arm64-v8a/libother.so", test::Bytes("wrong ABI"));
   const auto path = WriteTempApk(zip.Finish());
@@ -517,6 +518,17 @@ void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   const auto name = java.NewString(u"bin/Data/boot.config");
   const auto stream = java.Call('L', false, manager, 0, open, {name});
   const auto stream_class = java.GetObjectClass(stream);
+  const auto config = java.Call('L', false, manager, 0, open, {java.NewString(u"utf.config")});
+  const auto scanner = java.NewInstance("java/util/Scanner");
+  const auto scanner_cls = java.GetObjectClass(scanner);
+  const auto ctor = java.GetMethodID(scanner_cls, "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V", false);
+  const auto delimiter = java.GetMethodID(scanner_cls, "useDelimiter", "(Ljava/lang/String;)Ljava/util/Scanner;", false);
+  const auto next = java.GetMethodID(scanner_cls, "next", "()Ljava/lang/String;", false);
+  CHECK(ctor && delimiter && next);
+  java.Call('V', false, scanner, 0, ctor, {config, java.NewString(u"UTF-8")});
+  const auto whole = java.Call('L', false, scanner, 0, delimiter, {java.NewString(u"\\A")});
+  CHECK(java.ObjectOf(whole) == java.ObjectOf(scanner));
+  CHECK(java.GetStringChars(java.Call('L', false, whole, 0, next, {})) == u"a=1\nb=\u00e9\n");
   const auto read = java.GetMethodID(stream_class, "read", "()I", false);
   CHECK(java.Call('I', false, stream, 0, read, {}) == 'x');
   const auto read_bytes = java.GetMethodID(stream_class, "read", "([BII)I", false);

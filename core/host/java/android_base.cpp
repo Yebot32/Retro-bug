@@ -48,38 +48,6 @@ std::string EncodeUtf8(const std::u16string& input) {
   return result;
 }
 
-std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes) {
-  std::u16string result;
-  result.reserve(bytes.size());
-  for (std::size_t i = 0; i < bytes.size();) {
-    const auto first = bytes[i++];
-    if (first < 0x80) {
-      result.push_back(first);
-      continue;
-    }
-    const unsigned extra = first >= 0xc2 && first < 0xe0 ? 1 : first >= 0xe0 && first < 0xf0 ? 2 :
-                           first >= 0xf0 && first <= 0xf4 ? 3 : 0;
-    std::uint32_t cp = first & (0x7fu >> (extra + 1));
-    unsigned read = 0;
-    while (read < extra && i < bytes.size() && (bytes[i] & 0xc0) == 0x80) {
-      cp = (cp << 6) | (bytes[i++] & 0x3f);
-      ++read;
-    }
-    constexpr std::uint32_t minimum[] = {0, 0x80, 0x800, 0x10000};
-    if (extra == 0 || read != extra || cp < minimum[extra] || cp > 0x10ffff ||
-        (cp >= 0xd800 && cp <= 0xdfff)) {
-      result.push_back(u'\ufffd');
-    } else if (cp < 0x10000) {
-      result.push_back(static_cast<char16_t>(cp));
-    } else {
-      cp -= 0x10000;
-      result.push_back(static_cast<char16_t>(0xd800 + (cp >> 10)));
-      result.push_back(static_cast<char16_t>(0xdc00 + (cp & 0x3ff)));
-    }
-  }
-  return result;
-}
-
 std::string StrArg(TableJava& j, const std::vector<std::uint64_t>& a, std::size_t i) {
   if (i >= a.size() || a[i] == 0) return {};
   return Narrow(j.StringOf(j.ObjectOf(static_cast<Ref>(a[i]))));
@@ -122,6 +90,38 @@ void SetStaticInt(TableJava& j, const std::string& cls, const std::string& field
 }
 
 }  // namespace
+
+std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes) {
+  std::u16string result;
+  result.reserve(bytes.size());
+  for (std::size_t i = 0; i < bytes.size();) {
+    const auto first = bytes[i++];
+    if (first < 0x80) {
+      result.push_back(first);
+      continue;
+    }
+    const unsigned extra = first >= 0xc2 && first < 0xe0 ? 1 : first >= 0xe0 && first < 0xf0 ? 2 :
+                           first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+    std::uint32_t cp = first & (0x7fu >> (extra + 1));
+    unsigned read = 0;
+    while (read < extra && i < bytes.size() && (bytes[i] & 0xc0) == 0x80) {
+      cp = (cp << 6) | (bytes[i++] & 0x3f);
+      ++read;
+    }
+    constexpr std::uint32_t minimum[] = {0, 0x80, 0x800, 0x10000};
+    if (extra == 0 || read != extra || cp < minimum[extra] || cp > 0x10ffff ||
+        (cp >= 0xd800 && cp <= 0xdfff)) {
+      result.push_back(u'\ufffd');
+    } else if (cp < 0x10000) {
+      result.push_back(static_cast<char16_t>(cp));
+    } else {
+      cp -= 0x10000;
+      result.push_back(static_cast<char16_t>(0xd800 + (cp >> 10)));
+      result.push_back(static_cast<char16_t>(0xdc00 + (cp & 0x3ff)));
+    }
+  }
+  return result;
+}
 
 void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   const auto now_ms = env.now_ms ? env.now_ms : [] {
