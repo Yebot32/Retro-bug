@@ -28,3 +28,13 @@
    startup image. Check logs for staging/unmap errors.
 4. Then: ArmBat review for iOS-relevant items; Android->iOS parity gaps (mascot,
    themes); optional JIT test via StikDebug only after Tier I baseline is green.
+
+## Parity audit (read-only, 2026-12-20, while CI blocked)
+- iOS UI already has Pixel Dusk (Assets dusk.png, Holo.swift, LauncherView) and
+  interactive mascot (MascotScene.mm, BugBanner.swift). No obvious theme/mascot gap.
+- Android-ahead, not yet on iOS: guest-CPU-core setting (Android-only launcher UI,
+  GameMenu.java) and inotify emulation (Linux-only syscall; iOS equivalent would be
+  kqueue-based, not a direct port). Lower priority than verifying shadow-cache build.
+- ArmBat (dima-xd/armbat): Android-focused (bionic userland, own ELF32 loader).
+  Previously reviewed per docs/compatibility.md; nothing iOS-specific surfaced in
+  README snippets. Re-check its syscall/procfs handling only if a game needs it.
