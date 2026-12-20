@@ -38,3 +38,13 @@
 - ArmBat (dima-xd/armbat): Android-focused (bionic userland, own ELF32 loader).
   Previously reviewed per docs/compatibility.md; nothing iOS-specific surfaced in
   README snippets. Re-check its syscall/procfs handling only if a game needs it.
+
+## Build (2026-12-20)
+- CI run 50623338915 (host-and-ios #287, branch ios/v0.1.4 @ a6c61de): SUCCESS, 9m23s.
+  All 4 jobs green: Linux host, macOS platform seam, iOS arm64 compile, unsigned IPA.
+  (Shadow-cache port compiles cleanly on arm64.)
+- Artifact RetroBug-unsigned-ipa (5,382,926 bytes), sha256 ace998c148f523ebe41244f077bf3c19e17aa78cadb03bfeba2ed9eb7eef3b07 (matches GitHub).
+  Local copy: build/ipa-v014/RetroBug-unsigned.ipa (Payload/RetroBug.app, 0.1.3/644, com.retrobug.ios).
+- NOTE: version still 0.1.3/644 (no version bump yet — consolidation/version step pending).
+  Next: Sideloadly install OVER 0.1.3 (do not uninstall), then Tier I live tests:
+  FN Skittles + Gumball to controllable gameplay.
