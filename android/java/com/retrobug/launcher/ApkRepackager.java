@@ -379,6 +379,13 @@ final class ApkRepackager {
                 edited = true;
                 r.report.add("uses-library: org.apache.http.legacy (required=false), on the classpath before API 28");
             }
+            // Android 9 also removed junit.framework from the implicit boot class path.
+            // Old bundled SDKs (e.g. Burstly in Real Racing 3) use Assert during startup.
+            if (ShimPlan.effectiveTarget(oldT, oldMin) < 28 && r.newTargetSdk >= 28
+                    && ed.addUsesLibrary("android.test.base", false)) {
+                edited = true;
+                r.report.add("uses-library: android.test.base (optional legacy JUnit compatibility)");
+            }
             if (ed.promoteLegacyGameCategory()) {
                 r.report.add("game category: legacy android:isGame mapped to android:appCategory=game");
             }
@@ -651,6 +658,8 @@ final class ApkRepackager {
                     claim(names, ShimPlan.CONFIG_ENTRY);
                     byte[] cert = runtimeFiles.get(ShimPlan.LAUNCHER_CERT_KEY);
                     String config = plan.config()
+                            + (("com.ea.games.r3_row".equals(originalPackage) || "com.ea.games.r3_na".equals(originalPackage))
+                                    ? "prepareExternalStorage=1\n" : "")
                             + (cert == null ? "" : "launcherCert=" + new String(cert, StandardCharsets.UTF_8).trim() + "\n");
                     putBytes(zo, ShimPlan.CONFIG_ENTRY, config.getBytes(StandardCharsets.UTF_8), ZipEntry.DEFLATED);
                     r.shims = new ArrayList<>(plan.shims);
