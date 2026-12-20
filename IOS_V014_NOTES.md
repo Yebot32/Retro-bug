@@ -48,3 +48,22 @@
 - NOTE: version still 0.1.3/644 (no version bump yet — consolidation/version step pending).
   Next: Sideloadly install OVER 0.1.3 (do not uninstall), then Tier I live tests:
   FN Skittles + Gumball to controllable gameplay.
+
+## Compat sweep (2026-12-20, build 7220afb / 0.1.3-644, Tier I)
+Harness: build/compat_test.py (launch -> wait -> ASCII screenshot analysis -> fps -> saved per-game log in build/compat-logs/).
+- WORKING: Android KitKat (61 fps, AOT), Blocky Roads (~39 fps), Gumball (~41 fps, input OK).
+- BLACK / fault (last-session log analysis):
+  * Unity JNI fault "0x0 is not a method" in nativeRender/nativeInitGraphics: Among Us,
+    Teeny Titans 2, OREO, Gumball Party. Missing host-Java members (Scanner,
+    Intent.addCategory, Process.setThreadPriority, analytics...).
+  * "no bootstrap for this native surface": Angry Birds (go) (Rovio libABK), Cars (Gameloft),
+    SMB Bounce (PlayN), Tap Tap 4, Wheres My Mickey (Disney).
+  * Slow init, no error yet: Rolling Sky (shader compile, 120 s), SpongeBob.
+  * FN Skittles: HalfBrick stall pre-first-frame; KeyStore "no method" + .tex probing.
+- FIX (89eab77, pushed): JNI lookup misses hand out no-op stub IDs (calls return
+  defaults, constructors return fresh empty object) + miss exception cleared.
+  CI run 50635853347 SUCCESS. IPA: build/ipa-v014-jni-stub/RetroBug-unsigned.ipa
+  (sha256 ce3dd4a8...). NOT YET INSTALLED on iPad (log header still 7220afb as of
+  last check). Next: Sideloadly install, verify header 89eab77, retest the four
+  JNI-fault games + Mighty Micros + long Rolling Sky. Then "no bootstrap" engines
+  and HalfBrick KeyStore.
