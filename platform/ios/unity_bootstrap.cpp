@@ -57,6 +57,8 @@ constexpr char kEditor[] = "android/content/SharedPreferences$Editor";
 constexpr char kMotion[] = "android/view/MotionEvent";
 constexpr char kDisplayManager[] = "android/hardware/display/DisplayManager";
 constexpr char kDisplay[] = "android/view/Display";
+constexpr char kHandlerCallback[] = "android/os/Handler$Callback";
+constexpr char kMessage[] = "android/os/Message";
 constexpr char kFrameCallback[] = "android/view/Choreographer$FrameCallback";
 constexpr char kChoreographer[] = "android/view/Choreographer";
 constexpr char kRunnable[] = "java/lang/Runnable";
@@ -825,6 +827,22 @@ void InstallPreferences(Java& vm) {
 
 void InstallServiceConnection(Java& vm) {
   vm.DefineClass(kBridge, "java/lang/Object");
+  vm.DefineClass(kHandlerCallback, "java/lang/Object");
+  vm.DefineMethod(kHandlerCallback, "handleMessage", "(Landroid/os/Message;)Z", false,
+                  [](Java& j, int self, const auto& args) {
+    const auto handle = j.FieldOf(self, "nativeHandle");
+    if (!handle) return false;
+    const auto cls = j.FindClass(kHandlerCallback);
+    const auto method = j.GetMethodID(cls, "handleMessage", "(Landroid/os/Message;)Z", false);
+    const auto reflected = j.ToReflected(cls, method, false, false);
+    const auto object = j.FindClass("java/lang/Object");
+    const auto params = j.NewArray('L', 1, object, args.at(0));
+    const auto result = j.CallNative(kBridge, kBridgeInvoke, {handle, cls, reflected, params});
+    const bool handled = j.FieldOf(j.ObjectOf(result), "value") != 0;
+    for (auto ref : {params, object, reflected, cls}) j.DeleteLocalRef(ref);
+    j.DeleteLocalRef(result);
+    return handled;
+  });
   vm.DefineClass(kFrameCallback, "java/lang/Object");
   vm.DefineMethod(kFrameCallback, "doFrame", "(J)V", false, [](Java& j, int self, const auto& args) {
     const auto handle = j.FieldOf(self, "nativeHandle");
@@ -845,7 +863,8 @@ void InstallServiceConnection(Java& vm) {
   vm.DefineClass("android/content/ServiceConnection", "java/lang/Object");
   const auto proxy = [](Java& j, Java::Ref requested, std::uint64_t handle) -> Java::Ref {
     const auto name = j.ClassName(j.ObjectOf(requested));
-    if (name != "android/content/ServiceConnection" && name != kRunnable && name != kFrameCallback) return 0;
+    if (name != "android/content/ServiceConnection" && name != kRunnable &&
+        name != kFrameCallback && name != kHandlerCallback) return 0;
     const auto result = j.NewInstance(name);
     j.PutField(j.ObjectOf(result), "nativeHandle", handle);
     return result;
@@ -1004,6 +1023,31 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
                   [](Java& j, int self, const auto& args) {
     PutObject(j, self, "looper", args.at(0));
     PutObject(j, self, "callback", args.at(1));
+    return 0u;
+  });
+  vm.DefineClass(kMessage, "java/lang/Object");
+  vm.DefineField(kMessage, "what", "I", false);
+  vm.DefineMethod(handler, "obtainMessage", "(I)Landroid/os/Message;", false,
+                  [](Java& j, int self, const auto& args) {
+    const auto message = j.NewInstance(kMessage);
+    j.PutField(j.ObjectOf(message), "what", args.at(0));
+    j.PutField(j.ObjectOf(message), "target", self);
+    return message;
+  });
+  vm.DefineMethod(kMessage, "sendToTarget", "()V", false, [](Java& j, int self, const auto&) {
+    // Unity uses this message to initialize frame timing during its first
+    // render. Waiting for the next render to run it would deadlock startup.
+    const auto target = j.FieldOf(self, "target");
+    const auto callback = j.MakeRef(j.FieldOf(target, "callback"));
+    if (callback) {
+      const auto cls = j.GetObjectClass(callback);
+      const auto handle = j.GetMethodID(cls, "handleMessage", "(Landroid/os/Message;)Z", false);
+      const auto message = j.MakeRef(self);
+      if (handle) j.Call('Z', false, callback, 0, handle, {message});
+      j.DeleteLocalRef(message);
+      j.DeleteLocalRef(cls);
+      j.DeleteLocalRef(callback);
+    }
     return 0u;
   });
   vm.DefineMethod(handler, "getLooper", "()Landroid/os/Looper;", false,

@@ -1284,7 +1284,10 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                    std::to_string(quiet_windows * 5) + " s; " +
                    std::to_string(activity - last_host_activity) + " host calls in the last 5 s");
           }
-          if ((quiet_windows == 2 || quiet_windows % 6 == 0) && activity == last_host_activity) {
+          // Background work can keep the host busy while Unity waits forever.
+          // In profiling sessions also capture one snapshot per minute of stalled rendering.
+          if (((quiet_windows == 2 || quiet_windows % 6 == 0) && activity == last_host_activity) ||
+              (s->profile_pc && quiet_windows % 12 == 0)) {
             for (const auto& line : process->StallReport()) s->Log("stall: " + line);
           }
           last_host_activity = activity;
