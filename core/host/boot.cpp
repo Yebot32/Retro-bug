@@ -719,6 +719,44 @@ std::uint32_t Boot::LegacyDlHandle(const std::string& name, const rb::loader::Gu
   return guest;
 }
 
+bool Boot::LoadJavaPlugin(const std::string& lib, std::string* why) {
+  if (!jni_ || !proc_ || lib.empty() || lib.find('/') != std::string::npos) return false;
+  {
+    std::lock_guard lock(plugins_mu_);
+    if (java_plugins_.count(lib)) return true;
+    if (!starting_plugins_.insert(lib).second) {
+      *why = "plugin initialization in progress";
+      return false;
+    }
+  }
+  const bool ok = [&]() {
+    if (!DlOpen(lib, why)) return false;
+    // DlSym also searches unrelated libraries. Only this image's own
+    // JNI_OnLoad is valid here, even if another plugin exports the same name.
+    const auto it = loaded_.find(lib);
+    if (it == loaded_.end() || !it->second || booted_.count(lib)) return true;
+    const auto entry = it->second->FindExport("JNI_OnLoad");
+    if (!entry) return true;
+    rb::exec::RunResult rr{};
+    rb::exec::MachineState last{};
+    jni_->PushFrame();
+    const auto result = proc_->abi().CallGuest(
+        entry->tagged(), {rb::abi::Value32::Ptr(jni_->vm()), rb::abi::Value32::Ptr(0)},
+        rb::abi::Shorty::For("II"), GuestProcess::kInitBudget, &rr, &last);
+    jni_->PopFrame(0);
+    if (rr.reason != rb::exec::StopReason::Returned || result.w() < 0x10001 || result.w() > 0x10008) {
+      *why = "JNI_OnLoad failed for " + lib + ": " + rr.detail;
+      return false;
+    }
+    Live("Java plugin initialized: " + lib);
+    return true;
+  }();
+  std::lock_guard lock(plugins_mu_);
+  starting_plugins_.erase(lib);
+  if (ok) java_plugins_.insert(lib);
+  return ok;
+}
+
 std::uint32_t Boot::DlOpen(const std::string& path, std::string* why) {
   const std::thread::id owner = boot_owner_.load();
   if (owner != std::thread::id{} && owner != std::this_thread::get_id()) {

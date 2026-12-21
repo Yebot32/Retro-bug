@@ -426,6 +426,21 @@ void transpose_lanes() {
         0x1707150513031101ull, 0x1f1e1d1c1b1a1918ull);
 }
 
+void arm_crypto_extension() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // AESE q0,q1 / AESMC q2,q0 / AESIMC q3,q2 / AESD q3,q1 / BX lr
+  const std::uint8_t code[] = {0xb0,0xff,0x02,0x03, 0xb0,0xff,0x80,0x43,
+                               0xb0,0xff,0xc4,0x63, 0xb0,0xff,0x42,0x63, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[6] = in.d[7] = ~0ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK(in.d[0] == 0x6363636363636363ull && in.d[1] == in.d[0]);
+  CHECK(in.d[4] == in.d[0] && in.d[5] == in.d[1]);
+  CHECK(in.d[6] == 0 && in.d[7] == 0);
+}
+
 void table_lookup() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -514,6 +529,7 @@ int main() {
   scalar_saturation_and_sticky_q();
   cached_operands_follow_live_state();
   transpose_lanes();
+  arm_crypto_extension();
   table_lookup();
   half_conversion();
   immediate_right_shifts();

@@ -742,7 +742,7 @@ bool RbIosSession::Boot(std::string* err) {
         if (!self->boot) return false;
         const std::string library = name.starts_with("lib") && name.ends_with(".so") ? name : "lib" + name + ".so";
         std::string why;
-        const bool loaded = self->boot->DlOpen(library, &why) != 0;
+        const bool loaded = self->boot->LoadJavaPlugin(library, &why);
         self->Log("unity: loadLibrary " + library + (loaded ? " loaded" : ": " + why));
         return loaded;
       };

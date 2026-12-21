@@ -39,6 +39,7 @@
 #include <algorithm>
 #include "rb/exec/trace.h"
 
+#include "dynarmic/common/crypto/aes.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
 #include "dynarmic/common/fp/op/FPConvert.h"
@@ -3321,6 +3322,24 @@ bool BlockRunner::Step(const Inst* inst) {
     // (`emit_x64_vector_floating_point.cpp:949-1010`): an unordered pair takes the default NaN, and the
     // equal case is `a & b` for max and `a | b` for min — the signed-zero rule `FpMax`/`FpMin` already
     // encode, so the equal case needs no separate branch here.
+    case Opcode::AESEncryptSingleRound:
+    case Opcode::AESDecryptSingleRound:
+    case Opcode::AESMixColumns:
+    case Opcode::AESInverseMixColumns: {
+      // The ARM frontend already supplies the combined input. Reuse
+      // Dynarmic's portable instruction semantics on non-JIT hosts.
+      namespace aes = Dynarmic::Common::Crypto::AES;
+      V value{};
+      if (!W128(inst, 0, value)) return false;
+      const auto input = AsBits<aes::State>(value);
+      aes::State output{};
+      if (op == Opcode::AESEncryptSingleRound) aes::EncryptSingleRound(output, input);
+      else if (op == Opcode::AESDecryptSingleRound) aes::DecryptSingleRound(output, input);
+      else if (op == Opcode::AESMixColumns) aes::MixColumns(output, input);
+      else aes::InverseMixColumns(output, input);
+      Put(inst, AsBits<V>(output));
+      return true;
+    }
     case Opcode::VectorTable:
       // This IR value groups register snapshots. Its consumer reads them
       // directly, since the full table can be wider than a single V.

@@ -459,6 +459,26 @@ void InstallPlayerCallbacks(Java& vm, const UnityBootstrap::JavaServices& servic
     if (shutdown) shutdown();
     return 0u;
   });
+  vm.DefineClass("java/lang/UnsatisfiedLinkError", "java/lang/Error");
+  for (bool absolute : {false, true}) {
+    vm.DefineMethod("java/lang/System", absolute ? "load" : "loadLibrary", "(Ljava/lang/String;)V", true,
+                    [absolute, load = services.load_library](Java& j, int, const auto& args) {
+      auto name = j.StringOf(j.ObjectOf(args.at(0)));
+      // Resolve only the basename inside the APK through the guest loader.
+      // Never pass the guest path to the native iOS dynamic loader.
+      if (absolute && name.starts_with(u"/")) name.erase(0, name.rfind(u'/') + 1);
+      const bool valid = !name.empty() && name != u"." && name != u".." &&
+          (!absolute || (name.starts_with(u"lib") && name.ends_with(u".so"))) &&
+          name.find_first_not_of(u"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
+              std::u16string::npos;
+      if (!valid || !load || !load(std::string(name.begin(), name.end()))) {
+        const auto error = j.FindClass("java/lang/UnsatisfiedLinkError");
+        j.ThrowNew(error, "Could not load Android plugin from APK");
+        j.DeleteLocalRef(error);
+      }
+      return 0u;
+    });
+  }
   vm.DefineMethod(kPlayer, "loadLibrary", "(Ljava/lang/String;)Z", false,
                   [load = services.load_library, log = services.log](Java& j, int, const auto& args) {
     const auto name = j.StringOf(j.ObjectOf(args.at(0)));

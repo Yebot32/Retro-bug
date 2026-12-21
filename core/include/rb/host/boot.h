@@ -128,6 +128,8 @@ class Boot {
 
   /// The guest dlopen/android_dlopen_ext answer: a handle for a library this runtime can provide (the
   /// game's own from assets/rb32/, loaded with its DT_NEEDED and constructed), or 0 with `why`.
+  /// Java System.load adds the module's own JNI_OnLoad step to dlopen.
+  bool LoadJavaPlugin(const std::string& lib, std::string* why);
   std::uint32_t DlOpen(const std::string& path, std::string* why);
   /// The guest dlsym answer for a handle DlOpen gave out (or RTLD_DEFAULT/NEXT), then host answers.
   std::optional<std::uint32_t> DlSym(std::uint32_t handle, const std::string& name);
@@ -185,6 +187,8 @@ class Boot {
   std::map<std::string, rb::runtime::InboundTarget> native_targets_;
   std::map<std::string, const rb::loader::GuestModule*> loaded_;
   std::set<std::string> booted_;
+  std::mutex plugins_mu_;
+  std::set<std::string> java_plugins_, starting_plugins_;
   /// Where this APK's 32-bit libraries live, decided once from the zip: the repack layout's
   /// `assets/rb32/` or a stock APK's `lib/armeabi-v7a/` (its `lib/armeabi/` only when v7a is absent,
   /// which is what the platform would load). Empty until the first boot reads the APK.
