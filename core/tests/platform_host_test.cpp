@@ -118,6 +118,10 @@ void Clocks() {
 
 void ProcessFacts() {
   const rb::platform::Uts uts = rb::platform::LinuxUts();
+  const auto* wire = reinterpret_cast<const char*>(&uts);
+  Check(sizeof(uts) == 390 && std::strcmp(wire + 130, uts.release) == 0 &&
+            std::strcmp(wire + 260, "armv7l") == 0 && wire[389] == 0,
+        "Linux uname field offsets and size match the Android guest ABI");
   Check(std::strcmp(uts.sysname, "Linux") == 0, std::string{"uts.sysname is Linux, not "} + uts.sysname);
   Check(std::strcmp(uts.machine, "armv7l") == 0,
         std::string{"uts.machine is armv7l, not "} + uts.machine);
