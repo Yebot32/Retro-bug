@@ -757,7 +757,7 @@ bool RbIosSession::Boot(std::string* err) {
     // The first Java calls of a session are named in full: a title whose own Java does not run here can
     // only be driven by knowing which calls it makes, and the failures alone do not say what it asked
     // for before it failed.
-    java->set_call_trace_budget(400);
+    java->set_call_trace_budget(self->profile_pc ? 1600 : 400);
     return java;
   };
   cfg.resolve_host = [self](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
@@ -1315,6 +1315,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
     const auto start_time = std::chrono::steady_clock::now();
     rb::platform::ios::EglShim& egl = rb::platform::ios::EglShim::Instance();
     std::string why;
+    std::thread timing;
     try {
       static std::atomic<bool> probed{false};
       if (!probed.exchange(true)) ProbeWindowMemory(s);
@@ -1356,6 +1357,27 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
         return;
       }
       s->Log("started: " + std::to_string(s->width) + "x" + std::to_string(s->height));
+      // Unity can wait on a HandlerThread from inside its first nativeRender.
+      // Use the runtime's host-thread adoption path for that looper only.
+      if (s->unity && s->unity_tasks && s->java) {
+        timing = std::thread([s] {
+          try {
+            while (s->running.load()) {
+              std::string error;
+              if (s->want_run.load() &&
+                  !rb::platform::ios::UnityBootstrap::RunJavaTasks(*s->java, s->unity_tasks, &error, true)) {
+                s->Fail(error);
+                s->running.store(false);
+                break;
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+          } catch (...) {
+            s->Fail("Unity timing callback failed");
+            s->running.store(false);
+          }
+        });
+      }
       bool app_paused = false;
       std::vector<RbIosSession::Touch> queued;
       while (s->running.load()) {
@@ -1482,6 +1504,8 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
     } catch (...) {
       s->Fail("host exception of an unknown type");
     }
+    s->running.store(false);
+    if (timing.joinable()) timing.join();
     // Clean exits and reported guest errors are distinguishable from a host crash or kill.
     if (s->engine == 1) ::remove((s->session_dir + "/aot-attempt").c_str());
     if (s->engine == 2) ::remove((s->session_dir + "/jit-attempt").c_str());

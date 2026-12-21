@@ -24,11 +24,11 @@
 namespace rb::platform::ios {
 struct UnityJavaTasks {
   using Clock = std::chrono::steady_clock;
-  struct Task { int handler, runnable; Clock::time_point due; };
+  struct Task { int handler, runnable; Clock::time_point due; bool timing; };
   std::mutex mutex;
   std::deque<Task> pending;
 
-  bool Post(int handler, int runnable, std::int64_t delay) {
+  bool Post(int handler, int runnable, std::int64_t delay, bool timing = false) {
     if (runnable == 0) return false;
     std::lock_guard<std::mutex> lock(mutex);
     if (pending.size() >= 1024) return false;
@@ -38,7 +38,7 @@ struct UnityJavaTasks {
     const auto due = now + std::chrono::milliseconds(std::clamp<std::int64_t>(delay, 0, max));
     const auto position = std::upper_bound(pending.begin(), pending.end(), due,
                                            [](auto time, const Task& task) { return time < task.due; });
-    pending.insert(position, {handler, runnable, due});
+    pending.insert(position, {handler, runnable, due, timing});
     return true;
   }
 };
@@ -962,7 +962,7 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
                     [main](Java& j, int, const auto&) { return j.MakeRef(main); });
   }
   // Unity waits for its timing handler during nativeRender. Model a distinct
-  // looper and execute its initial work inline through the nested JNI bridge.
+  // looper whose callbacks can run while the render thread is waiting.
   constexpr char worker[] = "android/os/HandlerThread";
   vm.DefineClass("java/lang/Thread", "java/lang/Object");
   vm.DefineClass(worker, "java/lang/Thread");
@@ -1002,7 +1002,7 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
                             : "(Landroid/view/Choreographer$FrameCallback;)V", false,
                     [tasks, delayed](Java& j, int self, const auto& args) {
       const auto delay = delayed ? static_cast<std::int64_t>(args.at(1)) : 0;
-      tasks->Post(self, j.ObjectOf(args.at(0)), std::max<std::int64_t>(1, delay));
+      tasks->Post(self, j.ObjectOf(args.at(0)), std::max<std::int64_t>(16, delay), true);
       return 0u;
     });
   }
@@ -1053,18 +1053,13 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
   vm.DefineMethod(handler, "getLooper", "()Landroid/os/Looper;", false,
                   [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "looper")); });
   vm.DefineMethod(handler, "post", "(Ljava/lang/Runnable;)Z", false, [tasks](Java& j, int self, const auto& args) {
-    if (j.FieldOf(j.FieldOf(self, "looper"), "worker") && args.at(0)) {
-      const auto cls = j.GetObjectClass(args.at(0));
-      const auto run = j.GetMethodID(cls, "run", "()V", false);
-      j.DeleteLocalRef(cls);
-      if (run) j.Call('V', false, args.at(0), 0, run, {});
-      return run != 0;
-    }
-    return tasks->Post(self, j.ObjectOf(args.at(0)), 0);
+    const bool timing = j.FieldOf(j.FieldOf(self, "looper"), "worker") != 0;
+    return tasks->Post(self, j.ObjectOf(args.at(0)), 0, timing);
   });
   vm.DefineMethod(handler, "postDelayed", "(Ljava/lang/Runnable;J)Z", false,
                   [tasks](Java& j, int self, const auto& args) {
-    return tasks->Post(self, j.ObjectOf(args.at(0)), static_cast<std::int64_t>(args.at(1)));
+    const bool timing = j.FieldOf(j.FieldOf(self, "looper"), "worker") != 0;
+    return tasks->Post(self, j.ObjectOf(args.at(0)), static_cast<std::int64_t>(args.at(1)), timing);
   });
   vm.DefineMethod(handler, "removeCallbacks", "(Ljava/lang/Runnable;)V", false,
                   [tasks](Java& j, int self, const auto& args) {
@@ -1241,15 +1236,17 @@ UnityBootstrap::UnityBootstrap(host::Boot& boot, java::TableJava& java, std::sha
     : boot_(boot), java_(java), tasks_(std::move(tasks)) {}
 
 bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
-                                  std::string* why) {
+                                  std::string* why, bool timing) {
   if (!tasks) return true;
   for (unsigned i = 0; i < 32; ++i) {
     int runnable;
     {
       std::lock_guard<std::mutex> lock(tasks->mutex);
-      if (tasks->pending.empty() || tasks->pending.front().due > UnityJavaTasks::Clock::now()) break;
-      runnable = tasks->pending.front().runnable;
-      tasks->pending.pop_front();
+      const auto it = std::find_if(tasks->pending.begin(), tasks->pending.end(),
+                                   [timing](const auto& task) { return task.timing == timing; });
+      if (it == tasks->pending.end() || it->due > UnityJavaTasks::Clock::now()) break;
+      runnable = it->runnable;
+      tasks->pending.erase(it);
     }
     java.PushLocalFrame(8);
     const auto object = java.MakeRef(runnable);

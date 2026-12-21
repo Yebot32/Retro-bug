@@ -35,7 +35,7 @@ class UnityBootstrap {
   static std::shared_ptr<UnityJavaTasks> InstallJava(java::TableJava& java, const std::string& apk,
       const ApkIdentity& identity, const JavaServices& services = {});
   static bool RunJavaTasks(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
-                           std::string* why);
+                           std::string* why, bool timing = false);
   UnityBootstrap(host::Boot& boot, java::TableJava& java, std::shared_ptr<UnityJavaTasks> tasks = {});
   ~UnityBootstrap();
   bool Start(const std::string& apk, std::string* why);

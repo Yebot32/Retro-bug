@@ -868,7 +868,11 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(queue != 0);
   const auto worker_init = j.GetMethodID(handler_class, "<init>", "(Landroid/os/Looper;)V", false);
   const auto background = j.NewObject(handler_class, worker_init, {queue});
-  CHECK(invoke('Z', background, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 2);
+  CHECK(invoke('Z', background, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1);
+  CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why), why);
+  CHECK(runs == 1);
+  CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why, true), why);
+  CHECK(runs == 2);
   CHECK(invoke('Z', thread, "quitSafely", "()Z") == 1);
   CHECK(invoke('L', thread, "getLooper", "()Landroid/os/Looper;") == 0);
 }
