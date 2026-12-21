@@ -426,6 +426,24 @@ void transpose_lanes() {
         0x1707150513031101ull, 0x1f1e1d1c1b1a1918ull);
 }
 
+void table_lookup() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VTBL.8 d0,{d2-d5},d1 / VTBX.8 d6,{d2},d1 / BX lr.
+  const std::uint8_t code[] = {0xb2, 0xff, 0x01, 0x0b, 0xb2, 0xff, 0x41, 0x68, 0x70, 0x47};
+  exec::MachineState in{};
+  in.d[1] = 0xff201f1810080700ull;
+  in.d[2] = 0x0807060504030201ull;
+  in.d[3] = 0x100f0e0d0c0b0a09ull;
+  in.d[4] = 0x1817161514131211ull;
+  in.d[5] = 0x201f1e1d1c1b1a19ull;
+  in.d[6] = 0x8877665544332211ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK_CTX(in.d[0] == 0x0000201911090801ull, Hex64(in.d[0]));
+  CHECK_CTX(in.d[6] == 0x8877665544330801ull, Hex64(in.d[6]));
+}
+
 void half_conversion() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -496,6 +514,7 @@ int main() {
   scalar_saturation_and_sticky_q();
   cached_operands_follow_live_state();
   transpose_lanes();
+  table_lookup();
   half_conversion();
   immediate_right_shifts();
   reciprocal_square_root();

@@ -3321,6 +3321,30 @@ bool BlockRunner::Step(const Inst* inst) {
     // (`emit_x64_vector_floating_point.cpp:949-1010`): an unordered pair takes the default NaN, and the
     // equal case is `a & b` for max and `a | b` for min — the signed-zero rule `FpMax`/`FpMin` already
     // encode, so the equal case needs no separate branch here.
+    case Opcode::VectorTable:
+      // This IR value groups register snapshots. Its consumer reads them
+      // directly, since the full table can be wider than a single V.
+      return true;
+    case Opcode::VectorTableLookup64: {
+      std::uint64_t result = 0, indices = 0;
+      if (!W64(inst, 0, result) || !W64(inst, 2, indices)) return false;
+      const auto* table = inst->GetArg(1).GetInst();
+      if (!table || table->GetOpcode() != Opcode::VectorTable) return false;
+      V rows[4]{};
+      unsigned count = 0;
+      for (; count < 4 && !table->GetArg(count).IsEmpty(); ++count) {
+        if (!Read(table->GetArg(count), rows[count])) return false;
+      }
+      // VTBL defaults to zero. VTBX retains the destination byte on a miss.
+      for (unsigned lane = 0; lane < 8; ++lane) {
+        const auto index = static_cast<std::uint8_t>(indices >> (lane * 8));
+        if (index >= count * 8) continue;
+        const auto byte = (rows[index / 8].lo >> (8 * (index % 8))) & 0xffu;
+        result = (result & ~(0xffull << (8 * lane))) | (byte << (8 * lane));
+      }
+      Put(inst, V{result, 0});
+      return true;
+    }
     case Opcode::FPVectorFromHalf32:
     case Opcode::FPVectorToHalf32: {
       // ARMv7 VCVT moves four lanes between one D and one Q register.
