@@ -1,4 +1,4 @@
-// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 #include "unity_bootstrap.h"
 
 #include <algorithm>

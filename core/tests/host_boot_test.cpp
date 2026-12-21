@@ -1,4 +1,4 @@
-// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // `rb::host::Boot` (S1): the in-process boot the Android app and the iOS shell share, run on a real APK
 // written by the test. Rows:
