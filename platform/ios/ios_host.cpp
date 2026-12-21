@@ -987,7 +987,32 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     return true;
   });
   AddSpecial("dlclose", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
-  AddSpecial("dladdr", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
+  AddSpecial("dladdr", [this](exec::MachineState& s, std::string*) {
+    // Android Dl_info contains four guest pointers. IL2CPP reads the ELF
+    // headers via dli_fbase even when the address has no public symbol.
+    const auto address = s.r[0];
+    const auto output = s.r[1];
+    s.r[0] = 0;
+    if (!output) return true;
+    for (const auto& module : p_.modules()) {
+      if (!module || address < module->base || address - module->base >= module->extent) continue;
+      const auto name = GuestString(module->path.empty() ? module->soname : module->path);
+      if (!name) break;
+      std::uint32_t info[4] = {name, module->base, 0, 0};
+      for (const auto& sym : module->exports) {
+        if (!sym.defined || sym.name.empty()) continue;
+        const auto start = sym.thumb ? sym.value & ~1u : sym.value;
+        const auto pc = sym.thumb ? address & ~1u : address;
+        if (pc < start || (pc != start && pc - start >= sym.size)) continue;
+        info[2] = GuestString(sym.name);
+        if (info[2]) info[3] = sym.value;
+        break;
+      }
+      if (p_.memory().Write(output, info, sizeof info)) s.r[0] = 1;
+      break;
+    }
+    return true;
+  });
   AddSpecial("dlerror", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
   AddSpecial("dl_unwind_find_exidx", [this](exec::MachineState& s, std::string* why) {
     // `_Unwind_Ptr dl_unwind_find_exidx(_Unwind_Ptr pc, int* pcount)`: the module whose range holds pc
