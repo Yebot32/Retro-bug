@@ -1,4 +1,4 @@
-// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
 // `rb::host::Boot` (S1): the in-process boot the Android app and the iOS shell share, run on a real APK
 // written by the test. Rows:
@@ -472,6 +472,21 @@ void unity_can_cache_its_player_callbacks_and_power_methods() {
   const auto activity = java.NewInstance("com/unity3d/player/UnityPlayerActivity");
   const auto system = java.GetMethodID(context_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", false);
   const auto manager = java.Call('L', false, activity, 0, system, {power});
+  {
+    const auto sys = java.FindClass("java/lang/System");
+    const auto hash = java.GetMethodID(sys, "identityHashCode", "(Ljava/lang/Object;)I", true);
+    CHECK(hash != 0);
+    const auto alias = java.NewGlobalRef(activity);
+    const auto id = java.Call('I', true, sys, 0, hash, {activity});
+    CHECK(id && id == java.Call('I', true, sys, 0, hash, {alias}));
+    CHECK(java.Call('I', true, sys, 0, hash, {0}) == 0);
+    java.DeleteGlobalRef(alias);
+    const auto field = java.GetFieldID(context_class, "VIBRATOR_SERVICE", "Ljava/lang/String;", true);
+    const auto key = java.GetField('L', true, context_class, field);
+    const auto vibrator = java.Call('L', false, activity, 0, system, {key});
+    const auto has = java.GetMethodID(java.GetObjectClass(vibrator), "hasVibrator", "()Z", false);
+    CHECK(vibrator && has && java.Call('Z', false, vibrator, 0, has, {}) == 0);
+  }
   const auto wake = java.GetMethodID(java.GetObjectClass(manager), "newWakeLock",
                                     "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;", false);
   const auto lock = java.Call('L', false, manager, 0, wake, {1, java.NewString(u"fixture")});
@@ -831,7 +846,10 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   });
   invoke('V', j.Call('L', true, helper, 0, wide, {42, run_cls}), "run", "()V");
   invoke('V', j.Call('L', true, helper, 0, wide, {0x10000002aull, run_cls}), "run", "()V");
-  CHECK(callbacks == 4);
+  const auto wide_many = j.GetMethodID(helper, "newProxyInstance", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(wide_many != 0);
+  invoke('V', j.Call('L', true, helper, 0, wide_many, {0x10000002aull, interfaces}), "run", "()V");
+  CHECK(callbacks == 5);
   j.set_native_invoker({});
   const auto handler = j.NewObject(handler_class, j.GetMethodID(handler_class, "<init>", "()V", false), {});
   CHECK(invoke('Z', handler, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 0);

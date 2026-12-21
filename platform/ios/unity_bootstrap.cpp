@@ -1,4 +1,4 @@
-// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 #include "unity_bootstrap.h"
 
 #include <algorithm>
@@ -478,6 +478,21 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
   const auto power_class = vm.FindClass(manager);
   vm.SetField('I', true, power_class, vm.GetFieldID(power_class, "FULL_WAKE_LOCK", "I", true), 0x1a);
   vm.DeleteLocalRef(power_class);
+  const auto string_constant = [&](const char* owner, const char* key, const char16_t* value) {
+    vm.DefineField(owner, key, "Ljava/lang/String;", true);
+    const auto klass = vm.FindClass(owner);
+    const auto text = vm.NewString(value);
+    vm.SetField('L', true, klass, vm.GetFieldID(klass, key, "Ljava/lang/String;", true), text);
+    vm.DeleteLocalRef(text);
+    vm.DeleteLocalRef(klass);
+  };
+  string_constant(context, "VIBRATOR_SERVICE", u"vibrator");
+  string_constant("android/provider/Settings$Secure", "ANDROID_ID", u"android_id");
+  vm.DefineClass("android/os/Vibrator", "java/lang/Object");
+  vm.DefineMethod("android/os/Vibrator", "hasVibrator", "()Z", false,
+                  [](Java&, int, const auto&) { return 0u; });
+  vm.DefineMethod("java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I", true,
+                  [](Java& j, int, const auto& args) { return static_cast<std::uint32_t>(j.ObjectOf(args.at(0))); });
   vm.DefineField(context, "POWER_SERVICE", "Ljava/lang/String;", true);
   vm.DefineField(context, "MODE_PRIVATE", "I", true);  // Android's value is zero.
   vm.DefineField(context, "BIND_AUTO_CREATE", "I", true);
@@ -623,6 +638,7 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
   vm.DefineMethod(context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", false,
                   [](Java& j, int, const auto& args) {
     const auto service = j.StringOf(j.ObjectOf(args.at(0)));
+    if (service == u"vibrator") return j.NewInstance("android/os/Vibrator");
     if (service == u"power") return j.NewInstance("android/os/PowerManager");
     if (service == u"display") return j.NewInstance(kDisplayManager);
     if (service == u"window") return j.NewInstance("android/view/WindowManager");
@@ -819,10 +835,21 @@ void InstallServiceConnection(Java& vm) {
   // Android services are unavailable. Unity can still create its ServiceConnection before bindService returns false.
   // ReflectionHelper dispatches by name. Preserve the descriptor as well as
   // the handle, since even small values can belong to a long-signature proxy.
-  vm.DefineMethod(kReflection, "newProxyInstance", "(JLjava/lang/Class;)Ljava/lang/Object;", true,
-                  [proxy](Java& j, int, const auto& args) {
-    const auto ref = proxy(j, args.at(1), args.at(0));
+  const auto wide_proxy = [proxy](Java& j, Java::Ref cls, std::uint64_t handle) {
+    const auto ref = proxy(j, cls, handle);
     if (ref) j.PutField(j.ObjectOf(ref), "unityProxy", 2);
+    return ref;
+  };
+  vm.DefineMethod(kReflection, "newProxyInstance", "(JLjava/lang/Class;)Ljava/lang/Object;", true,
+                  [wide_proxy](Java& j, int, const auto& args) {
+    return wide_proxy(j, args.at(1), args.at(0));
+  });
+  vm.DefineMethod(kReflection, "newProxyInstance", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true,
+                  [wide_proxy](Java& j, int, const auto& args) -> Java::Ref {
+    if (j.GetArrayLength(args.at(1)) != 1) return 0;
+    const auto cls = j.GetObjectArrayElement(args.at(1), 0);
+    const auto ref = wide_proxy(j, cls, args.at(0));
+    j.DeleteLocalRef(cls);
     return ref;
   });
   const auto unity_proxy = [proxy](Java& j, Java::Ref cls, std::uint64_t handle) {
