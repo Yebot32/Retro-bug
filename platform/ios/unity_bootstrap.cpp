@@ -57,6 +57,7 @@ constexpr char kEditor[] = "android/content/SharedPreferences$Editor";
 constexpr char kMotion[] = "android/view/MotionEvent";
 constexpr char kDisplayManager[] = "android/hardware/display/DisplayManager";
 constexpr char kDisplay[] = "android/view/Display";
+constexpr char kTimingProxy[] = "rb/TimingProxy";
 constexpr char kHandlerCallback[] = "android/os/Handler$Callback";
 constexpr char kMessage[] = "android/os/Message";
 constexpr char kFrameCallback[] = "android/view/Choreographer$FrameCallback";
@@ -825,11 +826,10 @@ void InstallPreferences(Java& vm) {
   vm.DefineMethod(kEditor, "apply", "()V", false, commit);
 }
 
-void InstallServiceConnection(Java& vm) {
+void InstallServiceConnection(Java& vm, const UnityBootstrap::JavaServices& services) {
   vm.DefineClass(kBridge, "java/lang/Object");
   vm.DefineClass(kHandlerCallback, "java/lang/Object");
-  vm.DefineMethod(kHandlerCallback, "handleMessage", "(Landroid/os/Message;)Z", false,
-                  [](Java& j, int self, const auto& args) {
+  const auto dispatch_message = [](Java& j, int self, const auto& args) {
     const auto handle = j.FieldOf(self, "nativeHandle");
     if (!handle) return false;
     const auto cls = j.FindClass(kHandlerCallback);
@@ -842,8 +842,13 @@ void InstallServiceConnection(Java& vm) {
     for (auto ref : {params, object, reflected, cls}) j.DeleteLocalRef(ref);
     j.DeleteLocalRef(result);
     return handled;
-  });
+  };
   vm.DefineClass(kFrameCallback, "java/lang/Object");
+  // The same native proxy can receive Handler messages and frame ticks.
+  vm.DefineClass(kTimingProxy, kFrameCallback);
+  for (const auto* type : {kTimingProxy, kHandlerCallback}) {
+    vm.DefineMethod(type, "handleMessage", "(Landroid/os/Message;)Z", false, dispatch_message);
+  }
   vm.DefineMethod(kFrameCallback, "doFrame", "(J)V", false, [](Java& j, int self, const auto& args) {
     const auto handle = j.FieldOf(self, "nativeHandle");
     if (!handle) return 0u;
@@ -909,7 +914,23 @@ void InstallServiceConnection(Java& vm) {
   vm.DefineMethod(kBridge, "newInterfaceProxy", "(JLjava/lang/Class;)Ljava/lang/Object;", true,
                   [proxy](Java& j, int, const auto& args) { return proxy(j, args.at(1), args.at(0)); });
   vm.DefineMethod(kBridge, "newInterfaceProxy", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true,
-                  [proxy](Java& j, int, const auto& args) -> Java::Ref {
+                  [proxy, log = services.log](Java& j, int, const auto& args) -> Java::Ref {
+    if (j.GetArrayLength(args.at(1)) == 2) {
+      const auto a = j.GetObjectArrayElement(args.at(1), 0);
+      const auto b = j.GetObjectArrayElement(args.at(1), 1);
+      const auto first = j.ClassName(j.ObjectOf(a));
+      const auto second = j.ClassName(j.ObjectOf(b));
+      if (log) log("Unity proxy interfaces: " + first + ", " + second);
+      j.DeleteLocalRef(a);
+      j.DeleteLocalRef(b);
+      if ((first == kFrameCallback && second == kHandlerCallback) ||
+          (second == kFrameCallback && first == kHandlerCallback)) {
+        const auto result = j.NewInstance(kTimingProxy);
+        j.PutField(j.ObjectOf(result), "nativeHandle", args.at(0));
+        return result;
+      }
+      return 0;
+    }
     if (j.GetArrayLength(args.at(1)) != 1) return 0;
     const auto requested = j.GetObjectArrayElement(args.at(1), 0);
     const auto result = proxy(j, requested, args.at(0));
@@ -1034,9 +1055,7 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
     j.PutField(j.ObjectOf(message), "target", self);
     return message;
   });
-  vm.DefineMethod(kMessage, "sendToTarget", "()V", false, [](Java& j, int self, const auto&) {
-    // Unity uses this message to initialize frame timing during its first
-    // render. Waiting for the next render to run it would deadlock startup.
+  const auto deliver = [](Java& j, int self, const auto&) {
     const auto target = j.FieldOf(self, "target");
     const auto callback = j.MakeRef(j.FieldOf(target, "callback"));
     if (callback) {
@@ -1049,6 +1068,16 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
       j.DeleteLocalRef(callback);
     }
     return 0u;
+  };
+  vm.DefineMethod(kMessage, "run", "()V", false, deliver);
+  vm.DefineMethod(kMessage, "sendToTarget", "()V", false, [tasks, deliver](Java& j, int self, const auto& args) {
+    const auto target = j.FieldOf(self, "target");
+    if (j.FieldOf(j.FieldOf(target, "looper"), "worker")) {
+      // The sender still owns its mutex. Deliver only on the timing looper.
+      tasks->Post(target, self, 0, true);
+      return 0u;
+    }
+    return deliver(j, self, args);
   });
   vm.DefineMethod(handler, "getLooper", "()Landroid/os/Looper;", false,
                   [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "looper")); });
@@ -1216,7 +1245,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallPlayerCallbacks(java, services);
   InstallSystemServices(java, services);
   InstallPreferences(java);
-  InstallServiceConnection(java);
+  InstallServiceConnection(java, services);
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
   InstallMotionEvent(java);
@@ -1251,7 +1280,7 @@ bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<U
     java.PushLocalFrame(8);
     const auto object = java.MakeRef(runnable);
     const auto type = java.GetObjectClass(object);
-    if (java.ObjectClassName(runnable) == kFrameCallback) {
+    if (const auto name = java.ObjectClassName(runnable); name == kFrameCallback || name == kTimingProxy) {
       const auto frame = java.GetMethodID(type, "doFrame", "(J)V", false);
       const auto now = UnityJavaTasks::Clock::now().time_since_epoch();
       const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();

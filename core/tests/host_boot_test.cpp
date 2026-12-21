@@ -873,6 +873,29 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(runs == 1);
   CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why, true), why);
   CHECK(runs == 2);
+  {
+    const auto proxy_class = j.FindClass("bitter/jnibridge/JNIBridge");
+    const auto create = j.GetMethodID(proxy_class, "newInterfaceProxy", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true);
+    const auto classes = j.NewArray('L', 2, class_cls, j.FindClass("android/os/Handler$Callback"));
+    j.SetObjectArrayElement(classes, 1, j.FindClass("android/view/Choreographer$FrameCallback"));
+    const auto both = j.Call('L', true, proxy_class, 0, create, {71, classes});
+    CHECK(both && j.GetMethodID(j.GetObjectClass(both), "doFrame", "(J)V", false));
+    const auto make = j.GetMethodID(handler_class, "<init>", "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", false);
+    const auto target = j.NewObject(handler_class, make, {queue, both});
+    const auto msg = invoke('L', target, "obtainMessage", "(I)Landroid/os/Message;", {9});
+    int delivered = 0;
+    j.set_native_invoker([&](const auto&, auto, const auto& args, auto*) {
+      CHECK(args.size() == 4 && args[0] == 71);
+      CHECK(j.IsSameObject(j.GetObjectArrayElement(args.at(3), 0), msg));
+      ++delivered;
+      return 0u;
+    });
+    invoke('V', msg, "sendToTarget", "()V");
+    CHECK(delivered == 0);
+    CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why, true), why);
+    CHECK(delivered == 1);
+    j.set_native_invoker({});
+  }
   CHECK(invoke('Z', thread, "quitSafely", "()Z") == 1);
   CHECK(invoke('L', thread, "getLooper", "()Landroid/os/Looper;") == 0);
 }
