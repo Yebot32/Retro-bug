@@ -860,6 +860,17 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   invoke('V', handler, "removeCallbacks", "(Ljava/lang/Runnable;)V", {runnable});
   CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why), why);
   CHECK(runs == 1);
+  const auto worker = j.FindClass("android/os/HandlerThread");
+  const auto thread = j.NewObject(worker, j.GetMethodID(worker, "<init>", "(Ljava/lang/String;)V", false),
+                                  {j.NewString(u"UnityChoreographer")});
+  invoke('V', thread, "start", "()V");
+  const auto queue = invoke('L', thread, "getLooper", "()Landroid/os/Looper;");
+  CHECK(queue != 0);
+  const auto worker_init = j.GetMethodID(handler_class, "<init>", "(Landroid/os/Looper;)V", false);
+  const auto background = j.NewObject(handler_class, worker_init, {queue});
+  CHECK(invoke('Z', background, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 2);
+  CHECK(invoke('Z', thread, "quitSafely", "()Z") == 1);
+  CHECK(invoke('L', thread, "getLooper", "()Landroid/os/Looper;") == 0);
 }
 
 void java_exceptions_are_isolated_by_thread() {

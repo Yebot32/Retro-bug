@@ -57,6 +57,8 @@ constexpr char kEditor[] = "android/content/SharedPreferences$Editor";
 constexpr char kMotion[] = "android/view/MotionEvent";
 constexpr char kDisplayManager[] = "android/hardware/display/DisplayManager";
 constexpr char kDisplay[] = "android/view/Display";
+constexpr char kFrameCallback[] = "android/view/Choreographer$FrameCallback";
+constexpr char kChoreographer[] = "android/view/Choreographer";
 constexpr char kRunnable[] = "java/lang/Runnable";
 constexpr char kBridge[] = "bitter/jnibridge/JNIBridge";
 constexpr char kReflection[] = "com/unity3d/player/ReflectionHelper";
@@ -823,11 +825,27 @@ void InstallPreferences(Java& vm) {
 
 void InstallServiceConnection(Java& vm) {
   vm.DefineClass(kBridge, "java/lang/Object");
+  vm.DefineClass(kFrameCallback, "java/lang/Object");
+  vm.DefineMethod(kFrameCallback, "doFrame", "(J)V", false, [](Java& j, int self, const auto& args) {
+    const auto handle = j.FieldOf(self, "nativeHandle");
+    if (!handle) return 0u;
+    const auto cls = j.FindClass(kFrameCallback);
+    const auto method = j.GetMethodID(cls, "doFrame", "(J)V", false);
+    const auto reflected = j.ToReflected(cls, method, false, false);
+    const auto time = j.NewInstance("java/lang/Long");
+    j.PutField(j.ObjectOf(time), "value", args.at(0));
+    const auto object = j.FindClass("java/lang/Object");
+    const auto params = j.NewArray('L', 1, object, time);
+    const auto result = j.CallNative(kBridge, kBridgeInvoke, {handle, cls, reflected, params});
+    for (auto ref : {params, object, time, reflected, cls}) j.DeleteLocalRef(ref);
+    j.DeleteLocalRef(result);
+    return 0u;
+  });
   vm.DefineClass(kRunnable, "java/lang/Object");
   vm.DefineClass("android/content/ServiceConnection", "java/lang/Object");
   const auto proxy = [](Java& j, Java::Ref requested, std::uint64_t handle) -> Java::Ref {
     const auto name = j.ClassName(j.ObjectOf(requested));
-    if (name != "android/content/ServiceConnection" && name != kRunnable) return 0;
+    if (name != "android/content/ServiceConnection" && name != kRunnable && name != kFrameCallback) return 0;
     const auto result = j.NewInstance(name);
     j.PutField(j.ObjectOf(result), "nativeHandle", handle);
     return result;
@@ -924,6 +942,58 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
     vm.DefineMethod(looper, method, "()Landroid/os/Looper;", true,
                     [main](Java& j, int, const auto&) { return j.MakeRef(main); });
   }
+  // Unity waits for its timing handler during nativeRender. Model a distinct
+  // looper and execute its initial work inline through the nested JNI bridge.
+  constexpr char worker[] = "android/os/HandlerThread";
+  vm.DefineClass("java/lang/Thread", "java/lang/Object");
+  vm.DefineClass(worker, "java/lang/Thread");
+  for (const auto* sig : {"(Ljava/lang/String;)V", "(Ljava/lang/String;I)V"}) {
+    vm.DefineMethod(worker, "<init>", sig, false, [](Java& j, int self, const auto& args) {
+      PutObject(j, self, "name", args.at(0));
+      return 0u;
+    });
+  }
+  vm.DefineMethod("java/lang/Thread", "start", "()V", false, [](Java& j, int self, const auto&) {
+    if (j.ObjectClassName(self) == "android/os/HandlerThread" && !j.FieldOf(self, "looper")) {
+      const auto ref = j.NewInstance("android/os/Looper");
+      j.PutField(j.ObjectOf(ref), "worker", 1);
+      PutObject(j, self, "looper", ref);
+      j.DeleteLocalRef(ref);
+    }
+    return 0u;
+  });
+  vm.DefineMethod(worker, "getLooper", "()Landroid/os/Looper;", false,
+                  [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "looper")); });
+  for (const auto* name : {"quit", "quitSafely"}) {
+    vm.DefineMethod(worker, name, "()Z", false, [](Java& j, int self, const auto&) {
+      const bool active = j.FieldOf(self, "looper") != 0;
+      j.PutField(self, "looper", 0);
+      return active;
+    });
+  }
+  vm.DefineClass(kChoreographer, "java/lang/Object");
+  const auto timing = vm.NewInstance(kChoreographer);
+  const auto clock = vm.ObjectOf(timing);
+  vm.DeleteLocalRef(timing);
+  vm.DefineMethod(kChoreographer, "getInstance", "()Landroid/view/Choreographer;", true,
+                  [clock](Java& j, int, const auto&) { return j.MakeRef(clock); });
+  for (const auto delayed : {false, true}) {
+    vm.DefineMethod(kChoreographer, delayed ? "postFrameCallbackDelayed" : "postFrameCallback",
+                    delayed ? "(Landroid/view/Choreographer$FrameCallback;J)V"
+                            : "(Landroid/view/Choreographer$FrameCallback;)V", false,
+                    [tasks, delayed](Java& j, int self, const auto& args) {
+      const auto delay = delayed ? static_cast<std::int64_t>(args.at(1)) : 0;
+      tasks->Post(self, j.ObjectOf(args.at(0)), std::max<std::int64_t>(1, delay));
+      return 0u;
+    });
+  }
+  vm.DefineMethod(kChoreographer, "removeFrameCallback", "(Landroid/view/Choreographer$FrameCallback;)V", false,
+                  [tasks](Java& j, int self, const auto& args) {
+    const auto callback = j.ObjectOf(args.at(0));
+    std::lock_guard<std::mutex> lock(tasks->mutex);
+    std::erase_if(tasks->pending, [&](const auto& task) { return task.handler == self && task.runnable == callback; });
+    return 0u;
+  });
   vm.DefineMethod(handler, "<init>", "()V", false, [main](Java& j, int self, const auto&) {
     j.PutField(self, "looper", main);
     return 0u;
@@ -939,6 +1009,13 @@ void InstallMainLooper(Java& vm, const std::shared_ptr<UnityJavaTasks>& tasks) {
   vm.DefineMethod(handler, "getLooper", "()Landroid/os/Looper;", false,
                   [](Java& j, int self, const auto&) { return j.MakeRef(j.FieldOf(self, "looper")); });
   vm.DefineMethod(handler, "post", "(Ljava/lang/Runnable;)Z", false, [tasks](Java& j, int self, const auto& args) {
+    if (j.FieldOf(j.FieldOf(self, "looper"), "worker") && args.at(0)) {
+      const auto cls = j.GetObjectClass(args.at(0));
+      const auto run = j.GetMethodID(cls, "run", "()V", false);
+      j.DeleteLocalRef(cls);
+      if (run) j.Call('V', false, args.at(0), 0, run, {});
+      return run != 0;
+    }
     return tasks->Post(self, j.ObjectOf(args.at(0)), 0);
   });
   vm.DefineMethod(handler, "postDelayed", "(Ljava/lang/Runnable;J)Z", false,
@@ -1133,8 +1210,15 @@ bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<U
     java.PushLocalFrame(8);
     const auto object = java.MakeRef(runnable);
     const auto type = java.GetObjectClass(object);
-    const auto run = java.GetMethodID(type, "run", "()V", false);
-    if (run) java.Call('V', false, object, 0, run, {});
+    if (java.ObjectClassName(runnable) == kFrameCallback) {
+      const auto frame = java.GetMethodID(type, "doFrame", "(J)V", false);
+      const auto now = UnityJavaTasks::Clock::now().time_since_epoch();
+      const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+      if (frame) java.Call('V', false, object, 0, frame, {static_cast<std::uint64_t>(ns)});
+    } else {
+      const auto run = java.GetMethodID(type, "run", "()V", false);
+      if (run) java.Call('V', false, object, 0, run, {});
+    }
     java.PopLocalFrame(0);
     if (java.ExceptionCheck()) {
       *why = "Unity Android callback: " + java.PendingClass() + ": " + java.PendingMessage();
