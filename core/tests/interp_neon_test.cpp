@@ -426,6 +426,22 @@ void transpose_lanes() {
         0x1707150513031101ull, 0x1f1e1d1c1b1a1918ull);
 }
 
+void half_conversion() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // Thumb VCVT.F32.F16 q1,d0 / VCVT.F16.F32 d4,q1 / BX lr.
+  const std::uint8_t code[] = {0xb6, 0xff, 0x00, 0x27, 0xb6, 0xff, 0x02, 0x46, 0x70, 0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x04008000c0003c00ull;  // 1, -2, -0, minimum normal half
+  in.d[5] = 0x1122334455667788ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK_CTX(in.d[2] == 0xc00000003f800000ull, Hex64(in.d[2]));
+  CHECK_CTX(in.d[3] == 0x3880000080000000ull, Hex64(in.d[3]));
+  CHECK_CTX(in.d[4] == 0x04008000c0003c00ull, Hex64(in.d[4]));
+  CHECK(in.d[5] == 0x1122334455667788ull);
+}
+
 void immediate_right_shifts() {
   const auto check = [](std::uint8_t op, std::uint8_t prefix, std::uint8_t src,
                         std::uint64_t lo, std::uint64_t hi, std::uint64_t want_lo, std::uint64_t want_hi) {
@@ -480,6 +496,7 @@ int main() {
   scalar_saturation_and_sticky_q();
   cached_operands_follow_live_state();
   transpose_lanes();
+  half_conversion();
   immediate_right_shifts();
   reciprocal_square_root();
   widening_products_and_pair_sums();

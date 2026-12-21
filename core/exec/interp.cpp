@@ -41,6 +41,7 @@
 
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
+#include "dynarmic/common/fp/op/FPConvert.h"
 #include "dynarmic/common/fp/op/FPRecipEstimate.h"
 #include "dynarmic/common/fp/op/FPRecipStepFused.h"
 #include "dynarmic/common/fp/op/FPRSqrtEstimate.h"
@@ -3320,6 +3321,35 @@ bool BlockRunner::Step(const Inst* inst) {
     // (`emit_x64_vector_floating_point.cpp:949-1010`): an unordered pair takes the default NaN, and the
     // equal case is `a & b` for max and `a | b` for min — the signed-zero rule `FpMax`/`FpMin` already
     // encode, so the equal case needs no separate branch here.
+    case Opcode::FPVectorFromHalf32:
+    case Opcode::FPVectorToHalf32: {
+      // ARMv7 VCVT moves four lanes between one D and one Q register.
+      // Keep the guest FP flags and rounding rules even on hosts without FP16.
+      V input{};
+      std::uint8_t rounding = 0, controlled = 0;
+      if (!W128(inst, 0, input) || !ByteArg(inst, 1, rounding) || !ByteArg(inst, 2, controlled)) return false;
+      const Dynarmic::FP::FPCR fpcr{state_.fpscr};
+      const auto mode = controlled ? fpcr : fpcr.ASIMDStandardValue();
+      const auto rule = static_cast<Dynarmic::FP::RoundingMode>(rounding);
+      Dynarmic::FP::FPSR flags;
+      using Halves = std::array<std::uint16_t, 8>;
+      using Singles = std::array<std::uint32_t, 4>;
+      if (op == Opcode::FPVectorFromHalf32) {
+        const auto src = AsBits<Halves>(input);
+        Singles dst{};
+        for (unsigned n = 0; n < 4; ++n)
+          dst[n] = Dynarmic::FP::FPConvert<std::uint32_t>(src[n], mode, rule, flags);
+        Put(inst, AsBits<V>(dst));
+      } else {
+        const auto src = AsBits<Singles>(input);
+        Halves dst{};
+        for (unsigned n = 0; n < 4; ++n)
+          dst[n] = Dynarmic::FP::FPConvert<std::uint16_t>(src[n], mode, rule, flags);
+        Put(inst, AsBits<V>(dst));
+      }
+      state_.fpscr |= flags.Value() & kFpStickyMask;
+      return true;
+    }
     case Opcode::FPVectorRSqrtEstimate32:
     case Opcode::FPVectorRSqrtStepFused32:
     case Opcode::FPVectorRecipEstimate32:
