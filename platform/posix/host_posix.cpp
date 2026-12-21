@@ -168,6 +168,12 @@ bool StatFsAt(std::int32_t dirfd, const char* path, StatFsInfo* out) {
   return true;
 }
 
+int CloseFd(int fd) { return ::close(fd); }
+int DuplicateFd(int fd, int minimum, bool cloexec) {
+  return ::fcntl(fd, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, minimum);
+}
+std::int64_t SeekFd(int fd, std::int64_t offset, int whence) { return ::lseek(fd, offset, whence); }
+
 long GetDents(int fd, void* buf, std::size_t bytes) {
   return ::syscall(SYS_getdents64, fd, buf, bytes);
 }

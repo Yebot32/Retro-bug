@@ -10,6 +10,8 @@
 //   * an image file is seekable, readable and mappable read-only (the loader maps it);
 //   * the two clock families stay in their lanes (monotonic never goes backwards);
 //   * the guest-facing facts are a Linux/armv7 description, never the host's.
+#include <cstdlib>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -116,6 +118,42 @@ void Clocks() {
   Check(!rb::platform::ClockNs(42, &none), "an id outside the guest's clock table is refused");
 }
 
+void DirectoryReads() {
+  using namespace rb::platform;
+  char path[] = "rb-dir-XXXXXX";
+  if (!::mkdtemp(path)) { Check(false, "create isolated directory"); return; }
+  const int fd = ::open(path, O_RDONLY | O_DIRECTORY);
+  Check(fd >= 0, "open isolated directory");
+  if (fd < 0) return;
+  for (auto name : {"one", "two"}) {
+    int file = ::openat(fd, name, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    Check(file >= 0, "create directory fixture");
+    if (file >= 0) ::close(file);
+  }
+  const int copy = DuplicateFd(fd, 0, true);
+  Check(copy >= 0, "duplicate directory before reading");
+  char bytes[24]{};
+  Check(GetDents(fd, bytes, 8) == -1 && errno == EINVAL, "short buffer preserves first entry");
+  for (int pass = 0; pass < 2; ++pass) {
+    int one = 0, two = 0;
+    long n = -1;
+    for (int i = 0; i < 8; ++i) {
+      n = GetDents(i % 2 ? copy : fd, bytes, sizeof bytes);
+      if (n != 24) break;
+      Check(bytes[16] == 24 && bytes[17] == 0 && bytes[23] == 0, "aligned Linux dirent64");
+      if (std::strcmp(bytes + 19, "one") == 0) ++one;
+      if (std::strcmp(bytes + 19, "two") == 0) ++two;
+    }
+    Check(n == 0 && one == 1 && two == 1, "duplicates share a cursor through EOF");
+    Check(SeekFd(copy, 0, SEEK_SET) == 0, "rewind directory");
+  }
+  CloseFd(copy);
+  ::unlinkat(fd, "one", 0);
+  ::unlinkat(fd, "two", 0);
+  CloseFd(fd);
+  ::rmdir(path);
+}
+
 void ProcessFacts() {
   const rb::platform::Uts uts = rb::platform::LinuxUts();
   const auto* wire = reinterpret_cast<const char*>(&uts);
@@ -153,6 +191,7 @@ int main() {
   Windows();
   ImageFiles();
   Clocks();
+  DirectoryReads();
   ProcessFacts();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

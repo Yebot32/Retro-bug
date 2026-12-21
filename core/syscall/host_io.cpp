@@ -303,7 +303,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
     switch (fr.number) {
       case a32::kRead: r = R(::read(fd, H(m, a[1]), a[2])); break;
       case a32::kWrite: r = R(::write(fd, H(m, a[1]), a[2])); break;
-      case a32::kClose: r = R(::close(fd)); break;
+      case a32::kClose: r = R(platform::CloseFd(fd)); break;
       case a32::kOpen:
         r = path(0, &p1) ? R(::openat(platform::DirFd(kAtFdcwd), p1.c_str(), platform::OpenFlags(a[1]), a[2])) : perr;
         break;
@@ -368,13 +368,13 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
         break;
       }
       case a32::kLseek: {
-        const off_t at = ::lseek(fd, static_cast<std::int32_t>(a[1]), static_cast<int>(a[2]));
+        const off_t at = platform::SeekFd(fd, static_cast<std::int32_t>(a[1]), static_cast<int>(a[2]));
         r = at < 0 ? -errno : (at > 0x7fffffff ? -EOVERFLOW : at);
         break;
       }
       case a32::kLlseek: {  // (fd, offset_high, offset_low, loff_t* result, whence)
         const off_t want = static_cast<off_t>((static_cast<std::uint64_t>(a[1]) << 32) | a[2]);
-        const off_t at = ::lseek(fd, want, static_cast<int>(a[4]));
+        const off_t at = platform::SeekFd(fd, want, static_cast<int>(a[4]));
         if (at < 0) {
           r = -errno;
         } else {
@@ -395,7 +395,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
       case a32::kFsync: r = R(::fsync(fd)); break;
       case a32::kFdatasync: r = R(platform::FdatasyncFd(fd)); break;
       case a32::kFlock: r = R(::flock(fd, static_cast<int>(a[1]))); break;
-      case a32::kDup: r = R(::dup(fd)); break;
+      case a32::kDup: r = R(platform::DuplicateFd(fd, 0, false)); break;
       case a32::kDup2: r = static_cast<int>(a[1]) == fd ? R(::fcntl(fd, F_GETFD)) >= 0 ? fd : -EBADF
                                                         : R(platform::Dup3(fd, static_cast<int>(a[1]), 0));
         break;
@@ -419,7 +419,9 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
       }
       case a32::kFcntl: case a32::kFcntl64: {
         int cmd = static_cast<int>(a[1]);
-        if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
+        if (cmd == 0 || cmd == 1030) {  // Linux F_DUPFD and F_DUPFD_CLOEXEC
+          r = R(platform::DuplicateFd(fd, static_cast<int>(a[2]), cmd == 1030));
+        } else if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
           cmd = cmd == 12 ? F_GETLK : cmd == 13 ? F_SETLK : F_SETLKW;
           r = R(::fcntl(fd, cmd, H(m, a[2])));
         } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // the 32-bit-offset struct flock
@@ -515,7 +517,15 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
         if (r == 0 && !PutStatfs64(m, a[2], a[1], sf)) r = -EFAULT;
         break;
       }
-      case a32::kGetdents64: r = R(platform::GetDents(fd, H(m, a[1]), a[2])); break;
+      case a32::kGetdents64: {
+        // Darwin packs records in userspace. Keep writes inside a bounded
+        // host buffer and use the normal checked copy into guest memory.
+        if (!a[1]) { r = -EFAULT; break; }
+        std::vector<char> records(a[2] > 65536 ? 65536 : a[2]);
+        r = R(platform::GetDents(fd, records.data(), records.size()));
+        if (r > 0 && !m.Write(a[1], records.data(), r)) r = -EFAULT;
+        break;
+      }
       case a32::kPoll: r = R(::poll(static_cast<struct pollfd*>(H(m, a[0])), a[1], static_cast<int>(a[2]))); break;
       case a32::kPpoll: {  // (fds, n, timespec*, sigmask*, sigsetsize)
         std::int64_t ms = -1;

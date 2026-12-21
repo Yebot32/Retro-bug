@@ -88,8 +88,13 @@ bool StatFsAt(std::int32_t dirfd, const char* path, StatFsInfo* out);
 
 /// Directory entries in the guest's `linux_dirent64` layout, written straight into `buf` (host memory over
 /// the guest window). Returns the byte count, or -1 with errno set. Darwin has no `getdents64`: it packs
-/// the same records from `getdirentries`.
+/// the same records from a buffered directory stream.
 long GetDents(int fd, void* buf, std::size_t bytes);
+
+/// Keep buffered directory reads coherent across descriptor operations.
+int CloseFd(int fd);
+int DuplicateFd(int fd, int minimum, bool cloexec);
+std::int64_t SeekFd(int fd, std::int64_t offset, int whence);
 
 /// `pipe2` and `dup3`. Darwin has neither; it has `pipe` + `fcntl` and `dup2` + `fcntl`.
 int Pipe(int fds[2], std::uint32_t guest_flags);

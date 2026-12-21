@@ -9,7 +9,11 @@
 // first-run compile error here as unverified code, not as a design problem.
 #include "rb/platform/host.h"
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <mach/host_info.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
@@ -220,15 +224,98 @@ bool StatFsAt(std::int32_t dirfd, const char* path, StatFsInfo* out) {
   return true;
 }
 
+namespace {
+// readdir reads ahead. Keep one cursor per open file description, including
+// duplicates made before the first read. A pending entry lives until the
+// next readdir, so short guest buffers never discard a name.
+struct Cursor {
+  DIR* stream = nullptr;
+  dirent* pending = nullptr;
+  std::int64_t position = 0;
+  ~Cursor() { if (stream) ::closedir(stream); }
+};
+std::mutex directories_mutex;
+std::unordered_map<int, std::shared_ptr<Cursor>> directories;
+
+void ShareCursor(int fd, int copy) {
+  directories.erase(copy);
+  struct stat st {};
+  if (::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+    auto& cursor = directories[fd];
+    if (!cursor) cursor = std::make_shared<Cursor>();
+    directories[copy] = cursor;
+  }
+}
+}  // namespace
+
+int CloseFd(int fd) {
+  std::lock_guard lock(directories_mutex);
+  directories.erase(fd);
+  return ::close(fd);
+}
+
+int DuplicateFd(int fd, int minimum, bool cloexec) {
+  std::lock_guard lock(directories_mutex);
+  const int copy = ::fcntl(fd, cloexec ? F_DUPFD_CLOEXEC : F_DUPFD, minimum);
+  if (copy >= 0) ShareCursor(fd, copy);
+  return copy;
+}
+
+std::int64_t SeekFd(int fd, std::int64_t offset, int whence) {
+  std::lock_guard lock(directories_mutex);
+  const auto it = directories.find(fd);
+  if (it == directories.end() || !it->second->stream) return ::lseek(fd, offset, whence);
+  auto& cursor = *it->second;
+  if (whence == SEEK_CUR && !offset) return cursor.position;
+  if (whence != SEEK_SET || offset < 0) { errno = EINVAL; return -1; }
+  if (!offset) ::rewinddir(cursor.stream);
+  else ::seekdir(cursor.stream, offset);
+  cursor.pending = nullptr;
+  return cursor.position = offset;
+}
+
 long GetDents(int fd, void* buf, std::size_t bytes) {
-  // Darwin has no getdents: getdirentries is a stub when 64-bit inodes are in effect (link error, not a
-  // runtime one), and readdir buffers a whole block, so a per-call DIR would silently skip entries whose
-  // bytes the kernel already consumed. A correct implementation needs one persistent DIR per guest fd and
-  // a close/dup hook from the syscall layer; until that exists this refuses by name instead of losing
-  // directory entries.
-  (void)fd; (void)buf; (void)bytes;
-  errno = ENOSYS;
-  return -1;
+  std::lock_guard lock(directories_mutex);
+  auto& slot = directories[fd];
+  if (!slot) slot = std::make_shared<Cursor>();
+  auto& cursor = *slot;
+  if (!cursor.stream) {
+    const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (copy < 0 || !(cursor.stream = ::fdopendir(copy))) {
+      const int error = errno;
+      if (copy >= 0) ::close(copy);
+      directories.erase(fd);
+      errno = error;
+      return -1;
+    }
+  }
+  std::size_t used = 0;
+  while (true) {
+    errno = 0;
+    if (!cursor.pending) cursor.pending = ::readdir(cursor.stream);
+    if (!cursor.pending) return errno && !used ? -1L : static_cast<long>(used);
+    const auto& entry = *cursor.pending;
+    const auto len = std::strlen(entry.d_name);
+    const auto size = static_cast<std::uint16_t>((19 + len + 1 + 7) & ~7u);
+    if (size > bytes - used) {
+      if (used) return static_cast<long>(used);
+      errno = EINVAL;
+      return -1;
+    }
+    const std::uint64_t inode = entry.d_ino;
+    const std::int64_t next = ::telldir(cursor.stream);
+    auto* out = static_cast<char*>(buf) + used;
+    std::memset(out, 0, size);
+    std::memcpy(out, &inode, 8);
+    std::memcpy(out + 8, &next, 8);
+    std::memcpy(out + 16, &size, 2);
+    out[18] = static_cast<char>(entry.d_type);
+    std::memcpy(out + 19, entry.d_name, len);
+    cursor.pending = nullptr;
+    cursor.position = next;
+    used += size;
+    if (used == bytes) return static_cast<long>(used);
+  }
 }
 
 int Pipe(int fds[2], std::uint32_t guest_flags) {
@@ -248,7 +335,9 @@ int Dup3(int old_fd, int new_fd, std::uint32_t guest_flags) {
     errno = EINVAL;
     return -1;
   }
+  std::lock_guard lock(directories_mutex);
   if (::dup2(old_fd, new_fd) < 0) return -1;
+  ShareCursor(old_fd, new_fd);
   if ((OpenFlags(guest_flags) & O_CLOEXEC) != 0) ::fcntl(new_fd, F_SETFD, FD_CLOEXEC);
   return new_fd;
 }
