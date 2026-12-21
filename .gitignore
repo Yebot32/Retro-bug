@@ -41,3 +41,18 @@ tools/ilspy/
 
 # Per-game AOT profile sources copied in by tools/build_ios_ipa.sh (translation of the game bytes).
 ios/RetroBug/AotProfile/
+
+# Keep local assistant handoffs and session records out of source archives.
+*HANDOFF*.md
+*HANDOFF*.txt
+*handoff*.md
+*handoff*.txt
+/IOS_V*_NOTES.md
+/docs/ios-notes.txt
+/docs/session/
+/docs/superpowers/
+/docs/research/08-prior-work-local-audit.md
+/docs/research/10-milestone1-target-and-tooling.md
+/.claude/
+/.codex/
+/glimmer-memory/
