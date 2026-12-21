@@ -455,6 +455,20 @@ void mmap2_serves_real_anonymous_pages() {
   CHECK_CTX(at != 0 && (at & 0xfffu) == 0, "returned " + std::to_string(at));
   CHECK_CTX(window->IsMapped(at) && window->IsMapped(at + 0x1000),
             "the mapping is not in the model's page table");
+  {
+    // Keep a guard immediately after the Android uname buffer, even on Darwin.
+    auto query = State(sc::nr::kUname);
+    query.r[0] = at + 0x400;
+    char bytes[391]{};
+    bytes[389] = bytes[390] = 'X';
+    CHECK(window->Write(query.r[0], bytes, sizeof bytes));
+    const auto result = m.Handle(query, 0);
+    CHECK(result.verdict == sc::Verdict::kEmulated && result.r0 == 0);
+    CHECK(window->Read(at + 0x400, bytes, sizeof bytes));
+    CHECK(std::string(bytes, 5) == "Linux");
+    CHECK(std::string(bytes + 4 * 65, 6) == "armv7l");
+    CHECK(bytes[389] == 0 && bytes[390] == 'X');
+  }
   const std::uint32_t magic = 0x51ab'1e00u;
   CHECK_CTX(window->Write(at + 0x40, &magic, 4), "the served mapping is not writable");
   std::uint32_t back = 0;

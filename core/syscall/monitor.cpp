@@ -6,7 +6,6 @@
 
 #include <fcntl.h>
 #include <sys/resource.h>
-#include <sys/utsname.h>
 #include <unistd.h>
 #include <sched.h>
 
@@ -868,20 +867,12 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
     }
 
     case nr::kUname: {
-      // uname(&buf). The machine field is the one that has to differ from the host's: this guest is ARM32 and
-      // asks what it is running on, so "armv7l" is the true answer to the question it asked, and the host's
-      // "aarch64" would be the answer to a question nobody put. Every other field is the host's own.
-      // `struct utsname` is six 65-byte fields on both the arm32 and the arm64 kernel ABI, so the copy is the
-      // same shape; only `machine` (and, on a Darwin host, every field) is corrected.
-      struct utsname u {};
-      const platform::Uts uts = platform::LinuxUts();
-      std::snprintf(u.sysname, sizeof u.sysname, "%s", uts.sysname);
-      std::snprintf(u.nodename, sizeof u.nodename, "%s", uts.nodename);
-      std::snprintf(u.release, sizeof u.release, "%s", uts.release);
-      std::snprintf(u.version, sizeof u.version, "%s", uts.version);
-      std::snprintf(u.machine, sizeof u.machine, "%s", uts.machine);
+      // Always write Linux new_utsname. Darwin's five 256-byte fields would
+      // overwrite the guest stack beyond the six 65-byte fields Android reserves.
+      static_assert(sizeof(platform::Uts) == 6 * 65);
+      const auto u = platform::LinuxUts();
       const std::uint32_t at = f.arg[0];
-      if (at != 0 && !memory_->Write(at, &u, sizeof u)) {
+      if (at == 0 || !memory_->Write(at, &u, sizeof u)) {
         return Outcome::Answered(err::kEfault, "uname: the utsname at 0x" + Hex(at) +
                                                    " is not writable guest memory");
       }
