@@ -51,6 +51,10 @@ bool DeliverSignal(GuestThread& t, mem::GuestMemory& mem, const syscall::Monitor
   // stack grows down and the handler may use everything above the frame, so the interrupted SP is where the
   // handler's own frame starts from.
   const std::uint32_t interrupted_pc = t.state.pc;
+  // A host thunk can return via BX LR immediately before delivery, before
+  // the next block synchronizes CPSR.T. The live execution mode wins here.
+  // On sigreturn the guest may still change the saved CPSR explicitly.
+  const auto interrupted_cpsr = exec::CpsrWithMode(t.state.cpsr, t.state.mode);
   const std::uint32_t interrupted_sp = t.state.r[13];
   const std::uint32_t interrupted_r4 = t.state.r[4];
   const std::uint32_t interrupted_fpscr = t.state.fpscr;
@@ -135,7 +139,7 @@ bool DeliverSignal(GuestThread& t, mem::GuestMemory& mem, const syscall::Monitor
     ok = PutSc(sf::kScR0 + i * 4, t.state.r[i]);
   }
   ok = ok && PutSc(sf::kScSp, t.state.r[13]) && PutSc(sf::kScLr, t.state.r[14]) &&
-       PutSc(sf::kScPc, t.state.pc) && PutSc(sf::kScCpsr, t.state.cpsr) &&
+       PutSc(sf::kScPc, t.state.pc) && PutSc(sf::kScCpsr, interrupted_cpsr) &&
        PutSc(sf::kScFaultAddress, fault_code != 0 ? fault_addr : 0);
   if (!ok) {
     *why = "signal " + std::to_string(sig) + ": " + werr;
@@ -168,7 +172,7 @@ bool DeliverSignal(GuestThread& t, mem::GuestMemory& mem, const syscall::Monitor
     out->sa_siginfo = realtime;
     out->frame = uc;
     for (unsigned i = 0; i < 16; ++i) out->saved[i] = t.state.r[i];
-    out->saved_cpsr = t.state.cpsr;
+    out->saved_cpsr = interrupted_cpsr;
     out->saved_mask = saved_mask;
   }
 

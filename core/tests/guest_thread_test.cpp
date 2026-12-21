@@ -1593,10 +1593,13 @@ void signal_delivery_enters_the_guest_handler_and_resumes(int tier) {
   CHECK(m.Read(frame + runtime::sigframe::kUcSigmask, &saved_frame_mask, sizeof saved_frame_mask));
   CHECK(saved_frame_mask == mask_before);
   const auto outer_mask = t.signal_mask;
+  // Model a just-returned host thunk with a stale ARM bit in Thumb code.
+  t.state.cpsr &= ~0x20u;
   CHECK(runtime::DeliverSignal(t, m, r.mon->disposition(30), 24, nullptr, &why));
   CHECK(t.deliveries.size() == 2);
   CHECK(runtime::ReturnFromSignal(t, m, &why));
   CHECK(t.deliveries.size() == 1 && t.signal_mask == outer_mask);
+  CHECK(t.state.mode == isa::Mode::Thumb && (t.state.cpsr & 0x20u) != 0);
 
   // --- the handler runs, returns through the restorer's `rt_sigreturn`, and the victim resumes.
   // `RunThread` is the real run loop, so the `svc #173` in the restorer is answered by the monitor and the
