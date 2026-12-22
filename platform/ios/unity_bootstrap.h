@@ -49,6 +49,9 @@ class UnityBootstrap {
   bool Call(const char* name, const char* signature, const std::vector<std::uint64_t>& args,
             std::string* why, std::uint64_t* result = nullptr);
   bool Attach(std::string* why);
+  // Unity 3.x, whose Java side owns the GL surface and starts the engine in its own order.
+  bool StartLegacy(const std::string& apk, std::string* why);
+  bool legacy_ = false;
   struct Pointer { int input_id; unsigned android_id; float x, y; };
   host::Boot& boot_;
   java::TableJava& java_;

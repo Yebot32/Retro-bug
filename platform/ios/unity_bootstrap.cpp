@@ -1,6 +1,8 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 #include "unity_bootstrap.h"
 
+#include "egl_shim.h"
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -1496,10 +1498,67 @@ bool UnityBootstrap::Call(const char* name, const char* signature, const std::ve
   return true;
 }
 
+bool UnityBootstrap::StartLegacy(const std::string& apk, std::string* why) {
+  for (const auto& [name, sig] : {std::pair{"nativeRecreateGfxState", "()V"}, {"nativeResize", "(IIII)V"},
+                                 {"nativeRender", "()Z"}, {"nativeResume", "()V"},
+                                 {"nativePause", "()Z"}, {"nativeFocusChanged", "(Z)V"},
+                                 {"unityAndroidPrepareGameLoop", "()V"}, {"nativeFile", "(Ljava/lang/String;)V"}}) {
+    if (!Has(name, sig)) {
+      *why = std::string("libunity.so did not register UnityPlayer.") + name + sig;
+      return false;
+    }
+  }
+  const auto player = java_.FindClass(kPlayer);
+  const auto field = java_.GetFieldID(player, "currentActivity", kActivitySig, true);
+  activity_ = java_.NewGlobalRef(java_.GetField('L', true, player, field));
+  java_.DeleteLocalRef(player);
+  const auto local = java_.NewInstance(kPlayer);
+  receiver_ = java_.NewGlobalRef(local);
+  java_.DeleteLocalRef(local);
+
+  const auto call_string = [this, why](const char* name, const char* sig, const std::u16string& text) {
+    const auto value = java_.NewString(text);
+    const bool ok = Call(name, sig, {value}, why);
+    java_.DeleteLocalRef(value);
+    return ok;
+  };
+  const auto apk_path = std::filesystem::path(apk).u16string();
+  boot_.Live("unity: Unity 3 startup");
+  if (!call_string("nativeFile", "(Ljava/lang/String;)V", apk_path)) return false;
+  if (!Call("initJni", "()V", {}, why)) return false;
+  if (Has("nativeInitWWW", "(Ljava/lang/Class;)V")) {
+    const auto web = java_.FindClass(kWeb);
+    const bool accepted = Call("nativeInitWWW", "(Ljava/lang/Class;)V", {web}, why);
+    java_.DeleteLocalRef(web);
+    if (!accepted) return false;
+  }
+
+  // No native EGL here: the game expects a current context when the surface callbacks arrive.
+  auto& egl = EglShim::Instance();
+  if (!egl.Begin(why)) return false;
+  std::int32_t width = 0, height = 0;
+  egl.QuerySurface(this, this, 0x3057, &width);   // EGL_WIDTH
+  egl.QuerySurface(this, this, 0x3056, &height);  // EGL_HEIGHT
+  const std::vector<std::uint64_t> size{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                                        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
+  if (!Call("nativeRecreateGfxState", "()V", {}, why) || !Call("nativeResize", "(IIII)V", size, why)) return false;
+
+  const auto assets = java_.NewString(u"assets/bin/");
+  const auto libraries = java_.NewString(apk_path + u"/lib");
+  const bool initialized = Call("unityAndroidInit", "(Ljava/lang/String;Ljava/lang/String;)Z", {assets, libraries}, why);
+  java_.DeleteLocalRef(assets);
+  java_.DeleteLocalRef(libraries);
+  if (!initialized) return false;
+  return Call("unityAndroidPrepareGameLoop", "()V", {}, why) && Call("nativeResize", "(IIII)V", size, why) &&
+         Resume(why);
+}
+
 bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
   if (receiver_ != 0) {
-    return Attach(why);
+    return legacy_ ? Resume(why) : Attach(why);
   }
+  legacy_ = Has("initJni", "()V") && Has("unityAndroidInit", "(Ljava/lang/String;Ljava/lang/String;)Z");
+  if (legacy_) return StartLegacy(apk, why);
   for (const auto& [name, sig] : {std::pair{"initJni", "(Landroid/content/Context;)V"},
                                  {"nativeRecreateGfxState", "(ILandroid/view/Surface;)V"},
                                  {"nativeRender", "()Z"}, {"nativeResume", "()V"},
@@ -1556,7 +1615,7 @@ bool UnityBootstrap::Render(std::string* why) {
   if (!RunJavaTasks(java_, tasks_, why)) return false;
   std::uint64_t keep_running = 0;
   if (!Call("nativeRender", "()Z", {}, why, &keep_running)) return false;
-  if (keep_running != 0) return true;
+  if (keep_running != 0) return !legacy_ || EglShim::Instance().Present(why);
   *why = "UnityPlayer.nativeRender returned false";
   return false;
 }
