@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Adapted from Armbat, Copyright 2026 dima-xd, runtime/src/hle/guest_gles.cpp (53563f0).
+// Portions Copyright 2026 dima-xd, Apache License 2.0; see NOTICE.md.
 // RetroBug changes: platform symbol resolver, per-context precision and bounded source reads.
 #pragma once
 #include <algorithm>

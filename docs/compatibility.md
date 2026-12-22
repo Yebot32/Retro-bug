@@ -18,7 +18,7 @@ The CPU translator also recognizes the older CP15 encodings of DMB, DSB, and ISB
 Punch Hero's GCM compatibility rule caps the converted target SDK at 30. Tests here used target 24.
 Untimed futex waits now restart when the guest signal handler requests `SA_RESTART`. Old Mono uses
 those signals for garbage-collector thread suspension. Android also reports the guest's memory
-maps and exposes a CPU inventory through `/proc/stat`. See [Armbat's guest CPU files](https://github.com/dima-xd/armbat/blob/0a7c72e/runtime/src/runtime/guest_container.cpp#L1074-L1089).
+maps and exposes a CPU inventory through `/proc/stat`.
 
 The Android bridge now retains the converted APK's class loader during `JNI_OnLoad`, so guest
 workers can resolve game classes after attaching to ART. It also implements per-thread
