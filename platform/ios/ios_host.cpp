@@ -487,6 +487,17 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = host == nullptr ? 0u : GuestString(host);
     return true;  // 0 is EGL's own answer for a bad name; eglGetError says why
   });
+  // Android's event loop. There is no looper on iOS and input arrives through the engine's Java-side calls, so a
+  // poll finds nothing: ALOOPER_POLL_TIMEOUT. Unity 4/5 players poll from nativeRender and crash without it.
+  for (const char* name : {"ALooper_pollAll", "ALooper_pollOnce"}) {
+    AddSpecial(name, [](exec::MachineState& s, std::string*) {
+      const auto timeout = static_cast<std::int32_t>(s.r[0]);
+      if (timeout != 0) std::this_thread::sleep_for(std::chrono::milliseconds(timeout < 0 || timeout > 4 ? 4 : timeout));
+      s.r[0] = static_cast<std::uint32_t>(-3);
+      return true;
+    });
+  }
+  AddSpecial("ALooper_wake", [](exec::MachineState&, std::string*) { return true; });
   // eglGetProcAddress: an address the guest can call — this registry's slot for that name, 0 if none.
   AddSpecial("eglGetProcAddress", [this](exec::MachineState& s, std::string*) {
     const std::string name = GuestStringOrEmpty(p_.memory(), s.r[0]);
