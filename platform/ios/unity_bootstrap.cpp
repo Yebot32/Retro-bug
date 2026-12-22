@@ -20,6 +20,7 @@
 #include "rb/host/boot.h"
 #include "rb/java/android_base.h"
 #include "rb/loader/apk_assets.h"
+#include <fstream>
 
 namespace rb::platform::ios {
 struct UnityJavaTasks {
@@ -27,6 +28,8 @@ struct UnityJavaTasks {
   struct Task { int handler, runnable; Clock::time_point due; bool timing; };
   std::mutex mutex;
   std::deque<Task> pending;
+  struct WebRequest { std::uint64_t id; std::u16string url; };
+  std::deque<WebRequest> web;
 
   bool Post(int handler, int runnable, std::int64_t delay, bool timing = false) {
     if (runnable == 0) return false;
@@ -740,6 +743,17 @@ void InstallPreferences(Java& vm) {
     }
     return std::nullopt;
   };
+  for (const char* sig : {"()V", "(I)V"}) {
+    vm.DefineMethod(hash_map, "<init>", sig, false, [](Java&, int, const auto&) { return 0u; });
+  }
+  vm.DefineMethod(map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false,
+                  [state, text](Java& j, int self, const auto& args) {
+    const auto key = text(j, args.at(0));
+    const auto value = text(j, args.at(1));
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->snapshots[self][key] = value;
+    return 0u;
+  });
   vm.DefineMethod(map, "containsKey", "(Ljava/lang/Object;)Z", false,
                   [lookup](Java& j, int self, const auto& args) { return lookup(j, self, args).has_value(); });
   vm.DefineMethod(map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", false,
@@ -1192,6 +1206,72 @@ void InstallMotionEvent(Java& vm) {
 }
 }
 
+namespace {
+
+constexpr char kWeb[] = "com/unity3d/player/WWW";
+
+// Older Unity reads StreamingAssets through this class as well as the web. Android answers on the class's own
+// thread; here the answer waits for the next frame, so libunity has stored its request before hearing back.
+void InstallWebRequests(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks) {
+  java.DefineClass(kWeb, "java/lang/Object");
+  java.DefineMethod(kWeb, "<init>", "(ILjava/lang/String;[BLjava/util/Map;)V", false,
+                    [tasks](java::TableJava& j, int, const auto& args) {
+    const auto url = j.GetStringChars(args.at(1));
+    std::lock_guard<std::mutex> lock(tasks->mutex);
+    tasks->web.push_back({args.at(0), url});
+    return 0u;
+  });
+}
+
+// jar:file://<apk>!/<entry> and file://<path>. Anything else has no network here.
+std::optional<std::vector<std::uint8_t>> ReadLocalUrl(const std::string& url, std::string* why) {
+  if (url.starts_with("jar:file://")) {
+    const auto split = url.find("!/");
+    if (split == std::string::npos) {
+      *why = "not a jar entry: " + url;
+      return std::nullopt;
+    }
+    const auto archive = loader::ApkArchive::Open(url.substr(11, split - 11), why);
+    if (!archive) return std::nullopt;
+    return archive->Read(url.substr(split + 2), why);
+  }
+  if (url.starts_with("file://")) {
+    std::ifstream file(url.substr(7), std::ios::binary);
+    if (file) return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {});
+    *why = "file not found: " + url;
+    return std::nullopt;
+  }
+  *why = "offline: web requests are not available";
+  return std::nullopt;
+}
+
+void AnswerWebRequest(java::TableJava& java, const UnityJavaTasks::WebRequest& request) {
+  std::string why;
+  const std::string url = std::filesystem::path(request.url).string();
+  const auto body = ReadLocalUrl(url, &why);
+  java.PushLocalFrame(8);
+  if (body) {
+    const auto text = "content-length: " + std::to_string(body->size()) + "\n\r";
+    java.CallNative(kWeb, "headerCallback(ILjava/lang/String;)Z",
+                    {request.id, java.NewString(std::u16string(text.begin(), text.end()))});
+    constexpr std::size_t kChunk = 1 << 16;
+    for (std::size_t at = 0; at < body->size(); at += kChunk) {
+      const auto n = static_cast<std::int32_t>(std::min(kChunk, body->size() - at));
+      const auto bytes = java.NewArray('B', n, 0, 0);
+      java.SetArrayRegion('B', bytes, 0, n, body->data() + at);
+      java.CallNative(kWeb, "readCallback(I[BI)Z", {request.id, bytes, static_cast<std::uint64_t>(n)});
+      java.DeleteLocalRef(bytes);
+    }
+    java.CallNative(kWeb, "doneCallback(I)V", {request.id});
+  } else {
+    java.CallNative(kWeb, "errorCallback(ILjava/lang/String;)V",
+                    {request.id, java.NewString(std::u16string(why.begin(), why.end()))});
+  }
+  java.PopLocalFrame(0);
+}
+
+}  // namespace
+
 std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& java, const std::string& apk, const ApkIdentity& identity,
                                  const JavaServices& services) {
   java.DefineClass("android/view/ViewGroup", "android/view/View");
@@ -1268,6 +1348,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallServiceConnection(java, services);
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
+  InstallWebRequests(java, tasks);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
   java.DefineMethod(kPlayer, "initializeGoogleAr", "()Z", false,
@@ -1287,6 +1368,14 @@ UnityBootstrap::UnityBootstrap(host::Boot& boot, java::TableJava& java, std::sha
 bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
                                   std::string* why, bool timing) {
   if (!tasks) return true;
+  if (!timing) {
+    std::deque<UnityJavaTasks::WebRequest> requests;
+    {
+      std::lock_guard<std::mutex> lock(tasks->mutex);
+      requests.swap(tasks->web);
+    }
+    for (const auto& request : requests) AnswerWebRequest(java, request);
+  }
   for (unsigned i = 0; i < 32; ++i) {
     int runnable;
     {
@@ -1383,6 +1472,13 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
 
   boot_.Live("unity: initJni with UnityPlayerActivity");
   if (!Call("initJni", "(Landroid/content/Context;)V", {activity_}, why)) return false;
+  // UnityPlayer's constructor hands libunity its WWW class here; without it the first request is made on a null class.
+  if (Has("nativeInitWWW", "(Ljava/lang/Class;)V")) {
+    const auto web = java_.FindClass(kWeb);
+    const bool accepted = Call("nativeInitWWW", "(Ljava/lang/Class;)V", {web}, why);
+    java_.DeleteLocalRef(web);
+    if (!accepted) return false;
+  }
   if (Has("nativeFile", "(Ljava/lang/String;)V")) {
     boot_.Live("unity: register the APK as a data source");
     const auto path = java_.NewString(std::filesystem::path(apk).u16string());

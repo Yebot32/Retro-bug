@@ -1050,7 +1050,54 @@ void apk_icon_uses_the_manifest_and_density() {
 
 }  // namespace
 
+void unity_web_requests_read_the_apk_and_report_the_web_as_offline() {
+  rb::test::ZipWriter zip;
+  const std::string body = "streamed";
+  zip.AddStored("assets/data.txt", std::vector<std::uint8_t>(body.begin(), body.end()));
+  const auto apk = WriteTempApk(zip.Finish());
+  java::TableJava java;
+  java::InstallAndroidBase(java, {});
+  const auto tasks = platform::ios::UnityBootstrap::InstallJava(java, apk, {"com.example", u"1", 1});
+  std::vector<std::string> called;
+  std::string received;
+  java.set_native_invoker([&](const std::string& name, abi::HostRef, const std::vector<std::uint64_t>& args,
+                              std::string*) -> std::uint64_t {
+    called.push_back(name);
+    if (name == "readCallback(I[BI)Z") {
+      received.resize(args.at(2));
+      java.GetArrayRegion('B', args.at(1), 0, static_cast<std::int32_t>(args.at(2)), received.data());
+    }
+    return 0;
+  });
+  const auto www = java.FindClass("com/unity3d/player/WWW");
+  CHECK(www != 0);
+  const auto ctor = java.GetMethodID(www, "<init>", "(ILjava/lang/String;[BLjava/util/Map;)V", false);
+  CHECK(ctor != 0);
+  const std::string local = "jar:file://" + apk + "!/assets/data.txt";
+  std::string why;
+  java.NewObject(www, ctor, {7, java.NewString(std::u16string(local.begin(), local.end())), 0, 0});
+  CHECK(called.empty());  // answered on a later frame, never from inside the constructor
+  CHECK(platform::ios::UnityBootstrap::RunJavaTasks(java, tasks, &why));
+  CHECK(received == body);
+  CHECK(!called.empty() && called.back() == "doneCallback(I)V");
+  called.clear();
+  java.NewObject(www, ctor, {8, java.NewString(u"https://example.invalid/"), 0, 0});
+  CHECK(platform::ios::UnityBootstrap::RunJavaTasks(java, tasks, &why));
+  CHECK(called == std::vector<std::string>{"errorCallback(ILjava/lang/String;)V"});
+  const auto map = java.NewInstance("java/util/HashMap");
+  const auto map_class = java.GetObjectClass(map);
+  const auto init = java.GetMethodID(map_class, "<init>", "(I)V", false);
+  const auto put = java.GetMethodID(map_class, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false);
+  const auto get = java.GetMethodID(map_class, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", false);
+  CHECK(init != 0 && put != 0 && get != 0);
+  java.Call('L', false, map, 0, put, {java.NewString(u"k"), java.NewString(u"v")});
+  const auto value = java.Call('L', false, map, 0, get, {java.NewString(u"k")});
+  CHECK(value != 0 && java.GetStringChars(value) == u"v");
+  std::remove(apk.c_str());
+}
+
 int main() {
+  unity_web_requests_read_the_apk_and_report_the_web_as_offline();
   unity_uses_the_imports_package_and_launch_intent();
   unity_can_cache_its_player_callbacks_and_power_methods();
   unity_can_read_committed_preferences_and_probe_android_services();
