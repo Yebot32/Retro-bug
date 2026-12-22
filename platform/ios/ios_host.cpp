@@ -465,6 +465,25 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
       return map_range(s, why);
     });
   }
+  // GL_APPLE_framebuffer_multisample is what an iOS ES2 context offers for anti-aliased render targets, and Unity
+  // calls the two pointers without checking them. The fifth argument, the height, is on the guest's stack.
+  AddSpecial("glRenderbufferStorageMultisampleAPPLE", [this](exec::MachineState& s, std::string* why) {
+    using Fn = void (*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    static const auto f = reinterpret_cast<Fn>(GlSymbol("glRenderbufferStorageMultisampleAPPLE"));
+    GLsizei height = 0;
+    if (!f || !p_.memory().Read(s.r[13], &height, sizeof height)) {
+      *why = "glRenderbufferStorageMultisampleAPPLE: no driver entry or unreadable guest stack";
+      return false;
+    }
+    f(s.r[0], static_cast<GLsizei>(s.r[1]), s.r[2], static_cast<GLsizei>(s.r[3]), height);
+    return true;
+  });
+  AddSpecial("glResolveMultisampleFramebufferAPPLE", [](exec::MachineState&, std::string* why) {
+    static const auto f = reinterpret_cast<void (*)()>(GlSymbol("glResolveMultisampleFramebufferAPPLE"));
+    if (!f) { *why = "OpenGLES.framework has no glResolveMultisampleFramebufferAPPLE"; return false; }
+    f();
+    return true;
+  });
   const auto write_gl_pointer = [this](std::uint32_t out, void* host, std::string* why) {
     std::uint32_t guest = 0;
     const auto value = reinterpret_cast<std::uintptr_t>(host);
