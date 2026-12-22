@@ -215,6 +215,11 @@ add_executable(rb_sles_tests sles_test.cpp "${CMAKE_SOURCE_DIR}/android/jni/thun
 target_include_directories(rb_sles_tests PRIVATE "${CMAKE_SOURCE_DIR}/android/jni")
 target_link_libraries(rb_sles_tests PRIVATE rb_abi rb_mem OpenSLES dl)
 
+# ETC1 software decoding against the GPU's own decoder.
+add_executable(rb_texture_decode_tests texture_decode_test.cpp)
+target_include_directories(rb_texture_decode_tests PRIVATE "${CMAKE_SOURCE_DIR}/core/include")
+target_link_libraries(rb_texture_decode_tests PRIVATE rb_abi rb_mem EGL GLESv2)
+
 # M4 Task 2: the GL/EGL thunk table against the device's driver on an offscreen pbuffer.
 add_executable(rb_gl_thunk_tests gl_thunk_test.cpp "${CMAKE_SOURCE_DIR}/android/jni/thunks.cpp")
 target_include_directories(rb_gl_thunk_tests PRIVATE "${CMAKE_SOURCE_DIR}/android/jni")

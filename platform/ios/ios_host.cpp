@@ -22,6 +22,7 @@
 #include "rb/abi/guest_log.h"
 #include "rb/audio/silent_sles.h"
 #include "rb/gfx/thunk_table.h"
+#include "rb/gfx/compressed_upload.h"
 #include "rb/gfx/program_names.h"
 #include "rb/gfx/shader_link.h"
 #include "rb/host/boot.h"
@@ -561,6 +562,13 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (!driver) continue;
     AddSpecial(name, [this, indices, driver](exec::MachineState& s, std::string* why) {
       return gfx::ProgramNames(p_.memory(), s.r[0], s.r[1], s.r[2], s.r[3], indices, driver, why);
+    });
+  }
+  // Apple GPUs have no ETC1, which many Android games ship: decode it in software.
+  for (const bool sub_image : {false, true}) {
+    AddSpecial(sub_image ? "glCompressedTexSubImage2D" : "glCompressedTexImage2D",
+               [this, sub_image](exec::MachineState& s, std::string* why) {
+      return gfx::CompressedUpload(sub_image, s, p_.memory(), [](const char* name) { return HostSymbol(name); }, why);
     });
   }
   // glShaderSource(shader, count, const char* const* strings, const GLint* lengths): an array of guest pointers.
