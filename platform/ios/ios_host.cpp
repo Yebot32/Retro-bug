@@ -1304,6 +1304,13 @@ std::vector<loader::Symbol> IosHost::LegacyExports(const std::string& library) {
       if (name.starts_with("AAsset") && !gfx::FindThunk(name)) add(name);
     }
   }
+  // A game's own old-style linker (Unity 3.x/4.x loading its engine from assets) resolves from these records
+  // instead of asking dlsym, so the logging library has to list what it offers.
+  if (library.empty() || library == "liblog.so") {
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("__android_log")) add(name);
+    }
+  }
   const bool gles = library.starts_with("libGLES");
   if (library.empty() || gles) {
     for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
