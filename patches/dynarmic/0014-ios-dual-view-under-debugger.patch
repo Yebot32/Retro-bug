@@ -1,0 +1,121 @@
+iOS: give a debugger-attached process refused MAP_JIT a second R|W view of an R|X code block.
+diff --git a/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp b/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
+index ea5b6bc..2b94034 100644
+--- a/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
++++ b/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
+@@ -15,6 +15,7 @@
+ #    include <TargetConditionals.h>
+ #    include <dlfcn.h>
+ #    include <libkern/OSCacheControl.h>
++#    include <mach/mach.h>
+ #    include <pthread.h>
+ #    include <sys/mman.h>
+ #    include <unistd.h>
+@@ -39,6 +40,26 @@ public:
+         // MAP_JIT mapping is what the kernel grants to a launch with JIT permission, and it fails with
+         // EPERM otherwise, which makes the construction itself the honest capability test.
+         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
++#    if TARGET_OS_IPHONE
++        // RetroBug (patches/dynarmic/0014): a sideloaded app is refused MAP_JIT even after a debugger attached
++        // (StikDebug). Such a process may run a mapping born R|X, and write it through a second R|W view of the
++        // same pages. Flipping one mapping's protection does not work (SIGBUS on first run, iOS 27). The app only
++        // selects the JIT when one of the two grants is present.
++        if (m_memory == MAP_FAILED) {
++            m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
++            if (m_memory != MAP_FAILED) {
++                vm_address_t alias = 0;
++                vm_prot_t cur = 0, max = 0;
++                if (vm_remap(mach_task_self(), &alias, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
++                             reinterpret_cast<vm_address_t>(m_memory), false, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS
++                    || mprotect(reinterpret_cast<void*>(alias), size, PROT_READ | PROT_WRITE) != 0) {
++                    munmap(m_memory, size);
++                    throw std::bad_alloc{};
++                }
++                m_alias = reinterpret_cast<std::uint32_t*>(alias);
++            }
++        }
++#    endif
+ #elif defined(__NetBSD__)
+         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_MPROTECT(PROT_READ | PROT_WRITE | PROT_EXEC), MAP_ANON | MAP_PRIVATE, -1, 0);
+ #elif defined(__OpenBSD__)
+@@ -67,6 +88,8 @@ public:
+         VirtualFree((void*)m_memory, 0, MEM_RELEASE);
+ #else
+         munmap(m_memory, m_size);
++        if (m_alias != nullptr)
++            munmap(m_alias, m_size);
+ #endif
+     }
+ 
+@@ -80,13 +103,20 @@ public:
+         return m_memory;
+     }
+ 
++    /// Where to write the code that runs at ptr().
++    std::uint32_t* wptr() const
++    {
++        return m_alias != nullptr ? m_alias : m_memory;
++    }
++
+     void protect()
+     {
+ #if defined(__APPLE__)
+         // RetroBug (patches/dynarmic/0011): MAP_JIT pages are switched, not mprotect()ed — on iOS the
+         // mprotect flip leaves a page the kernel will kill on execution. The toggle is per thread, which
+         // is exactly the scope of a code emission.
+-        set_write_protected(true);
++        if (m_alias == nullptr)
++            set_write_protected(true);
+ #elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
+ #endif
+@@ -95,7 +125,8 @@ public:
+     void unprotect()
+     {
+ #if defined(__APPLE__)
+-        set_write_protected(false);
++        if (m_alias == nullptr)
++            set_write_protected(false);
+ #elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
+ #endif
+@@ -153,6 +184,8 @@ protected:
+     std::size_t m_size = 0;
+ 
+ private:
++    std::uint32_t* m_alias = nullptr;  ///< no MAP_JIT grant: the R|W view of the R|X mapping
++
+     /// RetroBug (patches/dynarmic/0011): the public iOS SDK marks `pthread_jit_write_protect_np`
+     /// unavailable, but libsystem exports it and a MAP_JIT page needs exactly that toggle — without it a
+     /// store to the code page faults. Resolve it at run time (the macOS API is declared, so it is called
+diff --git a/external/dynarmic/src/dynarmic/backend/arm64/address_space.cpp b/external/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
+index ea893ae..7d5d886 100644
+--- a/external/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
++++ b/external/dynarmic/src/dynarmic/backend/arm64/address_space.cpp
+@@ -23,7 +23,7 @@ namespace Dynarmic::Backend::Arm64 {
+ AddressSpace::AddressSpace(size_t code_cache_size)
+         : code_cache_size(code_cache_size)
+         , mem(code_cache_size)
+-        , code(mem.ptr(), mem.ptr())
++        , code(mem.wptr(), mem.ptr())
+         , fastmem_manager(exception_handler) {
+     ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
+ 
+@@ -140,7 +140,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, target] : block_info.relocations) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.ptr()};
+         c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
+ 
+         switch (target) {
+@@ -280,7 +280,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, type] : block_relocations_list) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.ptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+         switch (type) {

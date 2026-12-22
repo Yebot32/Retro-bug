@@ -15,6 +15,7 @@
 #    include <TargetConditionals.h>
 #    include <dlfcn.h>
 #    include <libkern/OSCacheControl.h>
+#    include <mach/mach.h>
 #    include <pthread.h>
 #    include <sys/mman.h>
 #    include <unistd.h>
@@ -41,12 +42,22 @@ public:
         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
 #    if TARGET_OS_IPHONE
         // RetroBug (patches/dynarmic/0014): a sideloaded app is refused MAP_JIT even after a debugger attached
-        // (StikDebug). Such a process may still run pages it flips R|W -> R|X, which is what m_flip does. The app
-        // only selects the JIT when one of the two grants is present, so this is never reached without one.
+        // (StikDebug). Such a process may run a mapping born R|X, and write it through a second R|W view of the
+        // same pages. Flipping one mapping's protection does not work (SIGBUS on first run, iOS 27). The app only
+        // selects the JIT when one of the two grants is present.
         if (m_memory == MAP_FAILED) {
-            // Mapped runnable first: a mapping born R|W did not become executable (SIGBUS on first run).
             m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
-            m_flip = true;
+            if (m_memory != MAP_FAILED) {
+                vm_address_t alias = 0;
+                vm_prot_t cur = 0, max = 0;
+                if (vm_remap(mach_task_self(), &alias, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                             reinterpret_cast<vm_address_t>(m_memory), false, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS
+                    || mprotect(reinterpret_cast<void*>(alias), size, PROT_READ | PROT_WRITE) != 0) {
+                    munmap(m_memory, size);
+                    throw std::bad_alloc{};
+                }
+                m_alias = reinterpret_cast<std::uint32_t*>(alias);
+            }
         }
 #    endif
 #elif defined(__NetBSD__)
@@ -77,6 +88,8 @@ public:
         VirtualFree((void*)m_memory, 0, MEM_RELEASE);
 #else
         munmap(m_memory, m_size);
+        if (m_alias != nullptr)
+            munmap(m_alias, m_size);
 #endif
     }
 
@@ -90,15 +103,19 @@ public:
         return m_memory;
     }
 
+    /// Where to write the code that runs at ptr().
+    std::uint32_t* wptr() const
+    {
+        return m_alias != nullptr ? m_alias : m_memory;
+    }
+
     void protect()
     {
 #if defined(__APPLE__)
         // RetroBug (patches/dynarmic/0011): MAP_JIT pages are switched, not mprotect()ed — on iOS the
         // mprotect flip leaves a page the kernel will kill on execution. The toggle is per thread, which
         // is exactly the scope of a code emission.
-        if (m_flip)
-            mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
-        else
+        if (m_alias == nullptr)
             set_write_protected(true);
 #elif defined(__NetBSD__) || defined(__OpenBSD__)
         mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
@@ -108,9 +125,7 @@ public:
     void unprotect()
     {
 #if defined(__APPLE__)
-        if (m_flip)
-            mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
-        else
+        if (m_alias == nullptr)
             set_write_protected(false);
 #elif defined(__NetBSD__) || defined(__OpenBSD__)
         mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
@@ -169,7 +184,7 @@ protected:
     std::size_t m_size = 0;
 
 private:
-    bool m_flip = false;  ///< no MAP_JIT grant: switch protection with mprotect instead
+    std::uint32_t* m_alias = nullptr;  ///< no MAP_JIT grant: the R|W view of the R|X mapping
 
     /// RetroBug (patches/dynarmic/0011): the public iOS SDK marks `pthread_jit_write_protect_np`
     /// unavailable, but libsystem exports it and a MAP_JIT page needs exactly that toggle — without it a
