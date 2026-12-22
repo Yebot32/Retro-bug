@@ -312,9 +312,17 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
   using MapBuffer = void* (*)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
   using GetBufferPointer = void (*)(GLenum, GLenum, void**);
   using UnmapBuffer = GLboolean (*)(GLenum);
-  const auto map_buffer = reinterpret_cast<MapBuffer>(GlSymbol("glMapBufferRange"));
-  const auto get_buffer_pointer = reinterpret_cast<GetBufferPointer>(GlSymbol("glGetBufferPointerv"));
-  const auto unmap_buffer = reinterpret_cast<UnmapBuffer>(GlSymbol("glUnmapBuffer"));
+  // ES3 core names, then the extension names: an ES2 context on iOS advertises GL_EXT_map_buffer_range, and Unity
+  // calls the pointers it gets for those names without checking them. Each family uses the driver's own spelling.
+  struct Family { const char* range; const char* unmap; };
+  for (const auto& [range, oes] : {Family{"", ""}, Family{"EXT", "OES"}}) {
+  const std::string map_name = std::string("glMapBufferRange") + range;
+  const std::string flush_name = std::string("glFlushMappedBufferRange") + range;
+  const std::string unmap_name = std::string("glUnmapBuffer") + oes;
+  const std::string pointer_name = std::string("glGetBufferPointerv") + oes;
+  const auto map_buffer = reinterpret_cast<MapBuffer>(GlSymbol(map_name));
+  const auto get_buffer_pointer = reinterpret_cast<GetBufferPointer>(GlSymbol(pointer_name));
+  const auto unmap_buffer = reinterpret_cast<UnmapBuffer>(GlSymbol(unmap_name));
   const auto bound_mapping = [get_buffer_pointer](GLenum target) -> void* {
     void* host = nullptr;
     if (get_buffer_pointer) get_buffer_pointer(target, GL_BUFFER_MAP_POINTER, &host);
@@ -374,7 +382,7 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = guest;
     return true;
   };
-  AddSpecial("glMapBufferRange", [this, stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
+  AddSpecial(map_name, [this, stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
                                    exec::MachineState& s, std::string* why) {
     if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
       *why = "this device has no GLES buffer mapping functions";
@@ -385,9 +393,9 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     const auto access = s.r[3];
     return stage_mapping(s, map_buffer(s.r[0], offset, length, access), length, offset, access, unmap_buffer, why);
   });
-  AddSpecial("glFlushMappedBufferRange", [this, maps, bound_mapping](exec::MachineState& s, std::string* why) {
+  AddSpecial(flush_name, [this, maps, bound_mapping, flush_name](exec::MachineState& s, std::string* why) {
     using Fn = void (*)(GLenum, GLintptr, GLsizeiptr);
-    static const auto f = reinterpret_cast<Fn>(GlSymbol("glFlushMappedBufferRange"));
+    const auto f = reinterpret_cast<Fn>(GlSymbol(flush_name));
     if (f == nullptr) { *why = "OpenGLES.framework has no glFlushMappedBufferRange"; return false; }
     const GLintptr off = static_cast<std::int32_t>(s.r[1]);
     const GLsizeiptr len = static_cast<std::int32_t>(s.r[2]);
@@ -423,12 +431,12 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (!copied) *why = "glUnmapBuffer: guest shadow is unreadable";
     return copied;
   };
-  AddSpecial("glUnmapBuffer", [maps, bound_mapping, unmap_buffer, finish_mapping](
+  AddSpecial(unmap_name, [maps, bound_mapping, unmap_buffer, finish_mapping](
                                exec::MachineState& s, std::string* why) {
     if (!unmap_buffer) { *why = "OpenGLES.framework has no glUnmapBuffer"; return false; }
     return finish_mapping(s, maps->empty() ? nullptr : bound_mapping(s.r[0]), unmap_buffer, why);
   });
-  AddSpecial("glGetBufferPointerv", [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
+  AddSpecial(pointer_name, [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
     if (!get_buffer_pointer) { *why = "OpenGLES.framework has no glGetBufferPointerv"; return false; }
     // Preserve the guest's output on an invalid GL query.
     void* const untouched = &s;
@@ -441,6 +449,8 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     *why = "glGetBufferPointerv: result is not writable guest memory";
     return false;
   });
+  if (*oes != '\0') AddSpecial("glUnmapBufferEXT", specials_.at(unmap_name));
+  }
   const auto write_gl_pointer = [this](std::uint32_t out, void* host, std::string* why) {
     std::uint32_t guest = 0;
     const auto value = reinterpret_cast<std::uintptr_t>(host);
