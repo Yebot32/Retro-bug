@@ -431,6 +431,56 @@ void InstallPackageManager(Java& vm, const ApkIdentity& identity, const std::u16
   });
 }
 
+// What a Unity 3 engine asks its Java player about the device. None of the sensors, joysticks or vibration
+// motor it lists exists here.
+void InstallLegacyPlayerQueries(Java& vm) {
+  const auto nothing = [](Java&, int, const auto&) { return 0u; };
+  for (const auto& [name, sig] : {std::pair{"setOrientation", "(I)V"}, {"vibrate", "(I)V"}, {"setWakeLock", "(Z)V"},
+                                  {"openURL", "(Ljava/lang/String;)V"}, {"setScreenSize", "(IIZ)V"},
+                                  {"setHideInputField", "(Z)V"}, {"setGyroEnabled", "(Z)V"},
+                                  {"setGyroUpdateDelay", "(I)V"}, {"setCompassEnabled", "(Z)V"},
+                                  {"enableSensorCompensation", "(Z)V"}, {"getScreenOrientationAngle", "()I"},
+                                  {"getOrientation", "()I"}, {"getInternetReachability", "()I"},
+                                  {"getScreenTimeout", "()I"}, {"getGyroUpdateDelay", "()I"},
+                                  {"vibrationSupported", "()Z"}, {"hasWakeLock", "()Z"},
+                                  {"getIsGyroAvailable", "()Z"}, {"getIsGyroEnabled", "()Z"},
+                                  {"isCompassEnabled", "()Z"}, {"isSensorCompensationEnabled", "()Z"}}) {
+    vm.DefineMethod(kPlayer, name, sig, false, nothing);
+  }
+  vm.DefineMethod(kPlayer, "getDeviceOrientation", "()I", false, [](Java&, int, const auto&) { return 1u; });
+  vm.DefineMethod(kPlayer, "getTotalMemory", "()I", false, [](Java&, int, const auto&) { return 2048u; });
+  vm.DefineMethod(kPlayer, "getScreenDPI", "()F", false,
+                  [](Java&, int, const auto&) { return std::bit_cast<std::uint32_t>(264.0f); });
+  vm.DefineMethod(kPlayer, "getCPUType", "()Ljava/lang/String;", false,
+                  [](Java& j, int, const auto&) { return j.NewString(u"ARMv7 VFPv3 NEON"); });
+  vm.DefineMethod(kPlayer, "getDeviceUniqueIdentifier", "()Ljava/lang/String;", false,
+                  [](Java& j, int, const auto&) { return j.NewString(u"retrobug"); });
+  vm.DefineMethod(kPlayer, "getJoystickName", "(I)Ljava/lang/String;", false,
+                  [](Java& j, int, const auto&) { return j.NewString(u""); });
+  vm.DefineMethod(kPlayer, "getConnectedJoysticks", "()[I", false,
+                  [](Java& j, int, const auto&) { return j.NewArray('I', 0, 0, 0); });
+  vm.DefineMethod(kPlayer, "getJoystickAxes", "(I)[I", false,
+                  [](Java& j, int, const auto&) { return j.NewArray('I', 0, 0, 0); });
+  // These three are the activity's own answers.
+  const auto from_activity = [](Java& j, const char* method, const char* sig) {
+    const auto player = j.FindClass(kPlayer);
+    const auto activity = j.GetField('L', true, player, j.GetFieldID(player, "currentActivity", kActivitySig, true));
+    const auto context = j.FindClass("android/content/Context");
+    return j.Call('L', false, activity, 0, j.GetMethodID(context, method, sig, false), {});
+  };
+  vm.DefineMethod(kPlayer, "getPackageName", "()Ljava/lang/String;", false, [from_activity](Java& j, int, const auto&) {
+    return from_activity(j, "getPackageName", "()Ljava/lang/String;");
+  });
+  for (const auto& [name, getter] : {std::pair{"getFilesDir", "getFilesDir"}, {"getCacheDir", "getCacheDir"}}) {
+    vm.DefineMethod(kPlayer, name, "()Ljava/lang/String;", false,
+                    [from_activity, getter = std::string(getter)](Java& j, int, const auto&) {
+      const auto file = from_activity(j, getter.c_str(), "()Ljava/io/File;");
+      const auto file_class = j.FindClass("java/io/File");
+      return j.Call('L', false, file, 0, j.GetMethodID(file_class, "getAbsolutePath", "()Ljava/lang/String;", false), {});
+    });
+  }
+}
+
 void InstallPlayerCallbacks(Java& vm, const UnityBootstrap::JavaServices& services) {
   const auto empty = [](Java&, int, const auto&) { return 0u; };
   // Unity caches these method IDs together. For services the shell cannot supply, report zero devices,
@@ -1391,6 +1441,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     return dirs;
   });
   InstallPlayerCallbacks(java, services);
+  InstallLegacyPlayerQueries(java);
   InstallSystemServices(java, services);
   InstallPreferences(java);
   InstallServiceConnection(java, services);
