@@ -1325,6 +1325,17 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   java.DefineClass(kSurface, "java/lang/Object");
   InstallAssetPacks(java);
   InstallIntent(java);
+  {
+    // Prime31's Android helper is a Java plug-in inside the APK; its callers only need to hear that no
+    // permission prompt has to be explained.
+    constexpr char kEtcetera[] = "com/prime31/EtceteraPlugin";
+    java.DefineClass(kEtcetera, "java/lang/Object");
+    java.DefineMethod(kEtcetera, "instance", "()Ljava/lang/Object;", true, [](Java& j, int, const auto&) {
+      return j.NewInstance("com/prime31/EtceteraPlugin");
+    });
+    java.DefineMethod(kEtcetera, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", false,
+                      [](Java&, int, const auto&) { return 0u; });
+  }
   InstallLegacyFmod(java, services);
   InstallApkAccess(java, apk, services.native_library_dir);
   const auto class_name = [](Java& j, int, const auto& args) {
