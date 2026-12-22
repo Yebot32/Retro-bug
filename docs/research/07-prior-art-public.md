@@ -512,7 +512,7 @@ native code, one process. Therefore:
    * Additionally pre-reserve `[4 GiB, 1 << VA_BITS)` (`VA_BITS` is 39 on most Android arm64
      kernels, 48 with LPA2/Apple) so that *no* later kernel allocation can land where the guest
      might expect it (FEX's trick), and because 39-bit-VA hosts are a real compatibility case
-     ([example bug: "linux_arm64 binary fails on 39-bit ARM64 kernels due to TCMalloc"](https://github.com/google-antigravity/antigravity-cli/issues/64)).
+     .
    * Never `MAP_FIXED` blindly over region 1 — that is how you silently unmap ART's heap.
      Reserve-then-fill (`MAP_FIXED` *inside your own reservation* only) is the safe discipline.
 2. **Feasibility.** The kernel's default `mmap_base` on arm64 39-bit VA puts the top of the

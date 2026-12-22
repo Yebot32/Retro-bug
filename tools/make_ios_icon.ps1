@@ -5,7 +5,7 @@
 # full-bleed image; this scales the source onto its own near-black background and writes every size the
 # asset catalog asks for. Run from the repo root:
 #   powershell -ExecutionPolicy Bypass -File tools/make_ios_icon.ps1 [-Source <png>]
-param([string]$Source = 'file_0000000033448211bbdb620eed523634.png')
+param([string]$Source = 'art/icon-source.png')
 Add-Type -AssemblyName System.Drawing
 
 $src = Join-Path (Get-Location) $Source

@@ -13,7 +13,7 @@ Four tracked files, no code, no build system.
 | `README.md` | functional | 41 lines: project pitch, feature list, status banner, license line. No build instructions, no architecture, no screenshots, no docs links. |
 | `LICENSE` | functional | Verbatim Apache License 2.0 full text, 201 lines. No `NOTICE` file. |
 | `.gitignore` | functional | 34 lines. Standard Android Studio / Gradle template. |
-| `file_0000000033448211bbdb620eed523634.png` | functional | 635 KB banner image, referenced by `README.md:5`. Telegram-export filename. |
+| `art/icon-source.png` | functional | 635 KB banner image, referenced by `README.md:5`. Telegram-export filename. |
 
 Total commit history is five commits, all documentation or file uploads:
 
