@@ -1326,6 +1326,18 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallAssetPacks(java);
   InstallIntent(java);
   {
+    // Rolling Sky reads its tuning through a Java helper that hands back the caller's default when no cloud
+    // value exists, which is always the case here. The game parses the result without checking it.
+    constexpr char kNativeUtil[] = "com/turbochilli/rollingsky/util/NativeUtil";
+    java.DefineClass(kNativeUtil, "java/lang/Object");
+    java.DefineMethod(kNativeUtil, "getStringValue",
+                      "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false,
+                      [](Java& j, int, const auto& args) { return j.NewString(j.GetStringChars(args.at(3))); });
+    java.DefineMethod(kNativeUtil, "IsTapTapChannel", "()Z", false, [](Java&, int, const auto&) { return 0u; });
+    java.DefineMethod(kNativeUtil, "initPay", "(Ljava/lang/String;Ljava/lang/String;)Z", false,
+                      [](Java&, int, const auto&) { return 0u; });
+  }
+  {
     // Prime31's Android helper is a Java plug-in inside the APK; its callers only need to hear that no
     // permission prompt has to be explained.
     constexpr char kEtcetera[] = "com/prime31/EtceteraPlugin";
