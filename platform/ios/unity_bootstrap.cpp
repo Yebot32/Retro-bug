@@ -1212,15 +1212,22 @@ constexpr char kWeb[] = "com/unity3d/player/WWW";
 
 // Older Unity reads StreamingAssets through this class as well as the web. Android answers on the class's own
 // thread; here the answer waits for the next frame, so libunity has stored its request before hearing back.
-void InstallWebRequests(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks) {
+void InstallWebRequests(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
+                        const std::function<void(const std::string&)>& log) {
   java.DefineClass(kWeb, "java/lang/Object");
   java.DefineMethod(kWeb, "<init>", "(ILjava/lang/String;[BLjava/util/Map;)V", false,
-                    [tasks](java::TableJava& j, int, const auto& args) {
+                    [tasks, log](java::TableJava& j, int, const auto& args) {
     const auto url = j.GetStringChars(args.at(1));
+    if (log) log("unity: web request " + std::filesystem::path(url).string());
     std::lock_guard<std::mutex> lock(tasks->mutex);
     tasks->web.push_back({args.at(0), url});
     return 0u;
   });
+  // The constructor queues the answer, so there is no thread to start or wait for.
+  const auto done = [](java::TableJava&, int, const auto&) { return 0u; };
+  java.DefineMethod(kWeb, "start", "()V", false, done);
+  java.DefineMethod(kWeb, "join", "()V", false, done);
+  java.DefineMethod(kWeb, "isAlive", "()Z", false, done);
 }
 
 // jar:file://<apk>!/<entry> and file://<path>. Anything else has no network here.
@@ -1348,7 +1355,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallServiceConnection(java, services);
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
-  InstallWebRequests(java, tasks);
+  InstallWebRequests(java, tasks, services.log);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
   java.DefineMethod(kPlayer, "initializeGoogleAr", "()Z", false,
