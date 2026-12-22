@@ -8,6 +8,13 @@
 // only records what to boot; rb_ios_start's thread boots it once, then initialises and draws.
 
 #include "rb_ios.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <cstddef>
+#include <sys/types.h>
+#include <unistd.h>
+extern "C" int csops(pid_t pid, unsigned int ops, void* useraddr, std::size_t usersize);  // not in the public SDK
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -164,6 +171,18 @@ bool MapJitWorks() {
 #endif
 }
 
+/// A debugger that attached and left again (StikDebug does exactly that) clears P_TRACED but leaves
+/// CS_DEBUGGED, which is what lets the process run code it wrote after an mprotect to R|X.
+bool CodeSigningDebugged() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  std::uint32_t flags = 0;
+  if (csops(::getpid(), 0 /* CS_OPS_STATUS */, &flags, sizeof flags) != 0) return false;
+  return (flags & 0x10000000u) != 0;  // CS_DEBUGGED
+#else
+  return false;
+#endif
+}
+
 bool JitAvailable() {
   // MAP_JIT is the permission the engine's code blocks now use (patches/dynarmic/0011), so it is the
   // answer. The old probe asked whether an R|X page could be made writable with mprotect; on iOS that
@@ -176,7 +195,7 @@ bool JitAvailable() {
   // The probe runs again for every launch, not once per process: the grant can arrive *after* the app
   // started — StikDebug (and SideStore's own JIT) enable it for a running app, and the next game the
   // player starts should see it. A cached "no" would keep the interpreter for the rest of the session.
-  const int v = MapJitWorks() ? 1 : 0;
+  const int v = MapJitWorks() || CodeSigningDebugged() ? 1 : 0;
   g_jit_available.store(v, std::memory_order_relaxed);
   return v == 1;
 }
@@ -880,12 +899,12 @@ bool RbIosSession::Boot(std::string* err) {
   } else if (jit_crashed_this_build && !jit_wanted) {
     // the marker explains it; no second line
   } else if (jit_wanted) {
-    self->Log("jit: MAP_JIT is granted — Tier J is available (mprotect_flip=" +
-              std::to_string(ProbeExecutableMemory() ? 1 : 0) + ")");
+    self->Log("jit: Tier J is available (map_jit=" + std::to_string(MapJitWorks() ? 1 : 0) +
+              " debugged=" + std::to_string(CodeSigningDebugged() ? 1 : 0) + ")");
   } else {
     // The two facts beside the refusal say which kind of launch this was (a debugger, a signed grant,
     // or neither) and whether the old, unsafe mprotect path would have looked green here.
-    self->Log("jit: no MAP_JIT grant — Tier J is skipped (debugger=" +
+    self->Log("jit: no MAP_JIT or debugger grant — Tier J is skipped (debugger=" +
               std::to_string(DebuggerAttached() ? 1 : 0) + " mprotect_flip=" +
               std::to_string(ProbeExecutableMemory() ? 1 : 0) + ")");
   }

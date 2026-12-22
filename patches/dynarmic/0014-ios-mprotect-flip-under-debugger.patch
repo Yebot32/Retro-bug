@@ -1,0 +1,54 @@
+iOS: fall back to an mprotect W^X flip when MAP_JIT is refused to a debugger-attached process.
+diff --git a/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp b/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
+index ea5b6bc..e927043 100644
+--- a/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
++++ b/external/dynarmic/externals/oaknut/include/oaknut/code_block.hpp
+@@ -39,6 +39,15 @@ public:
+         // MAP_JIT mapping is what the kernel grants to a launch with JIT permission, and it fails with
+         // EPERM otherwise, which makes the construction itself the honest capability test.
+         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
++#    if TARGET_OS_IPHONE
++        // RetroBug (patches/dynarmic/0014): a sideloaded app is refused MAP_JIT even after a debugger attached
++        // (StikDebug). Such a process may still run pages it flips R|W -> R|X, which is what m_flip does. The app
++        // only selects the JIT when one of the two grants is present, so this is never reached without one.
++        if (m_memory == MAP_FAILED) {
++            m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
++            m_flip = true;
++        }
++#    endif
+ #elif defined(__NetBSD__)
+         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_MPROTECT(PROT_READ | PROT_WRITE | PROT_EXEC), MAP_ANON | MAP_PRIVATE, -1, 0);
+ #elif defined(__OpenBSD__)
+@@ -86,7 +95,10 @@ public:
+         // RetroBug (patches/dynarmic/0011): MAP_JIT pages are switched, not mprotect()ed — on iOS the
+         // mprotect flip leaves a page the kernel will kill on execution. The toggle is per thread, which
+         // is exactly the scope of a code emission.
+-        set_write_protected(true);
++        if (m_flip)
++            mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
++        else
++            set_write_protected(true);
+ #elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
+ #endif
+@@ -95,7 +107,10 @@ public:
+     void unprotect()
+     {
+ #if defined(__APPLE__)
+-        set_write_protected(false);
++        if (m_flip)
++            mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
++        else
++            set_write_protected(false);
+ #elif defined(__NetBSD__) || defined(__OpenBSD__)
+         mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
+ #endif
+@@ -153,6 +168,8 @@ protected:
+     std::size_t m_size = 0;
+ 
+ private:
++    bool m_flip = false;  ///< no MAP_JIT grant: switch protection with mprotect instead
++
+     /// RetroBug (patches/dynarmic/0011): the public iOS SDK marks `pthread_jit_write_protect_np`
+     /// unavailable, but libsystem exports it and a MAP_JIT page needs exactly that toggle — without it a
+     /// store to the code page faults. Resolve it at run time (the macOS API is declared, so it is called
