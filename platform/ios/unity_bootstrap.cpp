@@ -1347,7 +1347,6 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kNativeUtil, "setLanguage", "(Ljava/lang/String;Ljava/lang/String;)V", false, nothing);
     java.DefineMethod(kNativeUtil, "onLanguageInitOver", "()V", false, nothing);
     // Nothing is percent-encoded in what this game passes through Uri.decode.
-    java.DefineClass("android/net/Uri", "java/lang/Object");
     java.DefineMethod("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", true,
                       [](Java& j, int, const auto& args) { return j.NewString(j.GetStringChars(args.at(0))); });
   }
