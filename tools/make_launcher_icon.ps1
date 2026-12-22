@@ -14,7 +14,7 @@
 #     part of the figure is that dark.
 # The key is therefore written as transparency, and the scaled copies are drawn in premultiplied-alpha
 # format so the downscale does not leave a grey halo where the black met the outline.
-param([string]$Source = 'file_0000000033448211bbdb620eed523634.png')
+param([string]$Source = 'art/icon-source.png')
 Add-Type -AssemblyName System.Drawing
 
 $src = Join-Path (Get-Location) $Source
