@@ -616,6 +616,13 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   j.DefineMethod("android/content/Context", "getClassLoader", "()Ljava/lang/ClassLoader;", false,
                  [class_loader](TableJava& f, int, const auto&) { return f.MakeRef(class_loader); });
   j.DefineClass("android/content/res/AssetManager", "java/lang/Object");
+  // Native SDKs (Epic's among them) reach the application this way instead of being handed a Context.
+  j.DefineClass("android/app/Application", "android/content/ContextWrapper");
+  j.DefineClass("android/app/ActivityThread", "java/lang/Object");
+  j.DefineMethod("android/app/ActivityThread", "currentActivityThread", "()Landroid/app/ActivityThread;", true,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/app/ActivityThread"); });
+  j.DefineMethod("android/app/ActivityThread", "getApplication", "()Landroid/app/Application;", false,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/app/Application"); });
   // PikPok's native calls Destroy() on the manager it was handed when the game ends.
   j.DefineMethod("android/content/res/AssetManager", "Destroy", "()V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });

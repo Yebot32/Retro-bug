@@ -453,6 +453,18 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
   });
   if (*oes != '\0') AddSpecial("glUnmapBufferEXT", specials_.at(unmap_name));
   }
+  // GL_OES_mapbuffer's whole-buffer map, which the context advertises. It is a range map over the buffer's size
+  // that also reads, so bytes the guest leaves alone survive the unmap.
+  if (const auto range = specials_.find("glMapBufferRangeEXT"); range != specials_.end()) {
+    AddSpecial("glMapBufferOES", [map_range = range->second](exec::MachineState& s, std::string* why) {
+      GLint size = 0;
+      glGetBufferParameteriv(s.r[0], GL_BUFFER_SIZE, &size);
+      s.r[1] = 0;
+      s.r[2] = static_cast<std::uint32_t>(size);
+      s.r[3] = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
+      return map_range(s, why);
+    });
+  }
   const auto write_gl_pointer = [this](std::uint32_t out, void* host, std::string* why) {
     std::uint32_t guest = 0;
     const auto value = reinterpret_cast<std::uintptr_t>(host);
