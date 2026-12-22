@@ -16,6 +16,7 @@
 #    include <dlfcn.h>
 #    include <libkern/OSCacheControl.h>
 #    include <mach/mach.h>
+#    include <sys/sysctl.h>
 #    include <pthread.h>
 #    include <sys/mman.h>
 #    include <unistd.h>
@@ -24,6 +25,30 @@
 #endif
 
 namespace oaknut {
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace detail {
+
+/// StikDebug's "universal" protocol: the attached debugger writes one byte into every page of the region, which is
+/// what lets iOS 26+ run code the app writes there afterwards.
+__attribute__((noinline, naked)) inline void JitPrepareRegion(void*, std::size_t)
+{
+    asm("mov x16, #1\n"
+        "brk #0xf00d\n"
+        "ret");
+}
+
+/// A breakpoint with nobody attached kills the process, so it is only executed under a live debugger.
+inline bool Traced()
+{
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, ::getpid()};
+    struct kinfo_proc info = {};
+    std::size_t size = sizeof(info);
+    return ::sysctl(mib, 4, &info, &size, nullptr, 0) == 0 && (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+}  // namespace detail
+#endif
 
 class CodeBlock {
 public:
@@ -48,6 +73,8 @@ public:
         if (m_memory == MAP_FAILED) {
             m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
             if (m_memory != MAP_FAILED) {
+                if (detail::Traced())
+                    detail::JitPrepareRegion(m_memory, size);
                 vm_address_t alias = 0;
                 vm_prot_t cur = 0, max = 0;
                 if (vm_remap(mach_task_self(), &alias, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
