@@ -1358,6 +1358,15 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallWebRequests(java, tasks, services.log);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
+  {
+    // On a device the activity exists before the engine library loads; old Unity loaders read it from JNI_OnLoad.
+    const auto player = java.FindClass(kPlayer);
+    const auto field = java.GetFieldID(player, "currentActivity", kActivitySig, true);
+    const auto activity = java.NewInstance(kActivity);
+    java.SetField('L', true, player, field, java.NewGlobalRef(activity));
+    java.DeleteLocalRef(activity);
+    java.DeleteLocalRef(player);
+  }
   java.DefineMethod(kPlayer, "initializeGoogleAr", "()Z", false,
                     [](Java&, int, const auto&) { return 0u; });
   const auto apk_path = std::filesystem::path(apk).u16string();
@@ -1468,13 +1477,12 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
     return global;
   };
   receiver_ = pin(kPlayer);
-  activity_ = pin(kActivity);
   surface_ = pin(kSurface);
   touch_available_ = Has("nativeInjectEvent", "(Landroid/view/InputEvent;)Z");
   if (touch_available_) touch_event_ = pin(kMotion);
   const auto player = java_.FindClass(kPlayer);
   const auto activity_field = java_.GetFieldID(player, "currentActivity", kActivitySig, true);
-  java_.SetField('L', true, player, activity_field, activity_);
+  activity_ = java_.NewGlobalRef(java_.GetField('L', true, player, activity_field));
   java_.DeleteLocalRef(player);
 
   boot_.Live("unity: initJni with UnityPlayerActivity");
