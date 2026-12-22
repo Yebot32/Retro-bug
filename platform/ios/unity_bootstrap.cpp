@@ -1524,6 +1524,9 @@ bool UnityBootstrap::StartLegacy(const std::string& apk, std::string* why) {
   };
   const auto apk_path = std::filesystem::path(apk).u16string();
   boot_.Live("unity: Unity 3 startup");
+  // Its Java side loads "mono" before the engine. That library is a small loader whose JNI_OnLoad opens the
+  // real one from the APK's assets; without it every forwarded Mono call has nowhere to go.
+  if (!boot_.LoadJavaPlugin("libmono.so", why)) return false;
   if (!call_string("nativeFile", "(Ljava/lang/String;)V", apk_path)) return false;
   if (!Call("initJni", "()V", {}, why)) return false;
   if (Has("nativeInitWWW", "(Ljava/lang/Class;)V")) {
