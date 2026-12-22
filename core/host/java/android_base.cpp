@@ -425,6 +425,19 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                    return static_cast<std::uint64_t>(f.NewJavaString(U(buf)));
                  });
 
+  // ---- java/lang/Boolean: the boxed form Unity scripts pass through AndroidJavaObject.
+  j.DefineClass("java/lang/Boolean", "java/lang/Object");
+  j.DefineField("java/lang/Boolean", "value", "Z", false);
+  j.DefineMethod("java/lang/Boolean", "<init>", "(Z)V", false,
+                 [](TableJava& f, int self, const std::vector<std::uint64_t>& a) {
+                   f.PutField(self, "value", a[0] & 1);
+                   return std::uint64_t{0};
+                 });
+  j.DefineMethod("java/lang/Boolean", "booleanValue", "()Z", false,
+                 [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.FieldOf(self, "value"));
+                 });
+
   // ---- java/lang/System: the clock and properties a native title uses to time its frames.
   j.DefineClass("java/lang/System", "java/lang/Object");
   j.DefineMethod("java/lang/System", "currentTimeMillis", "()J", true,

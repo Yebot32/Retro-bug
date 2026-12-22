@@ -617,6 +617,14 @@ std::uint32_t EglShim::SwapBuffers(void* display, void* surface) {
   std::string err;
   if (!EnsureDrawable(&err)) return 0;
   EAGLContext* ctx = (__bridge EAGLContext*)context_;
+  // A few early frames and one every half minute: enough to tell a game that draws black from one whose
+  // picture never reaches the window.
+  const std::uint64_t n = presents_.load(std::memory_order_relaxed) + 1;
+  if (n == 60 || n == 300 || n % 900 == 0) {
+    std::string pixels;
+    SamplePixels(&pixels);
+    LogLine("egl: present " + std::to_string(n) + " pixels: " + pixels);
+  }
   GLint previous = 0;
   glGetIntegerv(0x8CA7, &previous);  // GL_RENDERBUFFER_BINDING
   if (client_version_ == 1) {
