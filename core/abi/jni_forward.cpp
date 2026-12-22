@@ -657,8 +657,8 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
   }
   // Object 0 and method 0 together, on a void instance call: the guest is cleaning up a Java object it never made
   // (libunity's AndroidWWW calls join() on an empty request in MadTruck). There is nothing to call.
-  std::uint32_t target = 0;
-  if (mid == 0 && family == 'V' && jni::ArgWord(s, memory_, 1, &target) && target == 0 &&
+  std::uint32_t self_ref = 0;
+  if (mid == 0 && family == 'V' && jni::ArgWord(s, memory_, 1, &self_ref) && self_ref == 0 &&
       !is_static) {
     static std::atomic<bool> said{false};
     if (!said.exchange(true)) std::fprintf(stderr, "jni: skipped a void call with no object and no method\n");
