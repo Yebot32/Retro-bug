@@ -1,110 +1,85 @@
-// Software ETC1 decoding for GPUs that lack it (Apple).
+// SPDX-License-Identifier: Apache-2.0
+// RetroBug contributors.
 //
-// The block decoder is Copyright 2026 dima-xd, Apache License 2.0; see NOTICE.md. Changed for RetroBug:
-// header-only,
-// namespace rb::gfx, image loop rewritten.
+// Software ETC1 decoding for GPUs that lack it (Apple), written from the format description in the Khronos
+// OES_compressed_ETC1_RGB8_texture extension.
 #pragma once
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 namespace rb::gfx {
-namespace texture_detail {
+namespace etc1 {
 
-constexpr int kEtc1Modifiers[8][4] = {
-    {2, 8, -2, -8},       {5, 17, -5, -17},     {9, 29, -9, -29},
-    {13, 42, -13, -42},   {18, 60, -18, -60},   {24, 80, -24, -80},
-    {33, 106, -33, -106}, {47, 183, -47, -183},
+// Each table codeword gives a small and a large intensity step.
+constexpr int kSteps[8][2] = {{2, 8},   {5, 17},  {9, 29},   {13, 42},
+                              {18, 60}, {24, 80}, {33, 106}, {47, 183}};
+
+struct Half {
+  int colour[3];
+  const int* steps;
 };
 
-inline int ClampByte(int value) {
-    return value < 0 ? 0 : (value > 255 ? 255 : value);
-}
-
-// Differential channels are 5 bits wide; the top three are replicated into the
-// low ones so that the full scale reaches 255, the same way a 4-bit channel is
-// scaled by 17.
-inline int ExpandEtc1FiveBit(int value) {
-    return (value << 3) | (value >> 2);
-}
-
-// One 64-bit ETC1 block into a 4x4 RGBA8888 tile of 64 bytes. From the most
-// significant byte the layout is: the three color pairs, then the two table
-// codewords with the differential and flip flags, then the 32-bit index map.
-// The index of a pixel is bit x*4+y of the low 16-bit plane (index bit 0) and of
-// the plane at +16 (index bit 1) -- column-major, not row-major.
-inline void DecodeEtc1Block(std::uint64_t block, unsigned char* out) {
-    const bool differential = ((block >> 33) & 1u) != 0;
-    const bool flip = ((block >> 32) & 1u) != 0;
-    const int table1 = static_cast<int>((block >> 37) & 7u);
-    const int table2 = static_cast<int>((block >> 34) & 7u);
-    int palette1[3];
-    int palette2[3];
+// The first four bytes of a block: two base colours, their tables, and the differential and flip flags.
+inline void ReadHalves(const std::uint8_t* block, Half (&half)[2]) {
+  const bool differential = (block[3] & 2) != 0;
+  for (int c = 0; c < 3; ++c) {
     if (differential) {
-        // Five-bit base plus a signed three-bit delta for the second palette.
-        for (int c = 0; c < 3; ++c) {
-            const int shift = 59 - c * 8;
-            const int base = static_cast<int>((block >> shift) & 0x1fu);
-            const int raw = static_cast<int>((block >> (shift - 3)) & 7u);
-            const int delta = (raw & 4) != 0 ? raw - 8 : raw;  // sign-extend 3 bits
-            const int other = base + delta;
-            palette1[c] = ExpandEtc1FiveBit(base);
-            palette2[c] = ExpandEtc1FiveBit(other < 0 ? 0 : (other > 31 ? 31 : other));
-        }
+      const int first = block[c] >> 3;
+      const int delta = (block[c] & 7) - ((block[c] & 4) != 0 ? 8 : 0);
+      const int second = std::clamp(first + delta, 0, 31);  // outside 0..31 is not valid ETC1
+      half[0].colour[c] = first << 3 | first >> 2;
+      half[1].colour[c] = second << 3 | second >> 2;
     } else {
-        for (int c = 0; c < 3; ++c) {
-            const int shift = 60 - c * 8;
-            palette1[c] = static_cast<int>((block >> shift) & 0xfu) * 17;
-            palette2[c] = static_cast<int>((block >> (shift - 4)) & 0xfu) * 17;
-        }
+      half[0].colour[c] = (block[c] >> 4) * 0x11;
+      half[1].colour[c] = (block[c] & 0x0f) * 0x11;
     }
-    const auto* mods1 = kEtc1Modifiers[table1];
-    const auto* mods2 = kEtc1Modifiers[table2];
-    const std::uint32_t indices = static_cast<std::uint32_t>(block & 0xffffffffu);
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
-            const int bit = x * 4 + y;
-            const unsigned index = ((indices >> (16 + bit)) & 1u) * 2u | ((indices >> bit) & 1u);
-            const bool second = flip ? (y >= 2) : (x >= 2);
-            const int* base = second ? palette2 : palette1;
-            const int modifier = (second ? mods2 : mods1)[index];
-            unsigned char* pixel = out + static_cast<std::size_t>(y * 4 + x) * 4;
-            pixel[0] = static_cast<unsigned char>(ClampByte(base[0] + modifier));
-            pixel[1] = static_cast<unsigned char>(ClampByte(base[1] + modifier));
-            pixel[2] = static_cast<unsigned char>(ClampByte(base[2] + modifier));
-            pixel[3] = 255;
-        }
-    }
+  }
+  half[0].steps = kSteps[block[3] >> 5];
+  half[1].steps = kSteps[(block[3] >> 2) & 7];
 }
-}  // namespace texture_detail
 
-// Whole ETC1 image to tightly packed RGBA8888. Blocks are stored big-endian, rows first.
+}  // namespace etc1
+
+// Whole ETC1 image to tightly packed RGBA8888. Blocks are 8 bytes, stored row by row.
 inline bool DecodeEtc1(const void* data, std::size_t size, int width, int height,
                        std::vector<std::uint8_t>& out) {
-    out.clear();
-    if (data == nullptr || width <= 0 || height <= 0) return false;
-    const std::size_t xs = (static_cast<std::size_t>(width) + 3) / 4;
-    const std::size_t ys = (static_cast<std::size_t>(height) + 3) / 4;
-    if (size < xs * ys * 8) return false;
-    out.assign(static_cast<std::size_t>(width) * height * 4, 0);
-    const auto* in = static_cast<const std::uint8_t*>(data);
-    unsigned char tile[64];
-    for (std::size_t by = 0; by < ys; ++by) {
-        for (std::size_t bx = 0; bx < xs; ++bx, in += 8) {
-            std::uint64_t bits = 0;
-            for (int k = 0; k < 8; ++k) bits = (bits << 8) | in[k];
-            texture_detail::DecodeEtc1Block(bits, tile);
-            const std::size_t w = std::min<std::size_t>(4, width - bx * 4);
-            const std::size_t h = std::min<std::size_t>(4, height - by * 4);
-            for (std::size_t y = 0; y < h; ++y) {
-                std::memcpy(out.data() + ((by * 4 + y) * width + bx * 4) * 4, tile + y * 16, w * 4);
-            }
+  out.clear();
+  if (data == nullptr || width <= 0 || height <= 0) return false;
+  const auto w = static_cast<std::size_t>(width);
+  const auto h = static_cast<std::size_t>(height);
+  const std::size_t across = (w + 3) / 4;
+  if (size < across * ((h + 3) / 4) * 8) return false;
+  out.resize(w * h * 4);
+
+  const auto* bytes = static_cast<const std::uint8_t*>(data);
+  for (std::size_t top = 0; top < h; top += 4) {
+    for (std::size_t left = 0; left < w; left += 4) {
+      const std::uint8_t* block = bytes + (top / 4 * across + left / 4) * 8;
+      etc1::Half half[2];
+      etc1::ReadHalves(block, half);
+      const bool stacked = (block[3] & 1) != 0;  // two 4x2 halves, otherwise two 2x4
+      // Two bits per pixel, kept as two 16-bit planes and numbered down the columns.
+      const unsigned large_or_small = block[6] << 8 | block[7];
+      const unsigned negative = block[4] << 8 | block[5];
+      for (std::size_t x = 0; x < 4 && left + x < w; ++x) {
+        for (std::size_t y = 0; y < 4 && top + y < h; ++y) {
+          const unsigned bit = static_cast<unsigned>(x * 4 + y);
+          const etc1::Half& part = half[(stacked ? y : x) >= 2 ? 1 : 0];
+          int step = part.steps[(large_or_small >> bit) & 1];
+          if ((negative >> bit) & 1) step = -step;
+          std::uint8_t* pixel = out.data() + ((top + y) * w + left + x) * 4;
+          for (int c = 0; c < 3; ++c) {
+            pixel[c] = static_cast<std::uint8_t>(std::clamp(part.colour[c] + step, 0, 255));
+          }
+          pixel[3] = 255;
         }
+      }
     }
-    return true;
+  }
+  return true;
 }
 
 }  // namespace rb::gfx

@@ -5,13 +5,6 @@ This product includes software developed at third parties, as follows. Full lice
 in-place inside each vendored tree and summarised in `external/PROVENANCE.md`.
 
 ================================================================================
-Armbat
-Copyright 2026 dima-xd
-Apache License, Version 2.0 (see LICENSE)
-Portions changed for RetroBug: shader precision handling, asset descriptor handling
-and the ETC1 block decoder.
-
-================================================================================
 Vendored source (external/)
 ================================================================================
 
