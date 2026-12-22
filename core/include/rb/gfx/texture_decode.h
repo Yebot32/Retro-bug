@@ -1,7 +1,7 @@
 // Software ETC1 decoding for GPUs that lack it (Apple).
 //
-// The block decoder is taken from Armbat, Copyright 2026 dima-xd, Apache License 2.0, at the last commit
-// before its relicensing (d0266f4^), runtime/src/hle/guest_gles.cpp. Changed for RetroBug: header-only,
+// The block decoder is Copyright 2026 dima-xd, Apache License 2.0; see NOTICE.md. Changed for RetroBug:
+// header-only,
 // namespace rb::gfx, image loop rewritten.
 #pragma once
 

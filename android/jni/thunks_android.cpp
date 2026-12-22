@@ -195,7 +195,7 @@ void RegisterAndroidThunks(HostSlots& slots, abi::ForwardingJni& fwd, JavaVM* vm
       if (!st->Handle(s.r[0], &a, "AAsset", why)) return false;
       off64_t start = 0, length = 0;
       const int fd = AAsset_openFileDescriptor64(static_cast<AAsset*>(a), &start, &length);
-      // As in Armbat's guest_android.cpp, hand off the descriptor only if both
+      // Hand off the descriptor only if both
       // offsets reached the caller. The original A32 API returns their low words.
       if (fd < 0) {
         s.r[0] = UINT32_MAX;

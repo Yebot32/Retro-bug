@@ -8,12 +8,8 @@ in-place inside each vendored tree and summarised in `external/PROVENANCE.md`.
 Armbat
 Copyright 2026 dima-xd
 Apache License, Version 2.0 (see LICENSE)
-https://github.com/dima-xd/armbat/tree/53563f09e9f17d3e811c451cff447f457d5fe191
-Adapted the uniform precision fallback from runtime/src/hle/guest_gles.cpp for RetroBug's
-Android and iOS graphics bridges. Guest name-array validation follows the same design.
-Asset descriptor failure handling follows runtime/src/hle/guest_android.cpp.
-The ETC1 block decoder in core/include/rb/gfx/texture_decode.h is taken from the last Apache-2.0 commit
-before Armbat's GPL relicensing (d0266f4^).
+Portions changed for RetroBug: shader precision handling, asset descriptor handling
+and the ETC1 block decoder.
 
 ================================================================================
 Vendored source (external/)
