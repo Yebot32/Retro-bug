@@ -1336,6 +1336,20 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kNativeUtil, "IsTapTapChannel", "()Z", false, [](Java&, int, const auto&) { return 0u; });
     java.DefineMethod(kNativeUtil, "initPay", "(Ljava/lang/String;Ljava/lang/String;)Z", false,
                       [](Java&, int, const auto&) { return 0u; });
+    java.DefineMethod(kNativeUtil, "getIntValue", "(ILjava/lang/String;Ljava/lang/String;I)I", false,
+                      [](Java&, int, const auto& args) { return args.at(3); });
+    java.DefineMethod(kNativeUtil, "getData", "(ILjava/lang/String;)Ljava/lang/String;", false,
+                      [](Java& j, int, const auto&) { return j.NewString(u""); });
+    java.DefineMethod(kNativeUtil, "getBuildConfig", "()Z", false, [](Java&, int, const auto&) { return 0u; });
+    const auto nothing = [](Java&, int, const auto&) { return 0u; };
+    java.DefineMethod(kNativeUtil, "<init>", "()V", false, nothing);
+    java.DefineMethod(kNativeUtil, "reportInfoc", "(Ljava/lang/String;Ljava/lang/String;Z)V", false, nothing);
+    java.DefineMethod(kNativeUtil, "setLanguage", "(Ljava/lang/String;Ljava/lang/String;)V", false, nothing);
+    java.DefineMethod(kNativeUtil, "onLanguageInitOver", "()V", false, nothing);
+    // Nothing is percent-encoded in what this game passes through Uri.decode.
+    java.DefineClass("android/net/Uri", "java/lang/Object");
+    java.DefineMethod("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", true,
+                      [](Java& j, int, const auto& args) { return j.NewString(j.GetStringChars(args.at(0))); });
   }
   {
     // Prime31's Android helper is a Java plug-in inside the APK; its callers only need to hear that no
@@ -1345,6 +1359,9 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kEtcetera, "instance", "()Ljava/lang/Object;", true, [](Java& j, int, const auto&) {
       return j.NewInstance("com/prime31/EtceteraPlugin");
     });
+    // The app's own storage is always writable, so every permission it asks about is already held.
+    java.DefineMethod(kEtcetera, "checkSelfPermission", "(Ljava/lang/String;)Z", false,
+                      [](Java&, int, const auto&) { return 1u; });
     java.DefineMethod(kEtcetera, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", false,
                       [](Java&, int, const auto&) { return 0u; });
   }
