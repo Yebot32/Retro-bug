@@ -1313,8 +1313,9 @@ std::vector<loader::Symbol> IosHost::LegacyExports(const std::string& library) {
   }
   const bool gles = library.starts_with("libGLES");
   if (library.empty() || gles) {
-    for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
-      if (specials_.contains(name)) add(name);
+    // Entry points answered by hand rather than by a thunk (glGetString and the like).
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("gl") && !gfx::FindThunk(name)) add(name);
     }
   }
   for (const auto& [name, entry] : gfx::ThunkTable()) {
