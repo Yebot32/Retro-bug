@@ -44,7 +44,8 @@ public:
         // (StikDebug). Such a process may still run pages it flips R|W -> R|X, which is what m_flip does. The app
         // only selects the JIT when one of the two grants is present, so this is never reached without one.
         if (m_memory == MAP_FAILED) {
-            m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+            // Mapped runnable first: a mapping born R|W did not become executable (SIGBUS on first run).
+            m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
             m_flip = true;
         }
 #    endif

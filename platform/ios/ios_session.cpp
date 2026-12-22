@@ -880,6 +880,13 @@ bool RbIosSession::Boot(std::string* err) {
       char buf[64] = {};
       if (CFStringGetCString(v, buf, sizeof buf, kCFStringEncodingUTF8)) build = buf;
     }
+    // CFBundleVersion stays the same across CI builds; without the commit, one crash would keep every
+    // later build off the JIT.
+    if (CFStringRef v = static_cast<CFStringRef>(
+            CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("RBGitCommit")))) {
+      char buf[64] = {};
+      if (CFStringGetCString(v, buf, sizeof buf, kCFStringEncodingUTF8)) build += std::string{"+"} + buf;
+    }
   }
 #endif
   const std::string jit_marker = self->session_dir + "/jit-attempt";
