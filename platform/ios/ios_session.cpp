@@ -983,6 +983,8 @@ bool RbIosSession::Boot(std::string* err) {
     rb::host::BootConfig attempt_cfg = cfg;
     attempt_cfg.ctor_tier = mode == Engine::Jit ? 2 : 1;
     attempt_cfg.enable_jit = mode == Engine::Jit;
+    // What the last launch translated is translated ahead in this one. In the cache: it can always be rebuilt.
+    if (mode == Engine::Jit) attempt_cfg.block_history = self->session_dir + "/cache/translated-blocks";
 #if defined(RB_AOT_PROFILE)
     attempt_cfg.aot = mode == Engine::Aot ? aot_selected : nullptr;
 #endif

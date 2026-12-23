@@ -82,7 +82,7 @@ bool Waits(const std::string& name) {
   static const std::set<std::string> k = {"eglSwapBuffers", "eglMakeCurrent", "eglInitialize", "eglTerminate",
                                           "eglWaitGL", "eglWaitClient", "eglWaitNative", "eglSwapInterval",
                                           "eglCreateWindowSurface", "eglDestroySurface", "eglDestroyContext",
-                                          "glFinish", "glFlush"};
+                                          "glFinish", "glFlush", "glClientWaitSync", "glWaitSync"};
   return k.count(name) != 0;
 }
 
@@ -1106,6 +1106,7 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
 }
 
 void IosHost::PumpAudio() {
+  runtime::Ggl::AudioCallback audio(p_.ggl());  // a long guest turn gives way to sound that is due
   runtime::Ggl::Held lock(p_.ggl());
   sles_->Pump([this](std::uint32_t fn, std::uint32_t queue, std::uint32_t context) {
     exec::RunResult result{};
