@@ -24,12 +24,18 @@ import android.os.Bundle;
 import android.os.StrictMode;
 import android.util.Log;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 
 public final class Shims {
     public static final String TAG = "RBSHIM";
     public static final String TARGET_SDK = "target-sdk";
+    public static final String RECEIVERS = "receivers";
     public static final String STRICT_NETWORK = "strict-network";
     public static final String FILE_URI = "file-uri";
     public static final String PERMISSIONS = "permissions";
@@ -55,6 +61,7 @@ public final class Shims {
                     case STRICT_NETWORK: strictNetwork(out); break;
                     case FILE_URI: fileUri(out); break;
                     case PERMISSIONS: permissions(ctx, out); break;
+                    case RECEIVERS: receivers(out); break;
                     default: say(out, "shim " + id + " FAILED: unknown shim id (newer repackager than runtime?)");
                 }
             } catch (Throwable t) {
@@ -122,6 +129,41 @@ public final class Shims {
         // detection the platform turns on for a release app at this target, so LAX loses nothing else.
         StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX);
         say(out, "shim " + FILE_URI + ": file:// Uris may leave the process (no FileUriExposedException)");
+    }
+
+    // ---------------------------------------------------------------- receivers
+
+    /**
+     * Android 14 checks the export flag in the system server against the copy's real target, so the in-process target
+     * does not help: the request itself is given the flag, by standing in front of this process's activity manager.
+     */
+    static void receivers(List<String> out) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 34) return;
+        Field holder = android.app.ActivityManager.class.getDeclaredField("IActivityManagerSingleton");
+        holder.setAccessible(true);
+        final Object singleton = holder.get(null);
+        Class<?> type = Class.forName("android.util.Singleton");
+        type.getMethod("get").invoke(singleton);  // creates the instance before it is replaced
+        Field instance = type.getDeclaredField("mInstance");
+        instance.setAccessible(true);
+        final Object real = instance.get(singleton);
+        Class<?> am = Class.forName("android.app.IActivityManager");
+        instance.set(singleton, Proxy.newProxyInstance(am.getClassLoader(), new Class<?>[]{am},
+                new InvocationHandler() {
+                    @Override public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                        // The flags are the last argument of registerReceiver and of registerReceiverWithFeature.
+                        if (m.getName().startsWith("registerReceiver") && args != null
+                                && args[args.length - 1] instanceof Integer) {
+                            args[args.length - 1] = ReceiverFlags.withExport((Integer) args[args.length - 1]);
+                        }
+                        try {
+                            return m.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    }
+                }));
+        say(out, "shim " + RECEIVERS + ": registerReceiver without RECEIVER_* is exported, as before Android 14");
     }
 
     // ---------------------------------------------------------------- permissions

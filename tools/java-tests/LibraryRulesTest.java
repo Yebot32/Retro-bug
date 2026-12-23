@@ -86,6 +86,8 @@ public class LibraryRulesTest {
                 "Game Station needs legacy Firebase and HTTP asset delivery");
         check(LibraryRules.legacyPushTarget("com.kabam.swat.rb", 33) == 30,
                 "Uprising's SmartPush service keeps legacy PendingIntents");
+        check(LibraryRules.legacyPushTarget("com.sega.smbbounce.rb", 35) == 33,
+                "Monkey Ball Bounce loads a dex it has just written, refused from 34");
         check(LibraryRules.legacyPushTarget("com.example.game", 34) == 34, "other games are unchanged");
         check(LibraryRules.forcedOutputTarget(24, 30) == 30,
                 "the legacy PendingIntent cap may lower an original target above 30");

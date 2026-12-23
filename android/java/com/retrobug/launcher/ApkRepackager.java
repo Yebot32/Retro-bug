@@ -110,8 +110,6 @@ final class ApkRepackager {
     /** M6 aspect of the next conversion: "stretch" (untouched), "fit169" or "fit43" (activities pinned to that shape). */
     static volatile String aspect = "stretch";
     static final String ASPECT_META = "com.retrobug.aspect";
-    /** "1" when a copy was kept at target 33 because the game registers receivers the old way (LibraryRules). */
-    static final String RECEIVERS_META = "com.retrobug.receivers";
 
     static final class Result {
         String packageName;      // the output's package (the new one when renamed)
@@ -303,10 +301,9 @@ final class ApkRepackager {
             r.oldTargetSdk = oldT == null ? -1 : oldT;
             // Never below the install floor nor below the (new) minSdk; never lowered (LibraryRules, shared with the
             // library, which must know the target a copy will get). A native control is a diagnostic install on a
-            // device whose Play Protect blocks old targets: current (34 makes registerReceiver without RECEIVER_* fatal).
+            // device whose Play Protect blocks old targets: current (no runtime, so no receivers shim: 33).
             // An explicitly asked-for target wins in a native control too (diagnosing a game that needs < 31).
             int setting = targetFloor > 0 ? targetFloor : (nativeControl ? 33 : 0);
-            // A game that calls registerReceiver the old way would throw at 34+: such a copy stays at 33 (LibraryRules).
             int normalTarget = LibraryRules.outputTarget(oldT, oldMin, setting);
             int pushTarget = LibraryRules.legacyPushTarget(originalPackage, normalTarget);
             boolean legacyPush = pushTarget < normalTarget;
@@ -317,16 +314,7 @@ final class ApkRepackager {
                 r.report.add("targetSdk kept at " + requestedTarget
                         + ": the game does not run under the rules newer targets add (Android 12 and later)");
             }
-            boolean receivers = requestedTarget >= 34 && ShimPlan.effectiveTarget(oldT, oldMin) < 34
-                    && registersReceivers(zip);
-            int floorT = legacyPush
-                    ? requestedTarget
-                    : LibraryRules.outputTarget(oldT, oldMin, requestedTarget, receivers);
-            if (floorT != requestedTarget) {
-                ed.addMetaDataString(RECEIVERS_META, "1");
-                r.report.add("targetSdk kept at " + floorT + ": the game calls registerReceiver without the RECEIVER_* flags "
-                        + "Android 14 requires from target 34");
-            }
+            int floorT = requestedTarget;
             if (oldT == null && oldMin != null && floorT == oldMin) {
                 // An absent targetSdk means "= minSdk"; writing the floor here would lower it.
                 r.newTargetSdk = oldMin;
@@ -797,20 +785,6 @@ final class ApkRepackager {
         zo.putNextEntry(e);
         zo.write(data);
         zo.closeEntry();
-    }
-
-    /** True when any classesN.dex references a registerReceiver method (Context, ContextWrapper, Activity...). */
-    static boolean registersReceivers(ZipFile zip) {
-        for (Enumeration<? extends ZipEntry> en = zip.entries(); en.hasMoreElements(); ) {
-            ZipEntry e = en.nextElement();
-            if (!e.getName().matches("classes\\d*\\.dex")) continue;
-            try {
-                for (String ref : DexScanner.methodRefs(readFully(zip, e))) if (ref.contains("->registerReceiver")) return true;
-            } catch (IOException ex) {
-                // unreadable dex: the risk scan reports it later
-            }
-        }
-        return false;
     }
 
     /**

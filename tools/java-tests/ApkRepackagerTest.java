@@ -555,10 +555,8 @@ public class ApkRepackagerTest {
         } finally {
             ApkRepackager.targetFloor = 0;
         }
-        check(r.newTargetSdk == 33, "a receiver-registering game is kept at 33: " + r.newTargetSdk);
-        check(reportHas(r, "registerReceiver", "33"), "report says why: " + r.report);
-        check("1".equals(AxmlEditor.parse(readAll(out).get("AndroidManifest.xml")).metaDataString(ApkRepackager.RECEIVERS_META)),
-                "the copy records it (for the library's update check)");
+        check(r.newTargetSdk == 35, "a receiver-registering game gets the setting too: " + r.newTargetSdk);
+        check(reportHas(r, "shims", "receivers"), "report names the shim: " + r.report);
         // Without the call: the setting stands.
         Map<String, byte[]> y = new LinkedHashMap<>(x);
         y.put("classes.dex", Files.readAllBytes(new File(fixtures, "CleanFixture.dex").toPath()));
@@ -570,9 +568,6 @@ public class ApkRepackagerTest {
         } finally {
             ApkRepackager.targetFloor = 0;
         }
-        check(LibraryRules.outputTarget(22, 9, 35, true) == 33 && LibraryRules.outputTarget(22, 9, 35, false) == 35
-                && LibraryRules.outputTarget(34, 21, 35, true) == 35 && LibraryRules.outputTarget(22, 9, 30, true) == 30,
-                "outputTarget with receivers: capped at 33 only when it would reach 34+ and the original was below 34");
     }
 
     static void shimsWhenNotNeededOrImpossible() throws Exception {
