@@ -83,6 +83,10 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
         // and the currently executing block may have references to itself which need to be unlinked.
         RelinkForDescriptor(descriptor, nullptr);
 
+        if (dispatch_table) {
+            auto& entry = (*dispatch_table)[DispatchIndex(descriptor.Value())];
+            if (entry.tag == descriptor.Value()) entry = {};
+        }
         block_entries.erase(iter);
     }
 
@@ -90,6 +94,7 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
 }
 
 void AddressSpace::ClearCache() {
+    if (dispatch_table) dispatch_table->fill({});
     block_entries.clear();
     reverse_block_entries.clear();
     block_infos.clear();

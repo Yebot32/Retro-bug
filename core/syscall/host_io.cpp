@@ -31,7 +31,7 @@ namespace a32 {
 constexpr std::uint32_t kRead = 3, kWrite = 4, kOpen = 5, kClose = 6, kCreat = 8, kLink = 9, kUnlink = 10,
                         kChdir = 12, kChmod = 15, kLseek = 19, kAccess = 33, kRename = 38, kMkdir = 39, kRmdir = 40,
                         kDup = 41, kPipe = 42, kIoctl = 54, kFcntl = 55, kDup2 = 63, kSymlink = 83, kReadlink = 85,
-                        kFtruncate = 93, kFchmod = 94, kFsync = 118, kLlseek = 140, kNewselect = 142, kFlock = 143,
+                        kTruncate = 92, kFtruncate = 93, kFchmod = 94, kFsync = 118, kLlseek = 140, kNewselect = 142, kFlock = 143,
                         kReadv = 145, kWritev = 146, kFdatasync = 148, kPoll = 168, kPread64 = 180, kPwrite64 = 181,
                         kGetcwd = 183, kFtruncate64 = 194, kStat64 = 195, kLstat64 = 196, kFstat64 = 197,
                         kGetdents64 = 217, kFcntl64 = 221, kEpollCreate = 250, kEpollCtl = 251, kEpollWait = 252,
@@ -41,7 +41,9 @@ constexpr std::uint32_t kRead = 3, kWrite = 4, kOpen = 5, kClose = 6, kCreat = 8
                         kGetsockopt = 295, kSendmsg = 296, kRecvmsg = 297, kOpenat = 322, kMkdirat = 323,
                         kFstatat64 = 327, kUnlinkat = 328, kRenameat = 329, kLinkat = 330, kSymlinkat = 331,
                         kReadlinkat = 332, kFchmodat = 333, kFaccessat = 334, kPselect6 = 335, kPpoll = 336,
+                        kInotifyInit = 316, kInotifyAddWatch = 317, kInotifyRmWatch = 318,
                         kUtimensat = 348, kEventfd2 = 356, kEpollCreate1 = 357, kDup3 = 358, kPipe2 = 359,
+                        kInotifyInit1 = 360,
                         kAccept4 = 366, kStatx = 397, kRenameat2 = 382, kGettimeofday = 78, kSigaltstack = 186,
                         kUgetrlimit = 191, kGetuid32 = 199, kGetgid32 = 200, kGeteuid32 = 201, kGetegid32 = 202;
 }  // namespace a32
@@ -260,7 +262,7 @@ bool HostIo::Handles(std::uint32_t n) {
     case a32::kRead: case a32::kWrite: case a32::kOpen: case a32::kClose: case a32::kCreat: case a32::kLink:
     case a32::kUnlink: case a32::kChdir: case a32::kChmod: case a32::kLseek: case a32::kAccess: case a32::kRename:
     case a32::kMkdir: case a32::kRmdir: case a32::kDup: case a32::kPipe: case a32::kIoctl: case a32::kFcntl:
-    case a32::kDup2: case a32::kSymlink: case a32::kReadlink: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync:
+    case a32::kDup2: case a32::kSymlink: case a32::kReadlink: case a32::kTruncate: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync:
     case a32::kLlseek: case a32::kNewselect: case a32::kFlock: case a32::kReadv: case a32::kWritev:
     case a32::kFdatasync: case a32::kPoll: case a32::kPread64: case a32::kPwrite64: case a32::kGetcwd:
     case a32::kFtruncate64: case a32::kStat64: case a32::kLstat64: case a32::kFstat64: case a32::kGetdents64:
@@ -272,6 +274,7 @@ bool HostIo::Handles(std::uint32_t n) {
     case a32::kUnlinkat: case a32::kRenameat: case a32::kLinkat: case a32::kSymlinkat: case a32::kReadlinkat:
     case a32::kFchmodat: case a32::kFaccessat: case a32::kPselect6: case a32::kPpoll: case a32::kUtimensat:
     case a32::kEventfd2: case a32::kEpollCreate1: case a32::kDup3: case a32::kPipe2: case a32::kAccept4:
+    case a32::kInotifyInit: case a32::kInotifyInit1: case a32::kInotifyAddWatch: case a32::kInotifyRmWatch:
     case a32::kStatx:
     case a32::kRenameat2: case a32::kGettimeofday: case a32::kSigaltstack: case a32::kUgetrlimit:
     case a32::kGetuid32: case a32::kGetgid32: case a32::kGeteuid32: case a32::kGetegid32:
@@ -286,7 +289,7 @@ bool HostIo::TakesFd(std::uint32_t n) {
     case a32::kFcntl: case a32::kDup2: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync: case a32::kLlseek:
     case a32::kFlock: case a32::kReadv: case a32::kWritev: case a32::kFdatasync: case a32::kPread64:
     case a32::kPwrite64: case a32::kFtruncate64: case a32::kFstat64: case a32::kGetdents64: case a32::kFcntl64:
-    case a32::kFstatfs64: case a32::kDup3:
+    case a32::kFstatfs64: case a32::kDup3: case a32::kInotifyAddWatch: case a32::kInotifyRmWatch:
       return true;
     default: return false;
   }
@@ -296,12 +299,13 @@ bool HostIo::TakesPath(std::uint32_t n, unsigned* index) {
   switch (n) {
     case a32::kOpen: case a32::kCreat: case a32::kUnlink: case a32::kChdir: case a32::kChmod: case a32::kAccess:
     case a32::kRename: case a32::kMkdir: case a32::kRmdir: case a32::kReadlink: case a32::kStat64:
-    case a32::kLstat64: case a32::kStatfs64:
+    case a32::kLstat64: case a32::kStatfs64: case a32::kTruncate:
       *index = 0;
       return true;
     case a32::kOpenat: case a32::kMkdirat: case a32::kFstatat64: case a32::kUnlinkat: case a32::kRenameat:
     case a32::kRenameat2:
     case a32::kReadlinkat: case a32::kFchmodat: case a32::kFaccessat: case a32::kUtimensat: case a32::kStatx:
+    case a32::kInotifyAddWatch:
       *index = 1;
       return true;
     default: return false;
@@ -429,6 +433,9 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
                 : Transfer(m, a[1], a[2], false, &split, [fd, off](void* p, std::size_t n) { return ::pwrite(fd, p, n, off); });
         break;
       }
+      case a32::kTruncate:
+        r = path(0, &p1) ? R(::truncate(p1.c_str(), static_cast<std::int32_t>(a[1]))) : perr;
+        break;
       case a32::kFtruncate: r = R(::ftruncate(fd, static_cast<std::int32_t>(a[1]))); break;
       case a32::kFtruncate64:  // (fd, pad, lo, hi)
         r = R(::ftruncate(fd, static_cast<off_t>((static_cast<std::uint64_t>(a[3]) << 32) | a[2])));
@@ -448,6 +455,15 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
         break;
       }
       case a32::kEventfd2: r = R(platform::EventFd(a[0], a[1])); break;
+      case a32::kInotifyInit: case a32::kInotifyInit1:
+        r = R(platform::InotifyInit(fr.number == a32::kInotifyInit1 ? a[0] : 0));
+        break;
+      case a32::kInotifyAddWatch:
+        r = path(1, &p1) ? R(platform::InotifyAddWatch(fd, p1.c_str(), a[2])) : perr;
+        break;
+      case a32::kInotifyRmWatch:
+        r = R(platform::InotifyRemoveWatch(fd, static_cast<int>(a[1])));
+        break;
       case a32::kIoctl: {
         // Only the integer-pointer requests a game uses on sockets and pipes; the rest would need per-request structs.
         const std::uint32_t req = a[1];
@@ -465,8 +481,29 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
         } else if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
           cmd = cmd == 12 ? F_GETLK : cmd == 13 ? F_SETLK : F_SETLKW;
           r = R(::fcntl(fd, cmd, H(m, a[2])));
-        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // the 32-bit-offset struct flock
-          r = -EINVAL;
+        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // F_GETLK/F_SETLK/F_SETLKW with 32-bit offsets
+          struct Flock32 { std::int16_t type, whence; std::int32_t start, len, pid; };
+          Flock32 g{};
+          if (!m.Read(a[2], &g, sizeof g)) {
+            r = -EFAULT;
+            break;
+          }
+          struct flock host {};
+          host.l_type = g.type;
+          host.l_whence = g.whence;
+          host.l_start = g.start;
+          host.l_len = g.len;
+          r = R(::fcntl(fd, cmd == 5 ? F_GETLK : cmd == 6 ? F_SETLK : F_SETLKW, &host));
+          if (r == 0 && cmd == 5) {
+            const auto fits = [](std::int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; };
+            if (host.l_type != F_UNLCK && (!fits(host.l_start) || !fits(host.l_len))) {
+              r = -EOVERFLOW;  // as the kernel answers a 32-bit caller
+              break;
+            }
+            g = {host.l_type, host.l_whence, static_cast<std::int32_t>(host.l_start),
+                 static_cast<std::int32_t>(host.l_len), host.l_pid};
+            if (!m.Write(a[2], &g, sizeof g)) r = -EFAULT;
+          }
         } else {
           r = R(::fcntl(fd, cmd, static_cast<long>(static_cast<std::int32_t>(a[2]))));
         }

@@ -18,6 +18,9 @@ public class ObbRulesTest {
 
     public static void main(String[] a) {
         String p = "com.turner.fcallstars";
+        check(ObbRules.wrongGame("main.1.com.other.obb", p, p + ".rb"), "reject another game's raw OBB");
+        check(!ObbRules.wrongGame("patch.2." + p + ".rb.obb", p, p + ".rb"), "accept the copy's OBB");
+        check(!ObbRules.wrongGame("data.obb", p, p + ".rb"), "accept a custom filename");
         eq(ObbRules.copyName("main.45.com.turner.fcallstars.obb", p, 45, p + ".rb"), "main.45.com.turner.fcallstars.rb.obb", "main OBB renamed");
         eq(ObbRules.copyName("patch.46.com.turner.fcallstars.obb", p, 45, p + ".rb"), "patch.46.com.turner.fcallstars.rb.obb", "patch OBB keeps its own version");
         eq(ObbRules.copyName("10.com.sega.sonicracing.obb", "com.sega.sonicracing", 10, "com.sega.sonicracing.rb"), "10.com.sega.sonicracing.rb.obb",

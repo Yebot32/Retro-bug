@@ -79,8 +79,25 @@ final class ApkRepackager {
      * Generation 26 skips unnecessary host yields and reports CPU profile offsets by library.
      * Generation 27 wakes only the next thread waiting for the guest lock.
      */
-    // Generation 39 validates transferred save archives and checks storage before replacing progress.
-    static final int RUNTIME_STAMP = 39;
+    // Generation 41 supports Firebase file watches and Unity archive sizing in Game Station.
+    // Generation 44 caches indirect jumps and lets each game choose its worker CPU count.
+    // Generation 45 shortens audio waits and limits cold-frame catch-up in Game Station 4.9.0.
+    // Generation 46 validates save archives and replaces installed OBBs atomically.
+    // Generation 47 adds controller-to-touch, ad-library crash handling and writable code pages.
+    static final int RUNTIME_STAMP = 47;
+
+    // Only the tested Unity TimeManager layout. A cold JIT frame could otherwise advance
+    // the runner past its first lane trigger. Leave the fixed timestep and time scale intact.
+    static boolean limitRunCatchUp(String originalPackage, String path, byte[] data) {
+        if (!"com.BlueArk.SBGS".equals(originalPackage) || !"assets/bin/Data/globalgamemanagers".equals(path)
+                || data.length != 3791340
+                || !"16dab23c02d461dae494e55ac0c042da6bea7267ab927ea85ca8d0dfb4fbc0b7".equals(Patch.sha256(data))) {
+            return false;
+        }
+        java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN).putFloat(218932, 0.06f);
+        return true;
+    }
+
     static final String RUNTIME_META = "com.retrobug.runtime";
     /** The fingerprint (Patch.fingerprint) of the M6 patches requested for a copy; absent when none were. */
     static final String PATCHES_META = "com.retrobug.patches";
@@ -242,6 +259,8 @@ final class ApkRepackager {
                 String packageDerivedAuthority = "com.sega.sonic.transformed".equals(originalPackage)
                         ? originalPackage + ".provider.ZipFileContentProvider" : null;
                 List<String> changes = ed.renamePackage(neu, packageDerivedAuthority);
+                int aliases = ed.addRenamedActivityAliases(originalPackage, neu);
+                if (aliases > 0) r.report.add("rename: " + aliases + " activity alias(es) under " + neu);
                 r.renamedFrom = r.packageName;
                 r.packageName = neu;
                 edited = true;
@@ -296,7 +315,7 @@ final class ApkRepackager {
                     : normalTarget;
             if (legacyPush) {
                 r.report.add("targetSdk kept at " + requestedTarget
-                        + ": the bundled push SDK uses legacy PendingIntents");
+                        + ": the game does not run under the rules newer targets add (Android 12 and later)");
             }
             boolean receivers = requestedTarget >= 34 && ShimPlan.effectiveTarget(oldT, oldMin) < 34
                     && registersReceivers(zip);
@@ -362,6 +381,13 @@ final class ApkRepackager {
                     && ed.addUsesLibrary("org.apache.http.legacy", false)) {
                 edited = true;
                 r.report.add("uses-library: org.apache.http.legacy (required=false), on the classpath before API 28");
+            }
+            // Android 9 also removed junit.framework from the implicit boot class path.
+            // Old bundled SDKs (e.g. Burstly in Real Racing 3) use Assert during startup.
+            if (ShimPlan.effectiveTarget(oldT, oldMin) < 28 && r.newTargetSdk >= 28
+                    && ed.addUsesLibrary("android.test.base", false)) {
+                edited = true;
+                r.report.add("uses-library: android.test.base (optional legacy JUnit compatibility)");
             }
             if (ed.promoteLegacyGameCategory()) {
                 r.report.add("game category: legacy android:isGame mapped to android:appCategory=game");
@@ -476,9 +502,18 @@ final class ApkRepackager {
                             r.report.add(n + ": Derby Quest's Heyzap cookie preferences now use MODE_PRIVATE");
                         }
                         if (!nativeControl && "com.gamevil.punchhero.glo".equals(originalPackage)
-                                && DexScanner.fixPunchHeroGuestCpuFeatures(dex)) {
+                                && DexScanner.fixPunchHeroStartup(dex)) {
                             dexEdited = true;
-                            r.report.add(n + ": Unity 3.5 uses the guest ARMv7 CPU features for its Java probe");
+                            r.report.add(n + ": Punch Hero uses guest ARMv7 CPU features and handles unavailable telephony information");
+                        }
+                        if (!nativeControl && DexScanner.fixLegacyTelephony(dex, originalPackage)) {
+                            dexEdited = true;
+                            r.report.add(n + ": the legacy SDK handles unavailable telephony information");
+                        }
+                        if (!nativeControl && "com.tapulous.taptaprevenge4".equals(originalPackage)
+                                && DexScanner.fixTapTapStartup(dex)) {
+                            dexEdited = true;
+                            r.report.add(n + ": Tap Tap Revenge 4 skips optional location and uses Android's connectivity state");
                         }
                         if (addShims && !nativeControl && "com.turbochilli.rollingsky".equals(originalPackage)) {
                             final String emptyArray = "Llibcore/util/EmptyArray;";
@@ -525,11 +560,30 @@ final class ApkRepackager {
                         putBytes(zo, n, arsc, ZipEntry.STORED);  // API 30+ installs only a STORED, aligned one
                         continue;
                     }
+                    if (r.renamedFrom != null && n.matches("res/xml(?:-[^/]+)?/[^/]+\\.xml")
+                            && e.getSize() >= 8 && e.getSize() <= (1 << 20)) {
+                        byte[] xml = readFully(zip, e);
+                        try {
+                            AxmlEditor resource = AxmlEditor.parse(xml);
+                            int changed = resource.renameIntentTargets(r.renamedFrom, r.packageName);
+                            if (changed > 0) {
+                                xml = resource.toBytes();
+                                r.report.add(n + ": renamed " + changed + " explicit intent target(s)");
+                            }
+                        } catch (IOException ex) {
+                            r.report.add(n + ": could not inspect explicit intent targets: " + ex.getMessage());
+                        }
+                        putBytes(zo, n, xml, e.getMethod() == ZipEntry.STORED ? ZipEntry.STORED : ZipEntry.DEFLATED);
+                        continue;
+                    }
                     if (n.startsWith("assets/") && e.getSize() >= 52 && e.getSize() < (64L << 20)) {
                         // A library shipped as an asset and dlopen'd from files/ (a protection engine) gets the same
-                        // section-header repair as lib/; any other asset is copied byte for byte.
+                        // section-header repair as lib/; check Game Station timing separately below.
                         byte[] data;
                         data = readFully(zip, e);
+                        if (!nativeControl && limitRunCatchUp(originalPackage, n, data)) {
+                            r.report.add("Game Station 4.9.0: limit Unity catch-up to 60 ms per frame");
+                        }
                         byte[] fixed = ElfRepair.repair(data);
                         if (fixed != data) r.report.add("elf: " + n + " — e_shentsize/e_shstrndx restored (zeroed by a protection wrapper)");
                         putBytes(zo, n, fixed, e.getMethod() == ZipEntry.STORED ? ZipEntry.STORED : ZipEntry.DEFLATED);
@@ -573,6 +627,16 @@ final class ApkRepackager {
                         lib = fixed;
                     }
                     if (patched.containsKey(name)) lib = patched.get(name);  // M6 patches (already repaired, then edited)
+                    if ("com.tapulous.taptaprevenge4".equals(originalPackage) && "libTTRNative.so".equals(name)
+                            && "c38c7f828e89d76de3a86cef29ab077e28e8eb7f1bb0b42b8d7cd963b2916c31"
+                                    .equals(Patch.sha256(lib))) {
+                        // PAL aborts a round if it cannot open its diagnostic file at the shared storage root.
+                        byte[] logSink = "/dev/null\0".getBytes(StandardCharsets.US_ASCII);
+                        int logPath = 0x49ced8;
+                        java.util.Arrays.fill(lib, logPath, logPath + "/sdcard/log.txt".length(), (byte) 0);
+                        System.arraycopy(logSink, 0, lib, logPath, logSink.length);
+                        r.report.add(name + ": send the legacy diagnostic log to /dev/null");
+                    }
                     putBytes(zo, dest, lib, ZipEntry.DEFLATED);
                     libBytes.put(name, lib);
                     // Only .so files are loaded by name through the linker; anything else (gdbserver, data
@@ -597,6 +661,8 @@ final class ApkRepackager {
                     claim(names, ShimPlan.CONFIG_ENTRY);
                     byte[] cert = runtimeFiles.get(ShimPlan.LAUNCHER_CERT_KEY);
                     String config = plan.config()
+                            + (("com.ea.games.r3_row".equals(originalPackage) || "com.ea.games.r3_na".equals(originalPackage))
+                                    ? "prepareExternalStorage=1\n" : "")
                             + (cert == null ? "" : "launcherCert=" + new String(cert, StandardCharsets.UTF_8).trim() + "\n");
                     putBytes(zo, ShimPlan.CONFIG_ENTRY, config.getBytes(StandardCharsets.UTF_8), ZipEntry.DEFLATED);
                     r.shims = new ArrayList<>(plan.shims);

@@ -281,3 +281,7 @@ if(RB_AARCH64_HOST AND EXISTS "${CMAKE_SOURCE_DIR}/build/aot/kitkat-full/aot_kit
     "${CMAKE_SOURCE_DIR}/build/aot/kitkat-full/aot_kitkat_libc_table.cpp")
   target_link_libraries(rb_aot_scope_tests PRIVATE rb_runtime rb_exec)
 endif()
+
+# Tier J's block history needs executable memory, so it is an AArch64 lane like the other JIT tests.
+add_executable(rb_block_history_tests block_history_test.cpp)
+target_link_libraries(rb_block_history_tests PRIVATE rb_exec rb_loader)

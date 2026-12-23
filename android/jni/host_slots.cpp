@@ -5,6 +5,7 @@
 #include "host_slots.h"
 #include "thunks.h"
 #include "rb/gfx/program_names.h"
+#include "rb/gfx/pvrtc.h"
 #include "rb/gfx/shader_link.h"
 #include "rb/abi/guest_log.h"
 
@@ -17,6 +18,7 @@
 #include <unistd.h>
 
 #include <cctype>
+#include <chrono>
 #include <mutex>
 #include <set>
 #include <cstdio>
@@ -239,7 +241,13 @@ bool Waits(const std::string& name) {
   static const std::set<std::string> k = {"eglSwapBuffers", "eglMakeCurrent", "eglInitialize", "eglTerminate",
                                           "eglWaitGL", "eglWaitClient", "eglWaitNative", "eglSwapInterval",
                                           "eglCreateWindowSurface", "eglDestroySurface", "eglDestroyContext",
-                                          "glFinish", "glFlush"};
+                                          "glFinish", "glFlush",
+                                          // Sync waits block on the GPU for up to their timeout and take only
+                                          // register arguments (the `h` handle is a host table lookup), so they
+                                          // read no guest memory the GGL protects. Holding the lock here made
+                                          // every other guest thread (audio, choreographer) wait out each
+                                          // frame's fence wait.
+                                          "glClientWaitSync", "glWaitSync"};
   return k.count(name) != 0;
 }
 
@@ -318,8 +326,30 @@ std::optional<std::uint32_t> HostSlots::Resolve(const std::string& name) {
     ThunkCall& c = *counter;
     c.calls.fetch_add(1, std::memory_order_relaxed);
     std::string why;
-    if (fn(s, &why)) {
-      if (swap && s.r[0] == EGL_TRUE) successful_swaps_.fetch_add(1, std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = fn(s, &why);
+    c.ns.fetch_add(static_cast<std::uint64_t>(
+                       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
+                           .count()),
+                   std::memory_order_relaxed);
+    if (ok) {
+      if (swap && s.r[0] == EGL_TRUE) {
+        successful_swaps_.fetch_add(1, std::memory_order_relaxed);
+        const std::uint64_t now_ns = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        const std::uint64_t prev = last_swap_ns_.exchange(now_ns, std::memory_order_relaxed);
+        if (prev != 0 && now_ns > prev) {
+          const std::uint64_t gap = now_ns - prev;
+          const std::size_t bucket = gap < 12'000'000ULL ? 0 : gap < 20'000'000ULL   ? 1 : gap < 33'000'000ULL
+                                                                                        ? 2 : gap < 50'000'000ULL
+                                                                                              ? 3 : gap < 100'000'000ULL ? 4 : 5;
+          swap_gap_buckets_[bucket].fetch_add(1, std::memory_order_relaxed);
+          std::uint64_t worst = swap_gap_max_ns_.load(std::memory_order_relaxed);
+          while (gap > worst && !swap_gap_max_ns_.compare_exchange_weak(worst, gap, std::memory_order_relaxed)) {
+          }
+        }
+      }
       return true;
     }
     s.r[0] = 0;
@@ -441,6 +471,63 @@ void HostSlots::enable_thunks() {
     return true;
   });
   // ---- the GL/EGL calls a signature cannot express
+  // Older games sometimes ship only PVRTC1 assets. Preserve native compressed paths
+  // for other formats, native PVRTC devices, and pixel-buffer offsets.
+  for (bool sub : {false, true}) {
+    const char* name = sub ? "glCompressedTexSubImage2D" : "glCompressedTexImage2D";
+    AddSpecial(name, [this, sub](exec::MachineState& s, std::string* why) {
+      std::uint32_t args[5] = {};
+      if (!p_.memory().Read(s.r[13], args, sub ? 20 : 16)) {
+        *why = "compressed texture: missing stack arguments";
+        return false;
+      }
+      const GLenum format = sub ? args[2] : s.r[2];
+      auto native = [&](bool buffer = false) {
+        void* fn = sub ? reinterpret_cast<void*>(glCompressedTexSubImage2D)
+                       : reinterpret_cast<void*>(glCompressedTexImage2D);
+        return abi::ThunkCaller::Call(sub ? "v:uiiiiiuip" : "v:uiuiiiip", fn, s, p_.memory(),
+                                      handles_, why, buffer ? GlBufferBound : nullptr, GL_PIXEL_UNPACK_BUFFER_BINDING);
+      };
+      if (format < 0x8c00 || format > 0x8c03) return native();
+      const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+      const bool es3 = version && std::strncmp(version, "OpenGL ES 3.", 12) == 0;
+      if (es3 && GlBufferBound(GL_PIXEL_UNPACK_BUFFER_BINDING)) return native(true);
+      const auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+      if (extensions) {
+        const std::string_view list(extensions), ext("GL_IMG_texture_compression_pvrtc");
+        const auto pos = list.find(ext);
+        if (pos != std::string_view::npos && (pos == 0 || list[pos-1] == ' ') &&
+            (pos+ext.size() == list.size() || list[pos+ext.size()] == ' ')) return native();
+      }
+      const unsigned w = sub ? args[0] : s.r[3], h = sub ? args[1] : args[0];
+      const unsigned bytes = args[sub ? 3 : 2], source = args[sub ? 4 : 3];
+      const bool two = (format & 1) != 0;
+      if (!w || !h || w > 4096 || h > 4096 || (w & (w-1)) || (h & (h-1)) ||
+          bytes != std::max(w, two ? 16u : 8u) * std::max(h, 8u) / (two ? 4 : 2) ||
+          (!sub && args[1] != 0)) {
+        *why = "PVRTC: invalid dimensions, border or compressed size";
+        return false;
+      }
+      std::vector<std::uint8_t> compressed(bytes), rgba;
+      if (!p_.memory().Read(source, compressed.data(), bytes) ||
+          !gfx::DecodePvrtc(compressed.data(), bytes, w, h, two, format >= 0x8c02, rgba)) {
+        *why = "PVRTC: unreadable or invalid guest texture";
+        return false;
+      }
+      // Compressed data ignores row strides and skips. The temporary RGBA pixels must too.
+      constexpr GLenum keys[] = {GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS};
+      GLint saved[4] = {};
+      const int count = es3 ? 4 : 1;
+      for (int i=0; i<count; ++i) {
+        glGetIntegerv(keys[i], &saved[i]);
+        glPixelStorei(keys[i], i == 0 ? 1 : 0);
+      }
+      if (sub) glTexSubImage2D(s.r[0], s.r[1], s.r[2], s.r[3], w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      else glTexImage2D(s.r[0], s.r[1], GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+      for (int i=0; i<count; ++i) glPixelStorei(keys[i], saved[i]);
+      return true;
+    });
+  }
   // glGetString / eglQueryString: the answer is a host pointer to a constant string — copied once into guest memory.
   AddSpecial("glGetString", [this](exec::MachineState& s, std::string* why) {
     using Fn = const unsigned char* (*)(unsigned);
@@ -496,8 +583,40 @@ void HostSlots::enable_thunks() {
   // address, so the guest gets a shadow in its own window — filled from the mapping when read access was asked for,
   // written back on flush and on unmap when write access was requested. Record mappings by the driver's
   // pointer: rebinding a target may select a different buffer, and a shared buffer may use another target.
-  struct GlMap { std::uint32_t guest, mapped, len, access; };
+  struct GlMap { std::uint32_t guest, mapped, len, access; GLenum target = 0; GLintptr offset = 0; };
   auto maps = std::make_shared<std::map<void*, GlMap>>();
+  // Parked shadows for unmapped buffers, keyed by the request that made them: re-mapping the same
+  // (target, offset, len, access) reuses the guest page instead of Map/Unmap, whose Rebalance does a
+  // host mprotect per granule (measured: staging was 699 ms of glMapBufferRange's 760 ms per 10 s, the
+  // driver only 47 ms). A parked shadow is re-initialised on every reuse — copied from the driver when
+  // read access was asked for, zeroed otherwise, matching a fresh page — so a guest that kept a stale
+  // pointer after unmap cannot leak bytes into the next mapping. Bounded: the oldest entry is freed
+  // when the cache fills.
+  using ShadowKey = std::tuple<GLenum, GLintptr, GLsizeiptr, GLbitfield>;
+  struct ShadowEntry { std::uint32_t guest, mapped; };
+  auto shadow_cache = std::make_shared<std::map<ShadowKey, ShadowEntry>>();
+  auto shadow_order = std::make_shared<std::deque<ShadowKey>>();  // oldest first
+  constexpr std::size_t kShadowCacheMax = 64;
+  const auto park_shadow = [this, shadow_cache, shadow_order](const GlMap& m) {
+    const ShadowKey key{m.target, m.offset, static_cast<GLsizeiptr>(m.len), m.access};
+    if (shadow_cache->count(key) != 0) {  // a shadow for this key is already parked: free this one
+      std::string e;
+      p_.memory().Unmap(m.guest, m.mapped, &e);
+      return;
+    }
+    if (shadow_cache->size() >= kShadowCacheMax) {
+      const ShadowKey oldest = shadow_order->front();
+      shadow_order->pop_front();
+      const auto it = shadow_cache->find(oldest);
+      if (it != shadow_cache->end()) {
+        std::string e;
+        p_.memory().Unmap(it->second.guest, it->second.mapped, &e);
+        shadow_cache->erase(it);
+      }
+    }
+    (*shadow_cache)[key] = ShadowEntry{m.guest, m.mapped};
+    shadow_order->push_back(key);
+  };
   using MapBuffer = void* (*)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
   using GetBufferPointer = void (*)(GLenum, GLenum, void**);
   using UnmapBuffer = GLboolean (*)(GLenum);
@@ -509,8 +628,9 @@ void HostSlots::enable_thunks() {
     if (get_buffer_pointer) get_buffer_pointer(target, GL_BUFFER_MAP_POINTER, &host);
     return host;
   };
-  const auto stage_mapping = [this, maps](exec::MachineState& s, void* host, GLsizeiptr len,
-                                        GLbitfield access, UnmapBuffer unmap, std::string* why) {
+  const auto stage_mapping = [this, maps, shadow_cache, shadow_order, park_shadow](
+                                 exec::MachineState& s, void* host, GLsizeiptr len, GLintptr offset,
+                                 GLbitfield access, UnmapBuffer unmap, std::string* why) {
     const auto target = s.r[0];
     if (host == nullptr) { s.r[0] = 0; return true; }  // the GL error is the driver's to report
     if (len <= 0) {
@@ -518,12 +638,38 @@ void HostSlots::enable_thunks() {
       s.r[0] = 0;
       return true;
     }
-    std::string e;
     if (const auto stale = maps->find(host); stale != maps->end()) {
       // A buffer deleted without an explicit unmap may have released this driver address.
-      p_.memory().Unmap(stale->second.guest, stale->second.mapped, &e);
+      const GlMap old = stale->second;
       maps->erase(stale);
+      park_shadow(old);
     }
+    const ShadowKey key{target, offset, len, access};
+    if (const auto cached = shadow_cache->find(key); cached != shadow_cache->end()) {
+      const ShadowEntry entry = cached->second;
+      if ((access & GL_MAP_READ_BIT) != 0) {
+        if (!p_.memory().Write(entry.guest, host, static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      } else {
+        thread_local std::vector<char> zeros;
+        if (zeros.size() < static_cast<std::size_t>(len)) zeros.resize(static_cast<std::size_t>(len));
+        std::fill(zeros.begin(), zeros.begin() + len, '\0');
+        if (!p_.memory().Write(entry.guest, zeros.data(), static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      }
+      shadow_cache->erase(cached);
+      shadow_order->erase(std::remove(shadow_order->begin(), shadow_order->end(), key), shadow_order->end());
+      (*maps)[host] = GlMap{entry.guest, entry.mapped, static_cast<std::uint32_t>(len), access, target, offset};
+      s.r[0] = entry.guest;
+      return true;
+    }
+    std::string e;
     std::uint32_t mapped = static_cast<std::uint32_t>((static_cast<std::size_t>(len) + mem::kGuestPage - 1) & ~std::size_t{mem::kGuestPage - 1});
     const std::uint32_t guest = p_.MapFree(mapped, mem::kRead | mem::kWrite, &e);
     if (guest == 0 || ((access & GL_MAP_READ_BIT) != 0 && !p_.memory().Write(guest, host, static_cast<std::size_t>(len)))) {
@@ -532,11 +678,11 @@ void HostSlots::enable_thunks() {
       *why = "cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory: " + e;
       return false;
     }
-    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access};
+    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access, target, offset};
     s.r[0] = guest;
     return true;
   };
-  AddSpecial("glMapBufferRange", [stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
+  AddSpecial("glMapBufferRange", [this, stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
                                    exec::MachineState& s, std::string* why) {
     if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
       *why = "this device has no GLES buffer mapping functions";
@@ -545,7 +691,21 @@ void HostSlots::enable_thunks() {
     const GLintptr offset = static_cast<std::int32_t>(s.r[1]);
     const GLsizeiptr length = static_cast<std::int32_t>(s.r[2]);
     const auto access = s.r[3];
-    return stage_mapping(s, map_buffer(s.r[0], offset, length, access), length, access, unmap_buffer, why);
+    const auto t0 = std::chrono::steady_clock::now();
+    void* const host = map_buffer(s.r[0], offset, length, access);
+    map_driver_ns_.fetch_add(static_cast<std::uint64_t>(
+                                 std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - t0)
+                                     .count()),
+                             std::memory_order_relaxed);
+    const auto t1 = std::chrono::steady_clock::now();
+    const bool ok = stage_mapping(s, host, length, offset, access, unmap_buffer, why);
+    map_stage_ns_.fetch_add(static_cast<std::uint64_t>(
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - t1)
+                                    .count()),
+                            std::memory_order_relaxed);
+    return ok;
   });
   AddSpecial("glFlushMappedBufferRange", [this, maps, bound_mapping](exec::MachineState& s, std::string* why) {
     using Fn = void (*)(GLenum, GLintptr, GLsizeiptr);
@@ -567,7 +727,7 @@ void HostSlots::enable_thunks() {
     f(s.r[0], off, len);
     return true;
   });
-  const auto finish_mapping = [this, maps](exec::MachineState& s, void* host, UnmapBuffer unmap,
+  const auto finish_mapping = [this, maps, park_shadow](exec::MachineState& s, void* host, UnmapBuffer unmap,
                                           std::string* why) {
     const auto it = maps->find(host);
     bool copied = true;
@@ -576,9 +736,10 @@ void HostSlots::enable_thunks() {
       if ((m.access & GL_MAP_WRITE_BIT) != 0 && (m.access & GL_MAP_FLUSH_EXPLICIT_BIT) == 0) {
         copied = p_.memory().Read(m.guest, host, m.len);
       }
-      std::string e;
-      p_.memory().Unmap(m.guest, m.mapped, &e);
       maps->erase(it);
+      // Park, not Unmap: the next identical map reuses this page. Write-back above already ran, and
+      // reuse re-initialises the shadow, so parking cannot leak the guest's bytes into a later mapping.
+      park_shadow(m);
     }
     s.r[0] = unmap(s.r[0]);
     if (!copied) *why = "glUnmapBuffer: guest shadow is unreadable";
@@ -603,7 +764,7 @@ void HostSlots::enable_thunks() {
       void* host = map_oes(target, s.r[1]);
       if (host) get_buffer_length(target, GL_BUFFER_SIZE, &length);
       // GL_OES_mapbuffer exposes whole-buffer write-only mappings.
-      return stage_mapping(s, host, length, GL_MAP_WRITE_BIT, unmap_oes, why);
+      return stage_mapping(s, host, length, 0, GL_MAP_WRITE_BIT, unmap_oes, why);
     });
     AddSpecial("glUnmapBufferOES", [maps, pointer_oes, unmap_oes, finish_mapping](
                                     exec::MachineState& s, std::string* why) {
@@ -766,23 +927,61 @@ void HostSlots::enable_thunks() {
       *why = "glShaderSource: count " + std::to_string(count) + " is absurd";
       return false;
     }
-    std::vector<const char*> ptrs(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-      std::uint32_t at = 0;
-      if (!p_.memory().Read(strings + 4u * i, &at, 4) ||
-          (ptrs[i] = static_cast<const char*>(p_.memory().HostForAccess(at))) == nullptr) {
-        *why = "glShaderSource: string " + std::to_string(i) + " is not guest memory";
-        return false;
-      }
+    // Some drivers fail on fragmented source. Copy only the specified guest bytes,
+    // reading NUL-terminated fragments a mapped page at a time.
+    if (count == 0) {
+      glShaderSource(shader, 0, nullptr, nullptr);
+      return true;
     }
-    const void* lens = lengths == 0 ? nullptr : p_.memory().HostForAccess(lengths);
-    using Fn = void (*)(unsigned, int, const char* const*, const int*);
-    const auto f = reinterpret_cast<Fn>(HostSymbol("libGLESv2.so", "glShaderSource"));
-    if (f == nullptr) {
-      *why = "glShaderSource is not exported by this device's libGLESv2.so";
+    std::vector<std::uint32_t> addresses(count);
+    std::vector<GLint> sizes(count, -1);
+    auto& memory = p_.memory();
+    if (!memory.Read(strings, addresses.data(), 4*count) ||
+        (lengths && !memory.Read(lengths, sizes.data(), 4*count))) {
+      *why = "glShaderSource: invalid fragment or length array";
       return false;
     }
-    f(shader, static_cast<int>(count), ptrs.data(), static_cast<const int*>(lens));
+    std::string joined;
+    constexpr std::size_t max_source = 16u << 20;
+    for (unsigned i = 0; i < count; ++i) {
+      const auto at = addresses[i];
+      if (sizes[i] >= 0) {
+        const auto n = static_cast<std::size_t>(sizes[i]);
+        if (!n) continue;
+        if (n > max_source - joined.size()) {
+          *why = "glShaderSource: source exceeds 16 MiB";
+          return false;
+        }
+        const auto pos = joined.size();
+        joined.resize(pos + n);
+        if (!memory.Read(at, joined.data() + pos, n)) {
+          *why = "glShaderSource: unreadable fragment";
+          return false;
+        }
+      } else {
+        std::uint64_t cursor = at;
+        char page[mem::kGuestPage];
+        for (;;) {
+          const auto n = mem::kGuestPage - (cursor % mem::kGuestPage);
+          if (cursor > UINT32_MAX || !memory.Read(static_cast<std::uint32_t>(cursor), page, n)) {
+            *why = "glShaderSource: unterminated guest string";
+            return false;
+          }
+          const auto* end = static_cast<const char*>(std::memchr(page, 0, n));
+          const auto size = end ? static_cast<std::size_t>(end - page) : n;
+          if (size > max_source - joined.size()) {
+            *why = "glShaderSource: source exceeds 16 MiB";
+            return false;
+          }
+          joined.append(page, size);
+          if (end) break;
+          cursor += n;
+        }
+      }
+    }
+    const char* text = joined.c_str();
+    const GLint length = static_cast<GLint>(joined.size());
+    glShaderSource(shader, 1, &text, &length);
     return true;
   });
   // Unity uses this extension when Android advertises it. Keep the driver's pointers on the host side.
@@ -940,6 +1139,38 @@ std::uint64_t HostSlots::CallsOf(const std::string& name) {
   std::lock_guard<std::mutex> lk(counters_mu_);
   const auto it = thunk_indices_.find(name);
   return it == thunk_indices_.end() ? 0 : thunk_calls_[it->second].calls.load(std::memory_order_relaxed);
+}
+
+std::vector<std::pair<std::string, std::uint64_t>> HostSlots::CallCounts() {
+  std::vector<std::pair<std::string, std::uint64_t>> out;
+  std::lock_guard<std::mutex> lk(counters_mu_);
+  out.reserve(thunk_calls_.size());
+  for (const ThunkCall& c : thunk_calls_) out.emplace_back(c.name, c.calls.load(std::memory_order_relaxed));
+  return out;
+}
+
+std::string HostSlots::SwapGapReport() {
+  std::uint64_t counts[6] = {};
+  for (std::size_t i = 0; i < 6; ++i) counts[i] = swap_gap_buckets_[i].exchange(0, std::memory_order_relaxed);
+  const std::uint64_t worst = swap_gap_max_ns_.exchange(0, std::memory_order_relaxed);
+  last_swap_ns_.store(0, std::memory_order_relaxed);  // don't measure a gap across the reset boundary
+  char buf[160];
+  std::snprintf(buf, sizeof buf, " | pacing: <12:%llu <20:%llu <33:%llu <50:%llu <100:%llu >=100:%llu max:%.1fms",
+                static_cast<unsigned long long>(counts[0]), static_cast<unsigned long long>(counts[1]),
+                static_cast<unsigned long long>(counts[2]), static_cast<unsigned long long>(counts[3]),
+                static_cast<unsigned long long>(counts[4]), static_cast<unsigned long long>(counts[5]),
+                static_cast<double>(worst) / 1e6);
+  return buf;
+}
+
+std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> HostSlots::CallTimes() {
+  std::vector<std::tuple<std::string, std::uint64_t, std::uint64_t>> out;
+  std::lock_guard<std::mutex> lk(counters_mu_);
+  out.reserve(thunk_calls_.size());
+  for (const ThunkCall& c : thunk_calls_) {
+    out.emplace_back(c.name, c.calls.load(std::memory_order_relaxed), c.ns.load(std::memory_order_relaxed));
+  }
+  return out;
 }
 
 void HostSlots::ReportThunks(const std::function<void(const std::string&)>& say) const {

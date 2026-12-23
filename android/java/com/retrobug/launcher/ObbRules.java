@@ -20,6 +20,12 @@ final class ObbRules {
         return name != null && name.toLowerCase(Locale.ROOT).endsWith(("." + pkg + ".obb").toLowerCase(Locale.ROOT));
     }
 
+    /** Accept custom filenames but refuse a standard expansion explicitly named for another game. */
+    static boolean wrongGame(String name, String pkg, String copy) {
+        return name != null && name.toLowerCase(Locale.ROOT).matches("(main|patch)[.][0-9]+[.][a-z0-9._-]+[.]obb")
+                && !belongsTo(name, pkg) && !belongsTo(name, copy);
+    }
+
     /** An Android expansion at the archive root or in a package folder. */
     static String archiveName(String path, String pkg, long version) {
         for (String segment : path.split("/", -1)) {

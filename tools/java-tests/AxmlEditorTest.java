@@ -293,7 +293,9 @@ public class AxmlEditorTest {
         for (String base : new String[] {"min_only", "target22", "filters"}) {
             AxmlEditor ed = AxmlEditor.parse(fixture(base));
             boolean added = ed.addUsesLibrary("org.apache.http.legacy", false);
+            check(ed.addUsesLibrary("android.test.base", false), base + ": legacy JUnit library missing");
             String tree = xmltree(base, ed.toBytes(), base + "-uses-library");
+            check(tree.contains("android.test.base"), base + ": missing optional legacy test library");
             int app = tree.indexOf("E: application"), lib = tree.indexOf("E: uses-library");
             check(added && app >= 0 && lib > app, base + ": no uses-library under application in\n" + tree);
             check(tree.contains("name(0x01010003)=\"org.apache.http.legacy\"") && tree.contains("required(0x0101028e)=false"),
@@ -301,6 +303,7 @@ public class AxmlEditorTest {
             // A second call adds nothing: the manifest already declares it.
             AxmlEditor again = AxmlEditor.parse(ed.toBytes());
             check(!again.addUsesLibrary("org.apache.http.legacy", false), base + ": declared twice");
+            check(!again.addUsesLibrary("android.test.base", false), base + ": JUnit declared twice");
         }
     }
 

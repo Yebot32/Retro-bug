@@ -2,7 +2,8 @@
 //
 // The library's contents: the installed launcher apps built for 32-bit ARM only (found through the public launcher
 // query the manifest's <queries> allows), plus the APKs the player added to getFilesDir()/games/. One game per package;
-// an added APK of an installed game joins it. Runs on the executor it is given; listener calls arrive on the main
+// an added APK of an installed game joins it. Copies without an original can also be launched from the library.
+// Runs on the executor it is given; listener calls arrive on the main
 // thread, one per game as it is found, so the grid fills while the scan goes on.
 package com.retrobug.launcher;
 
@@ -100,6 +101,25 @@ final class GameCatalog {
                             if (!joined) post(l, g);  // an installed game's tile is already up; the final list carries the merge
                         }
                     }
+                    // Resolve standalone copies after originals and imports. The original remains the
+                    // conversion source when it is available, even if its copy was installed first.
+                    Map<String, Game> copies = new LinkedHashMap<>();
+                    for (ResolveInfo ri : activities) {
+                        String pkg = ri.activityInfo.packageName;
+                        if (!pkg.endsWith(ApkRepackager.RENAME_SUFFIX) || pkg.startsWith("com.retrobug.")) continue;
+                        String suffix = pkg.endsWith(ApkRepackager.ALTERNATE_SUFFIX)
+                                ? ApkRepackager.ALTERNATE_SUFFIX : ApkRepackager.RENAME_SUFFIX;
+                        String original = pkg.substring(0, pkg.length() - suffix.length());
+                        Game source = seen.get(original);
+                        if (source != null && source.state != Game.State.UNREADABLE) continue;
+                        Game existing = copies.get(original);
+                        if (existing != null && existing.copySuffix.equals(ApkRepackager.ALTERNATE_SUFFIX)) continue;
+                        Game copy = standaloneCopy(pm, pkg, original, suffix, ri.activityInfo.name);
+                        if (copy != null) copies.put(original, copy);
+                    }
+                    for (Game copy : copies.values()) {
+                        if (seen.put(copy.key, copy) == null) post(l, copy);
+                    }
                 } catch (RuntimeException e) {
                     Log.e(TAG, "catalog scan failed: " + e);
                 } finally {
@@ -110,6 +130,26 @@ final class GameCatalog {
                 }
             }
         });
+    }
+
+    private Game standaloneCopy(PackageManager pm, String pkg, String original, String suffix, String launcher) {
+        try {
+            PackageInfo pi = pm.getPackageInfo(pkg, 0);
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai == null || !ai.enabled || (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) return null;
+            File apk = new File(ai.sourceDir);
+            if (!ApkScan.isRetroBugCopy(apk) || pm.getLaunchIntentForPackage(pkg) == null) return null;
+            Game game = new Game(original, original, String.valueOf(ai.loadLabel(pm)), versionCode(pi), apk,
+                    false, false, Game.State.READY);
+            game.copyOnly = true;
+            game.copySuffix = suffix;
+            game.launcher = launcher;
+            game.hasCode = (ai.flags & ApplicationInfo.FLAG_HAS_CODE) != 0;
+            return game;
+        } catch (PackageManager.NameNotFoundException | java.io.IOException | RuntimeException e) {
+            Log.w(TAG, "catalog: could not read converted copy " + pkg, e);
+            return null;
+        }
     }
 
     /** An installed 32-bit ARM game. A split install needs a full APK before it can be converted. */

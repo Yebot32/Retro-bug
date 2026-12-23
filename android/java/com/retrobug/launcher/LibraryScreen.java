@@ -1,6 +1,6 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The home screen: every 32-bit game on this device and every APK the player added, as an app-drawer grid. A tap does
+// The home screen: every 32-bit game on this device and every APK the player added, as an app-drawer grid. A tap
 // opens the converted copy, rebuilding it first when it uses an older runtime.
 // A long press opens the game's menu. Installs and uninstalls anywhere on the device refresh the grid.
 package com.retrobug.launcher;
@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -32,6 +33,7 @@ final class LibraryScreen extends LinearLayout {
     interface Host {
         void addApk();
         void openSettings();
+        void speaking(boolean active);
         /** A document picker; `done` gets the chosen file (not called when the player backs out). */
         void pickFile(Intent intent, Consumer<android.net.Uri> done);
         /** A picked file's display name, or null. */
@@ -55,7 +57,12 @@ final class LibraryScreen extends LinearLayout {
     private final TextView empty;
     private final GridView grid;
     private boolean scanning = false, rescan = false;
-    private int shown = 0;
+    private final List<Game> visible = new ArrayList<>();
+    final BugBanner banner;
+    private final EditText search;
+    private final TextView count, add, more, clear, hint;
+    private final LinearLayout field;
+    private String query = "";
     private long playRequest = 0;
     private Game pendingPlay;
 
@@ -70,16 +77,70 @@ final class LibraryScreen extends LinearLayout {
         this.art = new ArtCache(c, bg);
         this.settings = new GameSettingsStore(c);
         setOrientation(VERTICAL);
-        setBackgroundColor(HoloTheme.BG);
-        TextView add = HoloTheme.barAction(c, "Add games");
-        add.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) { LibraryScreen.this.host.addApk(); }
-        });
-        TextView more = HoloTheme.barAction(c, "Settings");
-        more.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) { LibraryScreen.this.host.openSettings(); }
-        });
-        addView(HoloTheme.actionBar(c, "RetroBug", add, more));
+        setBackground(HoloTheme.background());
+        int gap = HoloTheme.dp(c, 12);
+        setPadding(gap, gap, gap, 0);
+        setFocusableInTouchMode(true);
+        hint = HoloTheme.text(c, "Hold a game to manage saves and settings", 13, HoloTheme.TEXT_3, HoloTheme.REGULAR);
+        banner = new BugBanner(c, hint, host);
+        LinearLayout tools = new LinearLayout(c);
+        tools.setOrientation(VERTICAL);
+        LinearLayout top = new LinearLayout(c) {
+            @Override protected void onMeasure(int width, int height) {
+                int w = MeasureSpec.getSize(width);
+                int h = MeasureSpec.getSize(height);
+                float density = getResources().getDisplayMetrics().density;
+                boolean side = BannerLayout.sideBySide(w, h, density);
+                setOrientation(side ? HORIZONTAL : VERTICAL);
+                LayoutParams lp = (LayoutParams) banner.getLayoutParams();
+                lp.width = BannerLayout.width(w, side, density);
+                lp.height = BannerLayout.height(lp.width);
+                lp.gravity = Gravity.CENTER;
+                lp.rightMargin = side ? gap * 2 : 0;
+                lp.bottomMargin = side ? 0 : gap;
+                super.onMeasure(width, height);
+            }
+        };
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(banner, new LayoutParams(0, 0));
+        top.addView(tools, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        LinearLayout actions = new LinearLayout(c);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        count = HoloTheme.text(c, "Library", 19, HoloTheme.TEXT, HoloTheme.MEDIUM);
+        actions.addView(count, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        more = HoloTheme.barAction(c, "Settings");
+        more.setOnClickListener(new OnClickListener() { public void onClick(View v) { host.openSettings(); } });
+        actions.addView(more);
+        add = HoloTheme.buttonView(c, "+ Add", true);
+        add.setContentDescription("Add games");
+        add.setOnClickListener(new OnClickListener() { public void onClick(View v) { host.addApk(); } });
+        actions.addView(add);
+        tools.addView(actions);
+        field = new LinearLayout(c);
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setBackground(HoloTheme.field(c));
+        search = new EditText(c);
+        search.setBackground(null);
+        search.setSingleLine();
+        search.setTextSize(16);
+        search.setTextColor(HoloTheme.TEXT);
+        search.setHintTextColor(HoloTheme.TEXT_2);
+        search.setHint("Search games");
+        search.setPadding(gap, 0, gap, 0);
+        search.setMinimumHeight(HoloTheme.dp(c, 48));
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        field.addView(search, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        clear = HoloTheme.barAction(c, "Clear");
+        clear.setTextColor(HoloTheme.TEXT);
+        clear.setVisibility(GONE);
+        clear.setOnClickListener(new OnClickListener() { public void onClick(View v) { search.setText(""); } });
+        field.addView(clear);
+        LayoutParams fieldParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        fieldParams.topMargin = gap;
+        tools.addView(field, fieldParams);
+        hint.setPadding(gap / 2, gap, 0, gap);
+        addView(hint);
         empty = HoloTheme.text(c, "Looking for your games…", 16, HoloTheme.TEXT_2, HoloTheme.LIGHT);
         empty.setGravity(Gravity.CENTER);
         int p = HoloTheme.dp(c, 32);
@@ -88,27 +149,81 @@ final class LibraryScreen extends LinearLayout {
         grid = new GridView(c);
         grid.setColumnWidth(HoloTheme.dp(c, 128));
         grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setStretchMode(GridView.STRETCH_SPACING_UNIFORM);
-        grid.setVerticalSpacing(HoloTheme.dp(c, 4));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setVerticalSpacing(gap);
+        grid.setHorizontalSpacing(gap);
         int gp = HoloTheme.dp(c, 8);
-        grid.setPadding(gp, gp, gp, gp);
+        grid.setPadding(0, 0, 0, gp);
         grid.setClipToPadding(false);
         grid.setSelector(new android.graphics.drawable.ColorDrawable(0));
         grid.setAdapter(adapter);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable s) {
+                query = searchKey(s.toString());
+                clear.setVisibility(s.length() == 0 ? GONE : VISIBLE);
+                filter();
+                grid.setSelection(0);
+            }
+        });
         grid.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
-            @Override public void onItemClick(android.widget.AdapterView<?> a, View v, int pos, long id) { tap(games.get(pos)); }
+            @Override public void onItemClick(android.widget.AdapterView<?> a, View v, int pos, long id) { tap(visible.get(pos)); }
         });
         grid.setOnItemLongClickListener(new android.widget.AdapterView.OnItemLongClickListener() {
             @Override public boolean onItemLongClick(android.widget.AdapterView<?> a, View v, int pos, long id) {
-                GameMenu.show(getContext(), games.get(pos), art, settings, LibraryScreen.this);
+                GameMenu.show(getContext(), visible.get(pos), art, settings, LibraryScreen.this);
                 return true;
             }
         });
         addView(grid, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    private static String searchKey(String s) {
+        return s.trim().replace(" ", "").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private boolean matches(Game g) {
+        return query.isEmpty() || searchKey(g.label).contains(query);
+    }
+
+    private void filter() {
+        visible.clear();
+        for (Game g : games) if (matches(g)) visible.add(g);
+        updateResults();
+    }
+
+    private void updateResults() {
+        adapter.notifyDataSetChanged();
+        count.setText(visible.size() + (visible.size() == 1 ? " game" : " games"));
+        empty.setText(scanning ? "Looking for your games…" : !query.isEmpty() ? "No matches. Try another title."
+                : "Your library is empty. Tap + Add to choose a game or folder.");
+        empty.setVisibility(visible.isEmpty() ? VISIBLE : GONE);
+    }
+
+    void restyle() {
+        Context c = getContext();
+        setBackground(HoloTheme.background());
+        count.setTextColor(HoloTheme.TEXT);
+        empty.setTextColor(HoloTheme.TEXT_2);
+        field.setBackground(HoloTheme.field(c));
+        search.setTextColor(HoloTheme.TEXT);
+        search.setHintTextColor(HoloTheme.TEXT_2);
+        clear.setTextColor(HoloTheme.TEXT);
+        clear.setBackground(HoloTheme.tile(c));
+        more.setBackground(HoloTheme.tile(c));
+        hint.setTextColor(HoloTheme.TEXT_3);
+        banner.restyle();
+        adapter.notifyDataSetChanged();
+    }
+
     @Override protected void onAttachedToWindow() {
+        add.setTextColor(HoloTheme.onAccent());
+        add.setBackground(HoloTheme.button(getContext(), true));
+        more.setTextColor(HoloTheme.accent(getContext()));
         super.onAttachedToWindow();
+        // The detached grid misses adapter notifications while Settings is open.
+        grid.invalidateViews();
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_PACKAGE_ADDED);
         f.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -145,8 +260,8 @@ final class LibraryScreen extends LinearLayout {
             @Override public void onGame(Game g) {
                 if (first) {  // the first scan fills the grid as games are found; later ones swap in at the end
                     games.add(g);
-                    adapter.notifyDataSetChanged();
-                    empty.setVisibility(GONE);
+                    if (matches(g)) visible.add(g);
+                    updateResults();
                 }
             }
 
@@ -154,10 +269,8 @@ final class LibraryScreen extends LinearLayout {
                 LibraryRules.keepConverting(all, converting);  // a conversion in flight outlives the rescans it triggers
                 games.clear();
                 games.addAll(all);
-                adapter.notifyDataSetChanged();
-                empty.setText("No 32-bit games on this device yet. Add an APK to get started.");
-                empty.setVisibility(games.isEmpty() ? VISIBLE : GONE);
                 scanning = false;
+                filter();
                 if (rescan) {
                     rescan = false;
                     refresh();
@@ -205,7 +318,7 @@ final class LibraryScreen extends LinearLayout {
     }
 
     private boolean needsRuntimeUpdate(Game game) {
-        if (game.apk == null || !game.apk.isFile()) return false;
+        if (!game.hasConversionSource()) return false;
         try {
             ApplicationInfo copy = getContext().getPackageManager()
                     .getApplicationInfo(game.copyPackage(), PackageManager.GET_META_DATA);
@@ -234,7 +347,9 @@ final class LibraryScreen extends LinearLayout {
                 // The package may have changed since Android resolved its activity.
             }
         }
-        Toast.makeText(context, "Couldn't open " + game.label + ". Try making it playable again.", Toast.LENGTH_LONG).show();
+        String message = "Couldn't open " + game.label + ".";
+        if (!game.copyOnly) message += " Try making it playable again.";
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show();
         refresh();
     }
 
@@ -242,6 +357,10 @@ final class LibraryScreen extends LinearLayout {
 
     private boolean convert(final Game g, final long request) {
         final Context c = getContext();
+        if (g.copyOnly) {
+            Toast.makeText(c, "Add the original APK to rebuild this game.", Toast.LENGTH_LONG).show();
+            return false;
+        }
         final Game.State before = g.state;
         final String key = g.key;
         boolean started = ConvertJob.start(c, g, settings.get(g.packageName), new ConvertJob.Callback() {
@@ -260,11 +379,16 @@ final class LibraryScreen extends LinearLayout {
                         message = "Android could not replace the installed copy of " + g.label + " because its signature differs.";
                     }
                     Toast.makeText(c, message + " Long press the game and open Details.", Toast.LENGTH_LONG).show();
-                } else if (report != null && report.contains("\nobb: ") && !report.contains("\nobb: installed")) {
-                    // Installed, but its OBB copy failed: the game would sit at its loading screen without saying why.
-                    String why = report.substring(report.lastIndexOf("\nobb: ") + 6).trim();
-                    Toast.makeText(c, g.label + " is ready, but its OBB wasn't copied: " + why
-                            + ". Long press it → Data to try again.", Toast.LENGTH_LONG).show();
+                }
+                String warning = "";
+                if (report != null) for (String line : report.split("\n")) {
+                    if (line.startsWith("Backup skipped: ")) warning += line + "\n";
+                    if (line.startsWith("obb: ") && !line.equals("obb: installed for the copy"))
+                        warning += "OBB installation failed. " + line.substring(5) + "\n";
+                }
+                if (!warning.isEmpty()) {
+                    GameMenu.rememberResult(c, g, warning.trim());
+                    Toast.makeText(c, g.label + " · " + warning + "See Data for details.", Toast.LENGTH_LONG).show();
                 }
                 refresh();
                 if (request != 0 && request == playRequest && (ok || before == Game.State.READY)) {
@@ -286,13 +410,13 @@ final class LibraryScreen extends LinearLayout {
     }
 
     private final class Adapter extends BaseAdapter {
-        @Override public int getCount() { return games.size(); }
-        @Override public Object getItem(int i) { return games.get(i); }
+        @Override public int getCount() { return visible.size(); }
+        @Override public Object getItem(int i) { return visible.get(i); }
         @Override public long getItemId(int i) { return i; }
 
         @Override public View getView(int pos, View convert, ViewGroup parent) {
             final GameTile t = convert instanceof GameTile ? (GameTile) convert : new GameTile(getContext());
-            final Game g = games.get(pos);
+            final Game g = visible.get(pos);
             boolean fresh = t.game != g;
             t.bind(g);
             if (fresh) {
@@ -302,10 +426,6 @@ final class LibraryScreen extends LinearLayout {
                         if (t.game == g) t.setIcon(b);
                     }
                 });
-                if (pos >= shown) {
-                    HoloTheme.fadeRise(t, pos - shown);
-                    shown = pos + 1;
-                }
             }
             return t;
         }

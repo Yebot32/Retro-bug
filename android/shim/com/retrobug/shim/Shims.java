@@ -104,9 +104,17 @@ public final class Shims {
     // ---------------------------------------------------------------- strict-network / file-uri
 
     static void strictNetwork(List<String> out) {
+        permitMainThreadNetwork();
+        // handleBindApplication puts the saved policy back once providers are created: apply it again after that.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() { permitMainThreadNetwork(); }
+        });
+        say(out, "shim " + STRICT_NETWORK + ": main-thread network allowed (no NetworkOnMainThreadException)");
+    }
+
+    private static void permitMainThreadNetwork() {
         StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())
                 .permitNetwork().build());
-        say(out, "shim " + STRICT_NETWORK + ": main-thread network allowed (no NetworkOnMainThreadException)");
     }
 
     static void fileUri(List<String> out) {
@@ -163,7 +171,16 @@ public final class Shims {
                 asked = true;
                 try {
                     List<String> still = missingDangerous(a, missing.toArray(new String[0]));
+                    // Once per install: a refused permission is not asked again, since the dialog (even one the
+                    // platform closes unseen) counts as the player leaving, and some games quit on that.
+                    android.content.SharedPreferences asks = a.getSharedPreferences("rb-permissions", Context.MODE_PRIVATE);
+                    for (java.util.Iterator<String> i = still.iterator(); i.hasNext(); ) {
+                        if (asks.getBoolean(i.next(), false)) i.remove();
+                    }
                     if (still.isEmpty()) return;
+                    android.content.SharedPreferences.Editor edit = asks.edit();
+                    for (String p : still) edit.putBoolean(p, true);
+                    edit.commit();
                     a.requestPermissions(still.toArray(new String[0]), PERMISSION_REQUEST);
                     Log.i(TAG, "shim " + PERMISSIONS + ": asked " + still + " from " + a.getClass().getName());
                 } catch (Throwable t) {

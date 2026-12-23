@@ -369,6 +369,15 @@ void RegisterNativeActivityThunks(HostSlots& slots) {
   slots.AddSpecial("AConfiguration_getCountry", locale(AConfiguration_getCountry));
   const std::pair<const char*, const char*> functions[] = {
       {"AConfiguration_new", "H:"}, {"AConfiguration_fromAssetManager", "v:hh"},
+      // The integer getters (Rabbids asks for the orientation at start).
+      {"AConfiguration_getOrientation", "i:h"}, {"AConfiguration_getDensity", "i:h"},
+      {"AConfiguration_getScreenSize", "i:h"}, {"AConfiguration_getScreenLong", "i:h"},
+      {"AConfiguration_getSdkVersion", "i:h"}, {"AConfiguration_getTouchscreen", "i:h"},
+      {"AConfiguration_getKeyboard", "i:h"}, {"AConfiguration_getNavigation", "i:h"},
+      {"AConfiguration_getKeysHidden", "i:h"}, {"AConfiguration_getNavHidden", "i:h"},
+      {"AConfiguration_getUiModeType", "i:h"}, {"AConfiguration_getUiModeNight", "i:h"},
+      {"AConfiguration_getMcc", "i:h"}, {"AConfiguration_getMnc", "i:h"},
+      {"AMotionEvent_getXOffset", "f:h"}, {"AMotionEvent_getYOffset", "f:h"},
       {"AInputQueue_detachLooper", "v:h"}, {"AInputQueue_hasEvents", "i:h"},
       {"AInputEvent_getType", "i:h"}, {"AInputEvent_getDeviceId", "i:h"}, {"AInputEvent_getSource", "i:h"},
       {"AKeyEvent_getDownTime", "l:h"}, {"AKeyEvent_getEventTime", "l:h"},

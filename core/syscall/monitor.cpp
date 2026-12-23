@@ -205,6 +205,11 @@ const char* Name(std::uint32_t number) {
     case nr::kTgkill: return "tgkill";
     case nr::kTkill: return "tkill";
     case nr::kRtTgsigqueueinfo: return "rt_tgsigqueueinfo";
+    case 92: return "truncate";
+    case 316: return "inotify_init";
+    case 317: return "inotify_add_watch";
+    case 318: return "inotify_rm_watch";
+    case 360: return "inotify_init1";
     case 376: return "process_vm_readv";
     case nr::kClockGetres: return "clock_getres";
     case nr::kUname: return "uname";
@@ -706,6 +711,27 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
       if (opened != 0) {
         return Outcome::Emulated(0, "mprotect(" + range + ", " + asked + ") = 0: " + std::to_string(opened) +
                                         " PROT_NONE page(s) opened with the requested protection");
+      }
+      // Write is the other direction that is applied: a hooking library or cheat menu asks for it on an
+      // r-x page and then patches the code in place (arm_cacheflush evicts the stale translation). Only
+      // the write bit is added; nothing a page already allows is taken away.
+      if ((want & mem::kWrite) != 0) {
+        for (std::uint64_t page = at & ~static_cast<std::uint64_t>(mem::kGuestPage - 1); page < end;
+             page += mem::kGuestPage) {
+          const auto p = static_cast<std::uint32_t>(page);
+          const unsigned have = memory_->ProtAt(p);
+          if ((have & mem::kWrite) != 0) continue;
+          std::string perr;
+          if (!memory_->Protect(p, mem::kGuestPage, have | mem::kWrite, &perr)) {
+            return Outcome::Answered(err::kEnomem, "mprotect(" + range + ", " + asked + "): making 0x" +
+                                                       Hex(p) + " writable failed: " + perr);
+          }
+          ++opened;
+        }
+        if (opened != 0) {
+          return Outcome::Emulated(0, "mprotect(" + range + ", " + asked + ") = 0: " + std::to_string(opened) +
+                                          " page(s) made writable");
+        }
       }
       // The deliberate deviation, and it is worded as one: granting the value a device grants is what
       // lets a guest proceed, but nothing here applied the request to anything, so a report that read

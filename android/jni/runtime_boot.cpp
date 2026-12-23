@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "art_java.h"
@@ -69,6 +71,16 @@ std::string SettingsText() {
     return s;
   }();
   return text;
+}
+
+/// Where the engine remembers what it translated, so a later launch can do it early. In code_cache: the
+/// platform empties that on an update, and it stays out of save exports and backups.
+std::string BlockHistoryPath() {
+  const std::string pkg = PackageName();
+  if (pkg.empty()) return {};
+  const std::string dir = "/data/user/" + std::to_string(::getuid() / 100000) + "/" + pkg + "/code_cache";
+  ::mkdir(dir.c_str(), 0771);
+  return dir + "/rb-blocks.bin";
 }
 
 /// The value of `key` in the settings ("key=value" lines, as GameSettings.format writes them), "" when absent.
@@ -284,6 +296,7 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
       return at ? *at : 0u;
     };
     h.call_guest = [&p](std::uint32_t fn, const std::vector<std::uint32_t>& args) {
+      rb::runtime::Ggl::AudioCallback audio(p.abi().ggl());
       std::vector<rb::abi::Value32> v;
       for (std::uint32_t a : args) v.push_back(rb::abi::Value32::U32(a));
       rb::exec::RunResult rr{};
@@ -305,7 +318,14 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
     slots->AddResolver([sles](const std::string& n) { return sles->Resolve(n); });
   }
   // A32 CPU feature probes must see the guest vocabulary (for example neon instead of the host's asimd).
-  const long processors = ::sysconf(_SC_NPROCESSORS_ONLN);
+  // Unity sizes its job pool from these files. Only one guest CPU executes at a time under the GGL.
+  // Restrict this profile to tested games. Host threads and Android scheduling remain unrestricted.
+  const bool serial_default = package == "com.BlueArk.SBGS.rb" || package == "com.BlueArk.SBGS.compat.rb" ||
+                           package == "com.lego.superheroes.dccomicsmightymicros.rb" ||
+                           package == "com.lego.superheroes.dccomicsmightymicros.compat.rb";
+  const auto topology = Setting("cores");
+  const bool serial_jobs = topology == "one" || (topology != "device" && serial_default);
+  const long processors = serial_jobs ? 1 : ::sysconf(_SC_NPROCESSORS_ONLN);
   const unsigned cores = processors > 0 ? static_cast<unsigned>(processors) : 1u;
   const auto cpu_info = GuestProcess::CpuInfo(cores);
   // Android restricts /proc/stat. Old Boehm GC counts its consecutive cpuN rows to size its workers.
@@ -313,8 +333,12 @@ void InstallPlatform(rb::host::Boot& b, GuestProcess& p) {
   for (unsigned cpu = 0; cpu < cores; ++cpu) {
     cpu_stat += "cpu" + std::to_string(cpu) + " 0 0 0 0 0 0 0 0 0 0\n";
   }
-  p.monitor().set_file_provider([cpu_info, cpu_stat, &p](const std::string& path)
+  p.monitor().set_file_provider([cpu_info, cpu_stat, serial_jobs, &p](const std::string& path)
                                    -> std::optional<std::vector<std::uint8_t>> {
+    if (serial_jobs && (path == "/sys/devices/system/cpu/online" ||
+                        path == "/sys/devices/system/cpu/possible" || path == "/sys/devices/system/cpu/present")) {
+      return std::vector<std::uint8_t>{'0', '\n'};
+    }
     if (path == "/proc/cpuinfo") return std::vector<std::uint8_t>(cpu_info.begin(), cpu_info.end());
     if (path == "/proc/stat") return std::vector<std::uint8_t>(cpu_stat.begin(), cpu_stat.end());
     if (path == "/proc/self/maps") {
@@ -395,6 +419,16 @@ rb::host::BootConfig MakeConfig(Platform& p) {
   c.ctor_tier = Tier();
   c.legacy_linker_records = true;
   c.target_sdk = TargetSdk();
+  c.block_history = BlockHistoryPath();
+  // The repackager's "install beside" names (RbShimProvider.originalPackage reads them the same way).
+  const std::string own = PackageName();
+  for (const std::string suffix : {".compat.rb", ".rb"}) {
+    if (own.size() > suffix.size() && own.ends_with(suffix)) {
+      c.package_name = own;
+      c.renamed_from = own.substr(0, own.size() - suffix.size());
+      break;
+    }
+  }
   c.log = LogLine;
   c.make_java = [&p](std::string* err) -> std::unique_ptr<rb::abi::HostJava> {
     if (p.vm == nullptr) {
@@ -441,12 +475,48 @@ rb::host::BootConfig MakeConfig(Platform& p) {
     std::string report = "graphics: " + std::to_string(swaps - last_swaps) + " successful swaps, " +
         std::to_string(calls - last_calls) + " eglSwapBuffers calls, " + std::to_string(clears - last_clears) +
         " glClear calls, " + std::to_string(draws - last_draws) + " draw calls (" +
-        std::to_string(swaps) + " successful swaps total)";
+        std::to_string(swaps) + " successful swaps total)" +
+        p.slots->SwapGapReport();
     last_swaps = swaps;
     last_calls = calls;
     last_clears = clears;
     last_draws = draws;
     return report;
+  };
+  // v0.1.4 perf diagnostics: host thunks ranked by handler time in this 10 s window (ms / calls).
+  c.thunk_stats = [&p, last = std::map<std::string, std::pair<std::uint64_t, std::uint64_t>>{},
+                    last_map = std::pair<std::uint64_t, std::uint64_t>{0, 0}]() mutable -> std::string {
+    if (!p.slots) return {};
+    const auto map_now = p.slots->MapBufferSplitNs();
+    std::string split;
+    if (map_now.first > last_map.first || map_now.second > last_map.second) {
+      char sb[80];
+      std::snprintf(sb, sizeof sb, " | mapsplit: driver %.1fms stage %.1fms",
+                    static_cast<double>(map_now.first - last_map.first) / 1e6,
+                    static_cast<double>(map_now.second - last_map.second) / 1e6);
+      split = sb;
+    }
+    last_map = map_now;
+    std::vector<std::tuple<std::uint64_t, std::uint64_t, std::string>> delta;
+    for (const auto& [name, calls, ns] : p.slots->CallTimes()) {
+      const auto prior = last[name];
+      last[name] = {calls, ns};
+      if (ns > prior.second) delta.emplace_back(ns - prior.second, calls - prior.first, name);
+    }
+    if (delta.empty()) return split;
+    std::sort(delta.begin(), delta.end(),
+              [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
+    // `split` first: logcat truncates these lines near 1 KB, and the driver/stage split is the
+    // measurement this segment exists for, so it must survive the truncation.
+    std::string out = split.empty() ? "thunks:" : split + " | thunks:";
+    for (std::size_t i = 0; i < delta.size() && i < 4; ++i) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf, " %s %.1fms/%llu", std::get<2>(delta[i]).c_str(),
+                    static_cast<double>(std::get<0>(delta[i])) / 1e6,
+                    static_cast<unsigned long long>(std::get<1>(delta[i])));
+      out += buf;
+    }
+    return out;
   };
   return c;
 }

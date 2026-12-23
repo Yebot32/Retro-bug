@@ -766,7 +766,19 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
     }
   }
   if (construct) return ReturnKind(s, 'L', java_.NewObject(target, rec.id, args), err);
+  // Native code that compiled its own package name in asks PackageManager about an app that, in a renamed copy,
+  // is itself: unanswered, that is NameNotFoundException and (Angry Birds) an abort.
+  HostRef renamed = 0;
+  if (!renamed_from_.empty() && !args.empty() && args[0] != 0 &&
+      (rec.name.starts_with("getPackageInfo(Ljava/lang/String;") ||
+       rec.name.starts_with("getApplicationInfo(Ljava/lang/String;") ||
+       rec.name.starts_with("getInstallerPackageName(Ljava/lang/String;")) &&
+      java_.GetStringChars(static_cast<HostRef>(args[0])) == renamed_from_) {
+    renamed = java_.NewString(own_package_);
+    args[0] = renamed;
+  }
   const std::uint64_t bits = java_.Call(rec.kind, is_static, target, nv_cls, rec.id, args);
+  if (renamed != 0) java_.DeleteLocalRef(renamed);
   if (legacy_pause || legacy_agent) return ReturnKind(s, family, 0, err);
   if (java_.ExceptionCheck() && MaskIdentifierRefusal(rec.name)) return ReturnKind(s, family, 0, err);
   return ReturnKind(s, family, bits, err);  // in the shape the guest's call expects
@@ -1291,8 +1303,10 @@ bool ForwardingJni::StringEntry(std::uint32_t i, exec::MachineState& s, std::str
       std::lock_guard<std::mutex> lk(arena_mu_);
       const auto it = copies_.find(s.r[2]);
       if (it == copies_.end() || it->second.kind != 0) {
-        *err = Hex(s.r[2]) + " is not a string copy this bridge handed out (released twice?)";
-        return false;
+        // ART's release is a delete[] of whatever it is given, so games that release their own strdup of the
+        // chars run on there. Not ours to free: the guest's block is left allocated.
+        Note("a string release of " + Hex(s.r[2]) + ", which is not a string copy this bridge handed out: ignored");
+        return true;
       }
       rec = it->second;
       copies_.erase(it);

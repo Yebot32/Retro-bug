@@ -77,6 +77,8 @@ struct BootConfig {
   std::function<std::vector<std::string>()> java_thread_dump;
   /// Frame progress sampled once per monitor interval. Empty on platforms without counters.
   std::function<std::string()> frame_stats;
+  /// Top host thunks by calls since the previous monitor interval (v0.1.4 perf diagnostics). Empty when absent.
+  std::function<std::string()> thunk_stats;
   /// A guest native called exit(). The default logs the line and exits the process.
   std::function<void(int status)> on_guest_exit;
   /// Extra lines for a guest fault report: the platform's host-call ring, GL/EGL and pending-exception state.
@@ -87,6 +89,10 @@ struct BootConfig {
   /// Build the JIT object. False on iOS: the backend allocates executable memory, which the platform
   /// forbids; the boot still runs, on Tier I.
   bool enable_jit = true;
+  /// The package this copy is installed as and the one it was made from, when they differ; else both "".
+  std::string package_name, renamed_from;
+  /// Passed to GuestProcessOptions::block_history.
+  std::string block_history;
   /// Support Unity Mono proxies that read Android's pre-Lollipop linker descriptors.
   bool legacy_linker_records = false;
   /// A per-game AOT profile (AOT task 5), compiled into a per-game app. When set and every profiled

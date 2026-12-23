@@ -109,6 +109,11 @@ class ForwardingJni {
   /// Both set once, before any guest call.
   void set_allocator(GuestAlloc alloc) { alloc_ = std::move(alloc); }
   void set_native_binder(NativeBinder binder) { binder_ = std::move(binder); }
+  /// A copy installed under another package name: PackageManager questions about `original` are about `own`.
+  void set_renamed_from(const std::u16string& original, const std::u16string& own) {
+    renamed_from_ = original;
+    own_package_ = own;
+  }
   /// The guest `JavaVM*` (GetJavaVM answers it; the runtime passes it to a guest `JNI_OnLoad`).
   [[nodiscard]] GuestAddr vm() const { return where_ + kVmOffset; }
   /// Named observations that are not refusals (a call made with an exception pending, a sanitized string, an
@@ -196,6 +201,7 @@ class ForwardingJni {
   static constexpr std::size_t kMaxNotes = 64;
 
   /// `android.os.Process.setThreadPriority`'s ids, resolved once: the calls whose tid is translated.
+  std::u16string renamed_from_, own_package_;  ///< see set_renamed_from
   HostId process_priority_1_ = 0;
   HostId process_priority_2_ = 0;
   std::mutex process_ids_mu_;

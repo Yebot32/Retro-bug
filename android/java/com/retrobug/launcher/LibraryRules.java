@@ -46,9 +46,18 @@ final class LibraryRules {
                 suffixRemoved = true;
             }
         } while (suffixRemoved);
+        // Game Station 4.9 uses HTTP for lookup and Unity asset downloads. Preserve its original target.
+        if ("com.BlueArk.SBGS".equals(source)) return Math.min(requestedTarget, 25);
         if ("com.pikpok.oreo".equals(source) || "com.rovio.angrybirdsgo".equals(source)
                 || "com.turbochilli.rollingsky".equals(source) || "com.sega.ssasr".equals(source)
-                || "com.gamevil.punchhero.glo".equals(source)) {
+                || "com.gamevil.punchhero.glo".equals(source)
+                || "com.kabam.swat".equals(source)
+                || "com.tapulous.taptaprevenge4".equals(source) || "com.UBI.A90.WW".equals(source)
+                || "com.ubisoft.rabbidsrunner".equals(source)
+                // Not a PendingIntent: at 33 it never leaves its logo (its phone-call listener is refused).
+                || "com.disney.cars3_goo".equals(source)
+                // Stays on its splash at 33; the cause is not known.
+                || "com.turner.ttgfigures2".equals(source)) {
             return Math.min(requestedTarget, 30);
         }
         return requestedTarget;

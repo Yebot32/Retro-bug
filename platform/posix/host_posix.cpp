@@ -7,6 +7,7 @@
 
 #include <sched.h>
 #include <sys/epoll.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 
@@ -190,6 +191,10 @@ int Dup3(int old_fd, int new_fd, std::uint32_t guest_flags) {
 int EventFd(std::uint32_t init, std::uint32_t guest_flags) {
   return static_cast<int>(::syscall(SYS_eventfd2, init, guest_flags));
 }
+
+int InotifyInit(std::uint32_t guest_flags) { return ::inotify_init1(static_cast<int>(guest_flags)); }
+int InotifyAddWatch(int fd, const char* path, std::uint32_t mask) { return ::inotify_add_watch(fd, path, mask); }
+int InotifyRemoveWatch(int fd, int watch) { return ::inotify_rm_watch(fd, watch); }
 
 int EpollCreate(std::uint32_t guest_flags) { return ::epoll_create1(static_cast<int>(guest_flags)); }
 
