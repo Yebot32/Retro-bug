@@ -73,6 +73,7 @@
 #include "rb/runtime/inbound.h"
 #include "text_render.h"
 #include "unity_bootstrap.h"
+#include "web_fetch.h"
 
 /// Defined by the AOT runtime: arms the raw-fd entry breadcrumbs (aot.cpp).
 extern "C" void rb_aot_set_debug_fd(int fd, int budget);
@@ -736,6 +737,7 @@ bool RbIosSession::Boot(std::string* err) {
     if (self->unity_apk) {
       rb::platform::ios::UnityBootstrap::JavaServices services;
       services.log = [self](const std::string& line) { self->Log(line); };
+      services.fetch = rb::platform::ios::FetchGameServer;
       services.display = [self] {
         return rb::platform::ios::UnityBootstrap::DisplayInfo{
             self->width, self->height, self->display_rotation, self->display_density, self->display_refresh};

@@ -9,6 +9,7 @@
 
 #include "apk_identity.h"
 #include "rb/java/table_java.h"
+#include "web_fetch.h"
 
 namespace rb::host { class Boot; }
 
@@ -29,6 +30,8 @@ class UnityBootstrap {
     std::function<void()> request_shutdown;
     std::function<void(const std::string&)> log;
     std::function<DisplayInfo()> display;
+    /// The app's way out to a game server (web_fetch.h). Empty, as in the host tests, means offline.
+    std::function<bool(const std::string&, const std::vector<std::uint8_t>&, std::function<void(WebReply)>)> fetch;
     std::string data_dir;
     std::string native_library_dir;
   };

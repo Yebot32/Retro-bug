@@ -30,7 +30,7 @@ struct UnityJavaTasks {
   struct Task { int handler, runnable; Clock::time_point due; bool timing; };
   std::mutex mutex;
   std::deque<Task> pending;
-  struct WebRequest { std::uint64_t id; std::u16string url; };
+  struct WebRequest { std::uint64_t id; std::u16string url; std::optional<WebReply> reply; };
   std::deque<WebRequest> web;
   struct Message { std::u16string object, method, value; };  ///< UnitySendMessage calls a Java plug-in owes
   std::deque<Message> messages;
@@ -1288,14 +1288,32 @@ constexpr char kWeb[] = "com/unity3d/player/WWW";
 // Older Unity reads StreamingAssets through this class as well as the web. Android answers on the class's own
 // thread; here the answer waits for the next frame, so libunity has stored its request before hearing back.
 void InstallWebRequests(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
-                        const std::function<void(const std::string&)>& log) {
+                        const UnityBootstrap::JavaServices& services) {
   java.DefineClass(kWeb, "java/lang/Object");
   java.DefineMethod(kWeb, "<init>", "(ILjava/lang/String;[BLjava/util/Map;)V", false,
-                    [tasks, log](java::TableJava& j, int, const auto& args) {
+                    [tasks, log = services.log, fetch = services.fetch](java::TableJava& j, int, const auto& args) {
     const auto url = j.GetStringChars(args.at(1));
     if (log) log("unity: web request " + std::filesystem::path(url).string());
+    const std::uint64_t id = args.at(0);
+    if (fetch) {
+      std::vector<std::uint8_t> post;
+      if (args.at(2) != 0) {
+        post.resize(static_cast<std::size_t>(j.GetArrayLength(args.at(2))));
+        if (!post.empty()) j.GetArrayRegion('B', args.at(2), 0, static_cast<std::int32_t>(post.size()), post.data());
+      }
+      // The reply arrives on the network's thread and joins the queue the frame loop already answers.
+      const auto answer = [weak = std::weak_ptr<UnityJavaTasks>(tasks), log, id, url](WebReply reply) {
+        const auto live = weak.lock();
+        if (!live) return;
+        if (log) log("unity: web reply " + std::to_string(reply.status) + " " + reply.error + " " +
+                     std::to_string(reply.body.size()) + " bytes");
+        std::lock_guard<std::mutex> lock(live->mutex);
+        live->web.push_back({id, url, std::move(reply)});
+      };
+      if (fetch(std::filesystem::path(url).string(), post, answer)) return 0u;
+    }
     std::lock_guard<std::mutex> lock(tasks->mutex);
-    tasks->web.push_back({args.at(0), url});
+    tasks->web.push_back({id, url, std::nullopt});
     return 0u;
   });
   // The constructor queues the answer, so there is no thread to start or wait for.
@@ -1352,10 +1370,19 @@ std::optional<std::vector<std::uint8_t>> ReadLocalUrl(const std::string& url, st
 void AnswerWebRequest(java::TableJava& java, const UnityJavaTasks::WebRequest& request) {
   std::string why;
   const std::string url = std::filesystem::path(request.url).string();
-  const auto body = ReadLocalUrl(url, &why);
+  std::optional<std::vector<std::uint8_t>> body;
+  std::string head;
+  if (!request.reply) {
+    body = ReadLocalUrl(url, &why);
+  } else if (const auto& reply = *request.reply; reply.status >= 200 && reply.status < 300) {
+    body = reply.body;
+    head = "HTTP/1.1 " + std::to_string(reply.status) + " OK\n\rcontent-type: " + reply.content_type + "\n\r";
+  } else {
+    why = reply.status ? std::to_string(reply.status) + " server error" : reply.error;
+  }
   java.PushLocalFrame(8);
   if (body) {
-    const auto text = "content-length: " + std::to_string(body->size()) + "\n\r";
+    const auto text = head + "content-length: " + std::to_string(body->size()) + "\n\r";
     java.CallNative(kWeb, "headerCallback(ILjava/lang/String;)Z",
                     {request.id, java.NewString(std::u16string(text.begin(), text.end()))});
     constexpr std::size_t kChunk = 1 << 16;
@@ -1540,7 +1567,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallServiceConnection(java, services);
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
-  InstallWebRequests(java, tasks, services.log);
+  InstallWebRequests(java, tasks, services);
   InstallConsent(java, tasks);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
