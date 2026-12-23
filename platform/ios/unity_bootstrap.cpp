@@ -1499,7 +1499,9 @@ UnityBootstrap::UnityBootstrap(host::Boot& boot, java::TableJava& java, std::sha
 bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
                                   std::string* why, bool timing) {
   if (!tasks) return true;
-  if (!timing) {
+  {
+    // Both passes answer requests. A game may wait for one inside nativeRender, and then only the timing thread is
+    // free to deliver it, as Android's own request thread would.
     std::deque<UnityJavaTasks::WebRequest> requests;
     {
       std::lock_guard<std::mutex> lock(tasks->mutex);
