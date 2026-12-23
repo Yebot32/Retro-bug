@@ -6,7 +6,7 @@
 import GameController
 import UIKit
 
-final class PadControls {
+final class PadControls: NSObject {
     enum Finger: Int, CaseIterable { case a, swipe, left, right, x }
 
     /// Phase 0 down, 1 move, 2 up; the point is in the view's coordinates.
@@ -27,6 +27,7 @@ final class PadControls {
     init(view: UIView, touch: @escaping (Int32, Finger, CGPoint) -> Void) {
         self.view = view
         self.touch = touch
+        super.init()
         for (layer, color, width) in [(shadow, UIColor.black.withAlphaComponent(0.8), CGFloat(4)),
                                       (cursor, UIColor.white, CGFloat(2))] {
             layer.path = UIBezierPath(ovalIn: CGRect(x: -12, y: -12, width: 24, height: 24)).cgPath
