@@ -16,6 +16,9 @@
 #include <thread>
 #include <utility>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <OpenGLES/ES3/gl.h>
 
 #include "egl_shim.h"
@@ -828,11 +831,27 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     }
     return file;
   };
-  // These assets are in-memory streams. As for compressed Android assets, tell the
-  // caller to fall back to AAsset_read instead of exposing a host descriptor.
-  for (const char* name : {"AAsset_openFileDescriptor", "AAsset_openFileDescriptor64"}) {
-    AddSpecial(name, [](exec::MachineState& s, std::string*) {
+  // As on Android: an uncompressed asset is a range of the APK, and a compressed one has no descriptor (-1), which
+  // sends the caller to AAsset_read. PikPok's games mount their data pack through this and have no other way in.
+  for (const bool wide : {false, true}) {
+    const char* name = wide ? "AAsset_openFileDescriptor64" : "AAsset_openFileDescriptor";
+    AddSpecial(name, [this, asset, name, wide](exec::MachineState& s, std::string* why) {
+      void* host = nullptr;
+      const auto file = asset(s.r[0], &host, why, name);
+      if (!file) return false;
       s.r[0] = UINT32_MAX;
+      const auto start = file->StoredOffset();
+      if (!start || s.r[1] == 0 || s.r[2] == 0) return true;
+      const std::uint64_t length = static_cast<std::uint64_t>(file->Length());
+      const std::size_t width = wide ? 8 : 4;  // little-endian, so the low word comes first
+      const int fd = ::open(apk_path_.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0) return true;
+      if (!p_.memory().Write(s.r[1], &*start, width) || !p_.memory().Write(s.r[2], &length, width) ||
+          ::lseek(fd, static_cast<off_t>(*start), SEEK_SET) < 0) {
+        ::close(fd);
+        return true;
+      }
+      s.r[0] = static_cast<std::uint32_t>(fd);
       return true;
     });
   }
@@ -1248,6 +1267,7 @@ bool IosHost::OpenApk(const std::string& path, std::string* err) {
     return false;
   }
   archive_ = loader::ApkArchive::Open(path, err);
+  apk_path_ = path;
   return archive_ != nullptr;
 }
 

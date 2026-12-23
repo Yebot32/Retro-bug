@@ -95,6 +95,14 @@ bool ZipReader::Parse(std::string* why) {
   return true;
 }
 
+std::optional<std::uint64_t> ZipReader::StoredOffset(const std::string& name) {
+  const auto it = entries_.find(name);
+  if (it == entries_.end() || it->second.method != 0) return std::nullopt;
+  std::vector<std::uint8_t> lh(30);
+  if (!ReadAt(it->second.local, lh.data(), lh.size()) || U32(lh, 0) != 0x04034b50u) return std::nullopt;
+  return std::uint64_t{it->second.local} + 30 + U16(lh, 26) + U16(lh, 28);
+}
+
 std::optional<std::vector<std::uint8_t>> ZipReader::Read(const std::string& name, std::string* why) {
   const auto none = [&](const std::string& w) -> std::optional<std::vector<std::uint8_t>> {
     if (why != nullptr) *why = w;

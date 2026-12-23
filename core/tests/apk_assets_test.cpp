@@ -47,7 +47,8 @@ void reads_a_stored_entry() {
   ZipWriter w;
   w.AddStored("assets/hello.txt", Bytes("hello, apk"));
   std::string why;
-  auto archive = ApkArchive::OpenMemory(w.Finish(), &why);
+  const auto apk = w.Finish();
+  auto archive = ApkArchive::OpenMemory(apk, &why);
   CHECK_CTX(archive != nullptr, why);
   if (!archive) return;
 
@@ -58,6 +59,9 @@ void reads_a_stored_entry() {
   CHECK_CTX(file != nullptr, why);
   if (!file) return;
   CHECK_CTX(file->Length() == 10, std::to_string(file->Length()));
+  const auto at = file->StoredOffset();
+  CHECK(at.has_value());
+  if (at) CHECK(*at + 10 <= apk.size() && std::memcmp(apk.data() + *at, "hello, apk", 10) == 0);
 
   char buf[16] = {};
   CHECK_CTX(file->Read(buf, 5) == 5, "first read");
@@ -119,6 +123,7 @@ void reads_a_deflated_entry() {
   auto file = archive->OpenFile("assets/levels/one.dat", &why);
   CHECK_CTX(file != nullptr, why);
   if (!file) return;
+  CHECK(!file->StoredOffset().has_value());
   CHECK_CTX(file->Length() == static_cast<std::int64_t>(big.size()), std::to_string(file->Length()));
   std::vector<std::uint8_t> round(big.size());
   CHECK_CTX(file->Read(round.data(), static_cast<std::int64_t>(round.size())) ==

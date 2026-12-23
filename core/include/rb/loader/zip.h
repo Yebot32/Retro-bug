@@ -31,6 +31,8 @@ class ZipReader {
   /// The entry's uncompressed bytes, with its CRC checked. nullopt (with `why`) when it is absent, damaged,
   /// not stored/deflate, or ZIP64 (refused by name).
   std::optional<std::vector<std::uint8_t>> Read(const std::string& name, std::string* why);
+  /// Where a stored (uncompressed) entry's bytes begin in the archive; nullopt for any other entry.
+  std::optional<std::uint64_t> StoredOffset(const std::string& name);
   /// Every entry name, in central-directory order.
   const std::vector<std::string>& Names() const { return order_; }
   /// The entry's uncompressed size from the central directory, nullopt when absent.

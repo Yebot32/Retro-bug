@@ -1430,7 +1430,7 @@ void InstallUnityWebRequest(java::TableJava& java, const UnityBootstrap::JavaSer
   java.DefineMethod(kWebRequest, "clearCookieCache", "(Ljava/lang/String;Ljava/lang/String;)V", true, nothing);
   // The bridge keeps a copy of each buffer in the game's memory for as long as the process runs, so they are reused.
   // One over 1 MiB is copied when the game asks for its address; a smaller one is compared at every call into Java.
-  constexpr std::size_t kChunk = (1 << 20) + 4096;
+  static constexpr std::size_t kChunk = (1 << 20) + 4096;
   struct Buffers {
     std::mutex mutex;
     std::deque<std::vector<std::uint8_t>> all;

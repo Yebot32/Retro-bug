@@ -125,6 +125,7 @@ class IosHost {
   void EmitLog(int priority, const std::string& tag, const std::string& text);
   bool FirstRefusal(const std::string& name);
   std::unique_ptr<rb::loader::ApkArchive> archive_;
+  std::string apk_path_;
   int asset_manager_marker_ = 0;
   std::array<int, 2> unity_window_size_{};
   /// Assets are opened and closed by several guest threads at once. Ownership is shared so that a close
