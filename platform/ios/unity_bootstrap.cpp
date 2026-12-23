@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1284,6 +1285,7 @@ void InstallMotionEvent(Java& vm) {
 namespace {
 
 constexpr char kWeb[] = "com/unity3d/player/WWW";
+constexpr char kWebRequest[] = "com/unity3d/player/UnityWebRequest";
 
 // Older Unity reads StreamingAssets through this class as well as the web. Android answers on the class's own
 // thread; here the answer waits for the next frame, so libunity has stored its request before hearing back.
@@ -1335,6 +1337,37 @@ void InstallConsent(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>
     tasks->messages.push_back({receiver, u"onGDPRAgree", u"false"});
     return 0u;
   });
+  // Spil's activity (Crash Drive 2) shows its policy, then tells the game it was accepted. The game loads nothing
+  // until it hears that, and there is no other answer it goes on from. No request of this game's leaves the app.
+  java.DefineMethod(kActivity, "checkPrivacyPolicy", "()Ljava/lang/String;", false,
+                    [tasks](java::TableJava& j, int, const auto&) {
+    std::lock_guard<std::mutex> lock(tasks->mutex);
+    tasks->messages.push_back({u"SpilSDK", u"PrivacyPolicyStatus", u"true"});
+    return j.NewString(u"");
+  });
+  // What it asks for next: online stores, events and prizes, none of which exist here. A missing method would
+  // throw in the middle of the game's own start-up.
+  for (const auto& [params, methods] : std::initializer_list<std::pair<const char*, std::vector<const char*>>>{
+           {"()", {"disableNotification", "enableNotifications", "getAllPackages", "getAllPromotions",
+                   "getAllTieredEvents", "getAssetBundles", "getConfigAll", "getDailyBonusConfig", "getDeviceId",
+                   "getInventory", "getPrivValue", "getPrivateGameState", "getPublicGameState", "getSpilGameData",
+                   "getSpilUserId", "getUserId", "getUserProvider", "getWallet", "hideBannerAd", "isLoggedIn",
+                   "requestDailyBonus", "requestGameConfig", "requestLiveEvent", "requestPackages",
+                   "requestPromotions", "requestServerTime", "requestTieredEvents", "requestUserData",
+                   "setProductionEnvironment", "setStagingEnvironment", "updatePlayerData"}},
+           {"(ZZ)", {"init"}},
+           {"(Ljava/lang/String;)", {"requestSplashScreen", "setApplicationPackageName", "setPrivateGameState",
+                                     "setPublicGameState", "showInterstitial"}},
+           {"(Ljava/lang/String;Ljava/lang/String;)", {"claimToken", "playVideo", "registerDevice", "setUserId",
+                                                       "startAdMob", "startChartboost", "trackEvent"}},
+           {"(Ljava/lang/String;Ljava/lang/Object;)", {"trackEvent", "registerDevice"}}}) {
+    for (const char* method : methods) {
+      java.DefineMethod(kActivity, method, std::string(params) + "Ljava/lang/String;", false,
+                        [](java::TableJava& j, int, const auto&) { return j.NewString(u""); });
+      java.DefineMethod(kActivity, method, std::string(params) + "V", false,
+                        [](java::TableJava&, int, const auto&) { return 0u; });
+    }
+  }
   // Rolling Sky puts these two into request headers, where Unity refuses a missing value.
   constexpr char kRollingUtil[] = "com/turbochilli/rollingsky/util/NativeUtil";
   java.DefineClass(kRollingUtil, "java/lang/Object");
@@ -1378,6 +1411,95 @@ std::optional<std::vector<std::uint8_t>> ReadLocalUrl(const std::string& url, st
   }
   *why = "offline: web requests are not available";
   return std::nullopt;
+}
+
+// Unity 2017 and later replaced WWW with this class. libunity builds one per request and calls run() on a thread of
+// its own, so the whole answer is given before run() returns, as on Android.
+void InstallUnityWebRequest(java::TableJava& java, const UnityBootstrap::JavaServices& services) {
+  java.DefineClass(kWebRequest, "java/lang/Object");
+  java.DefineMethod(kWebRequest, "<init>", "(JLjava/lang/String;Ljava/util/Map;Ljava/lang/String;ZI)V", false,
+                    [](Java& j, int self, const auto& args) {
+    j.PutField(self, "id", args.at(0));
+    j.PutField(self, "url", j.NewGlobalRef(args.at(1)));
+    j.PutField(self, "get", j.GetStringChars(args.at(3)) == u"GET");
+    return 0u;
+  });
+  const auto nothing = [](Java&, int, const auto&) { return 0u; };
+  java.DefineMethod(kWebRequest, "setupTransferSettings", "(JZZ)V", false, nothing);
+  java.DefineMethod(kWebRequest, "abort", "()V", false, nothing);
+  java.DefineMethod(kWebRequest, "clearCookieCache", "(Ljava/lang/String;Ljava/lang/String;)V", true, nothing);
+  // The bridge keeps a copy of each buffer in the game's memory for as long as the process runs, so they are reused.
+  // One over 1 MiB is copied when the game asks for its address; a smaller one is compared at every call into Java.
+  constexpr std::size_t kChunk = (1 << 20) + 4096;
+  struct Buffers {
+    std::mutex mutex;
+    std::deque<std::vector<std::uint8_t>> all;
+    std::vector<std::uint8_t*> free;
+  };
+  const auto buffers = std::make_shared<Buffers>();
+  java.DefineMethod(kWebRequest, "run", "()V", false,
+                    [log = services.log, fetch = services.fetch, buffers](Java& j, int self, const auto&) {
+    const std::uint64_t id = j.FieldOf(self, "id");
+    const auto url_ref = j.FieldOf(self, "url");
+    const std::string url = std::filesystem::path(j.GetStringChars(url_ref)).string();
+    j.PutField(self, "url", 0);
+    j.DeleteGlobalRef(url_ref);
+    std::string why, type;
+    int status = 0;
+    int error = url.starts_with("http") ? 7 : 2;  // libunity's codes: 7 the host was not found, 2 anything else
+    std::optional<std::vector<std::uint8_t>> body;
+    std::promise<WebReply> promise;
+    auto future = promise.get_future();
+    const auto shared = std::make_shared<std::promise<WebReply>>(std::move(promise));
+    if (fetch && j.FieldOf(self, "get") != 0 &&
+        fetch(url, {}, [shared](WebReply reply) { shared->set_value(std::move(reply)); })) {
+      if (future.wait_for(std::chrono::seconds(60)) == std::future_status::ready) {
+        auto reply = future.get();
+        status = reply.status;
+        type = reply.content_type;
+        why = reply.error;
+        if (status != 0) body = std::move(reply.body);
+      } else {
+        why = "timed out";
+        error = 14;
+      }
+    } else {
+      body = ReadLocalUrl(url, &why);
+    }
+    if (log) log("unity: web request " + url + (body ? ": " + std::to_string(body->size()) + " bytes" : ": " + why));
+    const auto text = [&j](const std::string& value) { return j.NewString(std::u16string(value.begin(), value.end())); };
+    j.PushLocalFrame(16);
+    if (body) {
+      const auto header = [&](const char* name, const std::string& value) {
+        j.CallNative(kWebRequest, "headerCallback(JLjava/lang/String;Ljava/lang/String;)V",
+                     {id, text(name), text(value)});
+      };
+      if (status != 0) j.CallNative(kWebRequest, "responseCodeCallback(JI)V", {id, static_cast<std::uint64_t>(status)});
+      header("content-length", std::to_string(body->size()));
+      if (!type.empty()) header("content-type", type);
+      j.CallNative(kWebRequest, "contentLengthCallback(JI)V", {id, body->size()});
+      std::uint8_t* chunk = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(buffers->mutex);
+        if (buffers->free.empty()) buffers->free.push_back(buffers->all.emplace_back(kChunk).data());
+        chunk = buffers->free.back();
+        buffers->free.pop_back();
+      }
+      const auto buffer = j.NewHostDirectBuffer(chunk, kChunk);
+      for (std::size_t at = 0; at < body->size(); at += kChunk) {
+        const auto n = std::min(kChunk, body->size() - at);
+        std::copy_n(body->data() + at, n, chunk);
+        if (j.CallNative(kWebRequest, "downloadCallback(JLjava/nio/ByteBuffer;I)Z", {id, buffer, n}) == 0) break;
+      }
+      std::lock_guard<std::mutex> lock(buffers->mutex);
+      buffers->free.push_back(chunk);
+    } else {
+      j.CallNative(kWebRequest, "errorCallback(JILjava/lang/String;)V",
+                   {id, static_cast<std::uint64_t>(error), text(why)});
+    }
+    j.PopLocalFrame(0);
+    return 0u;
+  });
 }
 
 void AnswerWebRequest(java::TableJava& java, const UnityJavaTasks::WebRequest& request) {
@@ -1514,7 +1636,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kConfig, "<init>", "()V", false, [](Java&, int, const auto&) { return 0u; });
     // The questions a wrapper activity (Spil's, in Crash Drive 2) is asked: no remote settings and no adverts.
     const auto empty = [](Java& j, int, const auto&) { return j.NewString(u""); };
-    for (const char* method : {"getConfigValue", "checkPrivacyPolicy", "requestMoreApps"}) {
+    for (const char* method : {"getConfigValue", "requestMoreApps"}) {
       const bool takes_key = std::string_view(method) == "getConfigValue";
       java.DefineMethod(kActivity, method,
                         takes_key ? "(Ljava/lang/String;)Ljava/lang/String;" : "()Ljava/lang/String;", false, empty);
@@ -1581,6 +1703,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
   InstallWebRequests(java, tasks, services);
+  InstallUnityWebRequest(java, services);
   InstallConsent(java, tasks);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
@@ -1792,6 +1915,13 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
   if (Has("nativeInitWWW", "(Ljava/lang/Class;)V")) {
     const auto web = java_.FindClass(kWeb);
     const bool accepted = Call("nativeInitWWW", "(Ljava/lang/Class;)V", {web}, why);
+    java_.DeleteLocalRef(web);
+    if (!accepted) return false;
+  }
+  // Newer players hand over this one instead, and fail every request before it starts when they were not given it.
+  if (Has("nativeInitWebRequest", "(Ljava/lang/Class;)V")) {
+    const auto web = java_.FindClass(kWebRequest);
+    const bool accepted = Call("nativeInitWebRequest", "(Ljava/lang/Class;)V", {web}, why);
     java_.DeleteLocalRef(web);
     if (!accepted) return false;
   }
