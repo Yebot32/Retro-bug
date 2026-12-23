@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- Newer phones no longer block some old games from installing, such as Fruit Ninja vs. Skittles and Time Surfer.
+- Old games can again use plain http, and no longer close when they ask for the phone's ID.
 - The original Angry Birds (7.5.0) no longer closes during startup.
 - Time Surfer (1.8) no longer closes while opening its save database.
 - Crashes found by launching the converted game library.
@@ -25,6 +27,8 @@ Back up your saves and install over your current app. Keep the original game APK
 
 ### New
 
+- The KitKat and Oreo library themes, with a picker in Settings.
+- Game controllers drive touch-only games, with the same buttons as on Android (B and Start do nothing).
 - Unity games keep their progress and settings after you close them. Before this version they were lost.
 - Games made for portrait, such as Rolling Sky, now turn the screen upright.
 - Where's My Mickey opens for the first time. It has been tested up to its age screen.
