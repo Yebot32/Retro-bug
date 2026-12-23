@@ -1557,7 +1557,10 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
         // MAP_SHARED writer's stores are not written back (named in the detail).
         void* host = memory_->HostForAccess(at);
         const off_t off = static_cast<off_t>(f.arg[5]) * 4096;
-        const ssize_t got = host == nullptr ? -1 : ::pread(fd, host, len, off);
+        // Pages of one mapping need not be neighbours in host memory, so the bytes go in through the page map.
+        std::vector<char> bytes(host == nullptr ? 0 : len);
+        ssize_t got = host == nullptr ? -1 : ::pread(fd, bytes.data(), len, off);
+        if (got > 0 && !memory_->Write(at, bytes.data(), static_cast<std::size_t>(got))) got = -1;
         if (got < 0) {
           std::string e;
           memory_->Unmap(at, size, &e);

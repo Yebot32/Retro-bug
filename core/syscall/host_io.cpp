@@ -16,6 +16,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <string>
@@ -54,6 +55,29 @@ long R(long r) { return r < 0 ? -errno : r; }
 /// Out-of-line pages are served from their backing block — `write(fd, rodata, n)` and `read(fd, buf, n)`
 /// are byte transfers, not fastmem queries.
 void* H(mem::GuestMemory& m, std::uint32_t at) { return at == 0 ? nullptr : m.HostForAccess(at); }
+
+/// Whether one host pointer covers [at, at + len): a page served out of line does not follow its neighbour.
+bool Contiguous(mem::GuestMemory& m, std::uint32_t at, std::size_t len) {
+  const auto* first = static_cast<const char*>(m.HostForAccess(at));
+  if (first == nullptr) return false;
+  for (std::uint64_t next = (std::uint64_t{at} | 0xfff) + 1; next < std::uint64_t{at} + len; next += 0x1000) {
+    if (m.HostForAccess(static_cast<std::uint32_t>(next)) != first + (next - at)) return false;
+  }
+  return true;
+}
+
+/// A read or write of a guest buffer. A buffer that no single host pointer covers goes through a copy, so the
+/// bytes land in (or come from) the pages the guest sees. `io` is the host call on a host buffer.
+template <class Io>
+long Transfer(mem::GuestMemory& m, std::uint32_t at, std::size_t len, bool into_guest, std::string* note, Io io) {
+  if (at == 0 || len == 0 || len > (64u << 20) || Contiguous(m, at, len)) return R(io(H(m, at), len));
+  *note = " [split guest buffer]";
+  std::vector<char> copy(len);
+  if (!into_guest) return m.Read(at, copy.data(), len) ? R(io(copy.data(), len)) : -EFAULT;
+  const long got = R(io(copy.data(), len));
+  if (got > 0 && !m.Write(at, copy.data(), static_cast<std::size_t>(got))) return -EFAULT;
+  return got;
+}
 
 /// A guest NUL-terminated path, or false (EFAULT / ENAMETOOLONG in `*err`).
 bool Path(mem::GuestMemory& m, std::uint32_t at, std::string* out, long* err) {
@@ -142,13 +166,24 @@ bool GetTimespec(mem::GuestMemory& m, std::uint32_t at, struct timespec* ts) {
 /// The guest's `struct iovec[n]` (two 32-bit words each) as host iovecs.
 bool GetIovecs(mem::GuestMemory& m, std::uint32_t at, std::uint32_t n, std::vector<struct iovec>* out) {
   if (n > 1024) return false;
-  out->resize(n);
+  out->clear();
   for (std::uint32_t i = 0; i < n; ++i) {
     std::uint32_t w[2];
     if (!m.Read(at + 8 * i, w, 8)) return false;
-    (*out)[i].iov_base = w[1] == 0 ? nullptr : H(m, w[0]);
-    (*out)[i].iov_len = w[1];
-    if (w[1] != 0 && (*out)[i].iov_base == nullptr) return false;
+    if (w[1] == 0 || Contiguous(m, w[0], w[1])) {
+      if (w[1] != 0 && H(m, w[0]) == nullptr) return false;
+      out->push_back({w[1] == 0 ? nullptr : H(m, w[0]), w[1]});
+      continue;
+    }
+    // A buffer split across host blocks becomes one entry per page, in order, which gathers the same bytes.
+    for (std::uint32_t done = 0; done < w[1];) {
+      const std::uint32_t here = w[0] + done;
+      const std::uint32_t take = std::min(w[1] - done, 0x1000u - (here & 0xfffu));
+      void* host = H(m, here);
+      if (host == nullptr || out->size() >= 1024) return false;
+      out->push_back({host, take});
+      done += take;
+    }
   }
   return true;
 }
@@ -282,7 +317,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
     const std::uint32_t* a = fr.arg;
     const int fd = static_cast<int>(a[0]);
     long r = -ENOSYS;
-    std::string p1, p2;
+    std::string p1, p2, split;
     long perr = 0;
     const auto path = [&](unsigned i, std::string* out) {
       if (!Path(m, a[i], out, &perr)) return false;
@@ -301,8 +336,12 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
     // A guest dirfd argument: AT_FDCWD is -100 to Linux and -2 to Darwin, and a real fd passes through.
     const auto dirfd = [&](unsigned i) { return platform::DirFd(static_cast<std::int32_t>(a[i])); };
     switch (fr.number) {
-      case a32::kRead: r = R(::read(fd, H(m, a[1]), a[2])); break;
-      case a32::kWrite: r = R(::write(fd, H(m, a[1]), a[2])); break;
+      case a32::kRead:
+        r = Transfer(m, a[1], a[2], true, &split, [fd](void* p, std::size_t n) { return ::read(fd, p, n); });
+        break;
+      case a32::kWrite:
+        r = Transfer(m, a[1], a[2], false, &split, [fd](void* p, std::size_t n) { return ::write(fd, p, n); });
+        break;
       case a32::kClose: r = R(platform::CloseFd(fd)); break;
       case a32::kOpen:
         r = path(0, &p1) ? R(::openat(platform::DirFd(kAtFdcwd), p1.c_str(), platform::OpenFlags(a[1]), a[2])) : perr;
@@ -385,7 +424,9 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
       }
       case a32::kPread64: case a32::kPwrite64: {  // (fd, buf, count, pad, off_lo, off_hi)
         const off_t off = static_cast<off_t>((static_cast<std::uint64_t>(a[5]) << 32) | a[4]);
-        r = fr.number == a32::kPread64 ? R(::pread(fd, H(m, a[1]), a[2], off)) : R(::pwrite(fd, H(m, a[1]), a[2], off));
+        r = fr.number == a32::kPread64
+                ? Transfer(m, a[1], a[2], true, &split, [fd, off](void* p, std::size_t n) { return ::pread(fd, p, n, off); })
+                : Transfer(m, a[1], a[2], false, &split, [fd, off](void* p, std::size_t n) { return ::pwrite(fd, p, n, off); });
         break;
       }
       case a32::kFtruncate: r = R(::ftruncate(fd, static_cast<std::int32_t>(a[1]))); break;
@@ -696,7 +737,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryA
         extra = " [" + text + "]";
       }
     }
-    const std::string why = "host " + Describe(fr.number) + (p1.empty() ? (TakesFd(fr.number) || fr.number == a32::kSend || fr.number == a32::kRecv || fr.number == a32::kSendto || fr.number == a32::kRecvfrom ? "(fd " + std::to_string(fd) + ")" : std::string{}) : "('" + p1 + "')") + " = " + std::to_string(r) + extra;
+    const std::string why = "host " + Describe(fr.number) + (p1.empty() ? (TakesFd(fr.number) || fr.number == a32::kSend || fr.number == a32::kRecv || fr.number == a32::kSendto || fr.number == a32::kRecvfrom ? "(fd " + std::to_string(fd) + ")" : std::string{}) : "('" + p1 + "')") + " = " + std::to_string(r) + extra + split;
     return r < 0 && r >= -4095 ? Outcome::Answered(static_cast<std::uint32_t>(-r), why)
                                : Outcome::Emulated(static_cast<std::int32_t>(r), why);
   };
