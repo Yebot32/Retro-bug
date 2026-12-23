@@ -622,20 +622,10 @@ void EmitIR<IR::Opcode::A32CallSupervisor>(oaknut::CodeGenerator& code, EmitCont
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ctx.reg_alloc.PrepareForCall();
 
-    if (ctx.conf.enable_cycle_counting) {
-        code.LDR(X1, SP, offsetof(StackLayout, cycles_to_run));
-        code.SUB(X1, X1, Xticks);
-        EmitRelocation(code, ctx, LinkTarget::AddTicks);
-    }
-
+    // RetroBug's SVC callback only records the trap and stops the run. The exit
+    // path accounts Xticks before the host handles it, including a slice-ending SVC.
     code.MOV(W1, args[0].GetImmediateU32());
     EmitRelocation(code, ctx, LinkTarget::CallSVC);
-
-    if (ctx.conf.enable_cycle_counting) {
-        EmitRelocation(code, ctx, LinkTarget::GetTicksRemaining);
-        code.STR(X0, SP, offsetof(StackLayout, cycles_to_run));
-        code.MOV(Xticks, X0);
-    }
 }
 
 template<>

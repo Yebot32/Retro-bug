@@ -71,21 +71,36 @@ final class ObbStore {
         return out;
     }
 
+    // A new expansion can have the exact same name and size. Keep it pending across retries.
+    private static File pending(File src) { return new File(src.getParentFile(), src.getName() + ".pending"); }
+
+    private static boolean matches(File src, File dest, int uid) {
+        return src.length() > 0 && !pending(src).exists() && dest.length() == src.length() && ownedBy(dest, uid);
+    }
+
     /** True when every source is in the copy's folder under its copy name, at its size, and the copy's own file. */
     static boolean upToDate(Context c, Game g) {
         List<File> src = sources(c, g);
         if (src.isEmpty()) return true;
+        int copyUid = copyUid(c, g);
         for (File s : src) {
             File t = new File(copyDir(g), ObbRules.copyName(s.getName(), g.packageName, g.versionCode, g.copyPackage()));
-            if (t.length() != s.length() || ours(t)) return false;
+            if (!matches(s, t, copyUid)) return false;
         }
         return true;
     }
 
-    /** True when this launcher owns `f` — an OBB the game itself cannot read (Android checks the file's owner). */
-    private static boolean ours(File f) {
+    private static int copyUid(Context c, Game g) {
         try {
-            return android.system.Os.stat(f.getAbsolutePath()).st_uid == android.os.Process.myUid();
+            return c.getPackageManager().getApplicationInfo(g.copyPackage(), 0).uid;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return -1;
+        }
+    }
+
+    private static boolean ownedBy(File f, int uid) {
+        try {
+            return uid >= 0 && android.system.Os.stat(f.getAbsolutePath()).st_uid == uid;
         } catch (Exception e) {
             return false;
         }
@@ -107,6 +122,8 @@ final class ObbStore {
         }
         try {
             return installLocked(c, g, p);
+        } catch (RuntimeException e) {
+            return "Could not install the OBB: " + e;
         } finally {
             synchronized (BUSY) { BUSY.remove(g.packageName); }
         }
@@ -121,10 +138,13 @@ final class ObbStore {
         List<File> src = sources(c, g);
         if (src.isEmpty()) return "This game has no OBB on this phone. Add its OBB file first.";
         File dir = copyDir(g);
+        int copyUid = copyUid(c, g);
+        if (copyUid < 0) return "The game's copy is missing";
         long need = 0;
         for (File s : src) {
             File t = new File(dir, ObbRules.copyName(s.getName(), g.packageName, g.versionCode, g.copyPackage()));
-            if (t.length() != s.length() || ours(t)) need += s.length();
+            if (s.length() == 0) return "Empty or unreadable OBB: " + s.getName();
+            if (!matches(s, t, copyUid)) need += s.length();
         }
         long free = obbRoot().getUsableSpace();
         if (need > 0 && free < need + SPACE_MARGIN) {
@@ -133,12 +153,12 @@ final class ObbStore {
         }
         // Anything this launcher put there itself (an earlier build did) is unreadable to the game: cleared first.
         File[] old = dir.listFiles();
-        if (old != null) for (File f : old) if (ours(f)) f.delete();
-        if (dir.isDirectory() && ours(dir)) dir.delete();
+        if (old != null) for (File f : old) if (ownedBy(f, android.os.Process.myUid())) f.delete();
+        if (dir.isDirectory() && ownedBy(dir, android.os.Process.myUid())) dir.delete();
         android.content.ContentResolver cr = c.getContentResolver();
         try {
             android.os.Bundle b = SaveClient.callCopy(c, g, "obbPrepare", null);
-            if (b == null || !b.getBoolean("ok")) return "The game's copy couldn't create its OBB folder";
+            if (SaveClient.failure(b) != null) return "Could not open the OBB folder: " + SaveClient.failure(b);
         } catch (IllegalArgumentException e) {
             return SaveClient.OLD_COPY;  // a copy made before RetroBug's helper could take an OBB
         } catch (RuntimeException e) {
@@ -148,7 +168,7 @@ final class ObbStore {
         for (File s : src) {
             String name = ObbRules.copyName(s.getName(), g.packageName, g.versionCode, g.copyPackage());
             File t = new File(dir, name);
-            if (t.length() == s.length() && !ours(t)) {
+            if (matches(s, t, copyUid)) {
                 done += s.length();
                 p.at(done, total);
                 continue;
@@ -171,17 +191,34 @@ final class ObbStore {
                 return "Couldn't copy " + s.getName() + ": " + e.getMessage();
             }
             android.os.Bundle b = SaveClient.callCopy(c, g, "obbCommit", name);
-            if (b == null || !b.getBoolean("ok")) return "The game's copy couldn't finish " + name;
+            if (SaveClient.failure(b) != null) return "Could not finish " + name + ": " + SaveClient.failure(b);
+            if (b.getLong("bytes", t.length()) != s.length()) return "Incomplete OBB transfer: " + name;
+            if (addedDir(c, g).equals(s.getParentFile()) && pending(s).exists() && !pending(s).delete()) return "Could not clear the pending transfer for " + name;
             p.at(done, total);
         }
         return null;
     }
 
     /** Removes the copy's OBBs (never the original game's). */
-    static void remove(Game g) {
-        for (File f : installed(g)) f.delete();
-        File[] rest = copyDir(g).listFiles();
-        if (rest != null) for (File f : rest) if (f.getName().endsWith(".part")) f.delete();
+    static String remove(Context c, Game g) {
+        synchronized (BUSY) {
+            if (!BUSY.add(g.packageName)) return "This game's OBB is still being copied.";
+        }
+        try {
+            File[] files = copyDir(g).listFiles();
+            if (files == null && copyDir(g).exists()) return "Android blocked access to the OBB folder.";
+            if (files != null) for (File file : files) {
+                if ((ObbRules.isObb(file.getName()) || file.getName().endsWith(".obb.part")) && !file.delete())
+                    return "Android could not remove " + file.getName() + ". The added file was kept.";
+            }
+            for (File f : obbs(addedDir(c, g))) {
+                if (!f.delete()) return "Could not remove the added file " + f.getName();
+                pending(f).delete();
+            }
+            return null;
+        } finally {
+            synchronized (BUSY) { BUSY.remove(g.packageName); }
+        }
     }
 
     /** Keeps expansions from a picked OBB, ZIP or XAPK. Null when done; otherwise the reason. */
@@ -190,6 +227,9 @@ final class ObbStore {
         boolean archive = lowerName.endsWith(".zip") || lowerName.endsWith(".xapk");
         if (!archive && !ObbRules.isObb(name)) return "Choose an .obb, .zip, or .xapk containing game data.";
         String required = ObbRules.requiredMainName(g.packageName, g.versionCode, g.packageName);
+        if (!archive && ObbRules.wrongGame(name, g.packageName, g.copyPackage())) {
+            return "This OBB is named for another game. Choose an expansion for " + g.packageName + ".";
+        }
         if (!archive && required != null && lowerName.startsWith("main.") && !required.equals(name)) {
             return "This game version expects " + required + ".";
         }
@@ -215,6 +255,9 @@ final class ObbStore {
                 stageFile(in, cached, sizeOf(c, uri), p);
                 unpack(cached, staging, g, p);
             } else {
+                if (ObbRules.belongsTo(name, g.copyPackage())) {
+                    name = name.substring(0, name.length() - g.copyPackage().length() - 4) + g.packageName + ".obb";
+                }
                 String safe = name.replaceAll("[^A-Za-z0-9._-]", "_");
                 stageFile(in, new File(staging, safe), sizeOf(c, uri), p);
             }
@@ -228,10 +271,14 @@ final class ObbStore {
             }
             for (File staged : expansions) {
                 File target = new File(dir, staged.getName());
+                pending(target).createNewFile();
                 Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
                 String kind = target.getName().substring(0, target.getName().indexOf('.'));
                 for (File old : obbs(dir)) {
-                    if (!old.equals(target) && old.getName().startsWith(kind + ".")) Files.delete(old.toPath());
+                    if (!old.equals(target) && old.getName().startsWith(kind + ".")) {
+                        Files.delete(old.toPath());
+                        pending(old).delete();
+                    }
                 }
             }
             return null;
@@ -285,7 +332,8 @@ final class ObbStore {
                     last = done;
                 }
             }
-            if (done == 0 || (size >= 0 && done != size)) throw new IOException("Incomplete file " + file.getName());
+            if (done == 0) throw new IOException("Empty file " + file.getName());
+            if (size >= 0 && done != size) throw new IOException("Incomplete file " + file.getName());
             p.at(done, size);
         }
     }
@@ -299,10 +347,5 @@ final class ObbStore {
             // no size: copied without the check
         }
         return -1;
-    }
-
-    /** Forgets the player's added OBB for the game. */
-    static void forgetAdded(Context c, Game g) {
-        for (File f : obbs(addedDir(c, g))) f.delete();
     }
 }

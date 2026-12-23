@@ -6,14 +6,18 @@
 
 #include "rb/host/boot.h"
 
+#include <dirent.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <tuple>
+#include <utility>
 
 #include "rb/abi/jni_forward.h"
 #include "rb/exec/jit.h"
@@ -168,6 +172,8 @@ bool Boot::BootBridge(std::string* out) {
     Say("FATAL: rb_runtime_boot: " + err);
     return false;
   }
+  jni_->set_renamed_from({cfg_.renamed_from.begin(), cfg_.renamed_from.end()},
+                         {cfg_.package_name.begin(), cfg_.package_name.end()});
   jni_->set_allocator([&p](std::uint32_t bytes, std::string* e) {
     rb::runtime::Ggl::Held hold(p.ggl());
     return p.MapFree(bytes, rb::mem::kRead | rb::mem::kWrite, e);
@@ -227,6 +233,7 @@ bool Boot::BootScope(const std::string& apk, rb::loader::ZipReader& zip, std::st
   o.unresolved_trap = cfg_.unresolved_trap;
   o.ctor_tier = cfg_.ctor_tier;
   o.enable_jit = cfg_.enable_jit;
+  o.block_history = cfg_.block_history;
   o.aot = cfg_.aot;
   o.log = [this](const std::string& s) { Live(s); };
   o.host_resolver = [this](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
@@ -839,6 +846,52 @@ bool Boot::booted(const std::string& lib) const { return booted_.count(lib) != 0
 
 std::string Boot::poisoned() const { return poisoned_; }
 
+namespace {
+
+/// utime + stime (jiffies, 100 Hz on Android) of one host thread of this process; 0 when it is gone.
+std::uint64_t ThreadCpuJiffies(std::int32_t host_tid) {
+  char path[64];
+  std::snprintf(path, sizeof path, "/proc/self/task/%d/stat", host_tid);
+  FILE* f = std::fopen(path, "r");
+  if (f == nullptr) return 0;
+  char buf[1024];
+  const std::size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+  std::fclose(f);
+  buf[n] = '\0';
+  const char* p = std::strrchr(buf, ')');
+  if (p == nullptr) return 0;
+  unsigned long long utime = 0, stime = 0;
+  if (std::sscanf(p + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &utime, &stime) != 2) return 0;
+  return static_cast<std::uint64_t>(utime + stime);
+}
+
+/// Every live thread of this process: tid -> (comm, utime + stime jiffies). CPU time is per host thread, so this
+/// covers the render and audio threads that never complete a whole slice and so never appear in the slice profile.
+std::map<std::int32_t, std::pair<std::string, std::uint64_t>> ProcessThreadCpu() {
+  std::map<std::int32_t, std::pair<std::string, std::uint64_t>> out;
+  DIR* d = opendir("/proc/self/task");
+  if (d == nullptr) return out;
+  while (struct dirent* e = readdir(d)) {
+    if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+    const std::int32_t tid = std::atoi(e->d_name);
+    char path[64];
+    std::snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+    FILE* f = std::fopen(path, "r");
+    if (f == nullptr) continue;
+    char comm[32] = {0};
+    const bool got = std::fgets(comm, sizeof comm, f) != nullptr;
+    std::fclose(f);
+    if (!got) continue;
+    std::string name(comm);
+    while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) name.pop_back();
+    out[tid] = {name, ThreadCpuJiffies(tid)};
+  }
+  closedir(d);
+  return out;
+}
+
+}  // namespace
+
 void Boot::StartMonitor() {
   // A statistical guest profile: the pc at every slice boundary (each kSliceSteps guest steps), bucketed by
   // 64 bytes; every 10 s the top buckets and the instruction rate go to the log.
@@ -869,8 +922,11 @@ void Boot::StartMonitor() {
   // compare graphics counters so a black screen can be distinguished from a rendering game.
   monitor_ = std::thread([this, prof, jit] {
     std::uint64_t last_t = 0, last_i = 0, last_activity = 0, last_contended = 0;
+    std::uint64_t last_locks = 0;
+    std::uint64_t last_guest_ns = 0, last_slot_ns = 0, last_slot_calls = 0, last_sys_ns = 0, last_sys_calls = 0;
+    std::map<std::int32_t, std::uint64_t> last_cpu_jiffies;
     int quiet_windows = 0;
-    for (int round = 0; round < 60; ++round) {
+    for (int round = 0; round < 600; ++round) {
       {
         std::unique_lock<std::mutex> lk(monitor_mu_);
         if (monitor_cv_.wait_for(lk, std::chrono::seconds(10), [this] { return monitor_stop_; })) return;
@@ -918,20 +974,67 @@ void Boot::StartMonitor() {
       const auto contended = proc_->abi().contended_slices();
       line += " | guest lock had waiters at " + std::to_string(contended - last_contended) + " slice boundaries";
       last_contended = contended;
+      const auto locks = proc_->ggl().acquisitions();
+      line += " | acquisitions " + std::to_string(locks - last_locks) +
+              " host calls " + std::to_string(proc_->abi().host_activity() - last_activity);
+      last_locks = locks;
       if (jit != nullptr) {
         const std::uint64_t t = jit->translated(), inv = jit->invalidations();
         line += " | translated " + std::to_string(t - last_t) + " instr, " + std::to_string(inv - last_i) +
-                " invalidations";
+                " invalidations, " + std::to_string(jit->precompiled()) + " blocks ahead in all";
         last_t = t;
         last_i = inv;
       }
       const std::uint64_t activity = proc_ != nullptr ? proc_->abi().host_activity() : 0;
       const std::uint64_t host_calls = activity - last_activity;
       last_activity = activity;
+      if (proc_ != nullptr) {
+        auto& abi = proc_->abi();
+        const std::uint64_t g = abi.guest_run_ns(), sn = abi.host_slot_ns(), sc = abi.host_slot_calls();
+        const std::uint64_t yn = abi.syscall_ns(), yc = abi.syscall_calls();
+        const std::uint64_t d_slots = sc - last_slot_calls;
+        char tb[192];
+        std::snprintf(tb, sizeof tb, " | time: guest %.2fs slots %.2fs/%llu (avg %.1fus) sys %.2fs/%llu",
+                      static_cast<double>(g - last_guest_ns) / 1e9, static_cast<double>(sn - last_slot_ns) / 1e9,
+                      static_cast<unsigned long long>(d_slots),
+                      d_slots != 0 ? static_cast<double>(sn - last_slot_ns) / 1e3 / static_cast<double>(d_slots) : 0.0,
+                      static_cast<double>(yn - last_sys_ns) / 1e9,
+                      static_cast<unsigned long long>(yc - last_sys_calls));
+        line += tb;
+        last_guest_ns = g;
+        last_slot_ns = sn;
+        last_slot_calls = sc;
+        last_sys_ns = yn;
+        last_sys_calls = yc;
+      }
       const std::string frames = cfg_.frame_stats ? cfg_.frame_stats() : std::string{};
+      if (!frames.empty()) line += " | " + frames;
+      const std::string thunks = cfg_.thunk_stats ? cfg_.thunk_stats() : std::string{};
+      if (!thunks.empty()) line += " | " + thunks;
+      {
+        const auto cpu_now = ProcessThreadCpu();
+        std::vector<std::tuple<std::uint64_t, std::string, std::int32_t>> hot;
+        for (const auto& [tid, info] : cpu_now) {
+          const auto it = last_cpu_jiffies.find(tid);
+          const std::uint64_t prior = it == last_cpu_jiffies.end() ? info.second : it->second;
+          last_cpu_jiffies[tid] = info.second;
+          const std::uint64_t delta = info.second >= prior ? info.second - prior : info.second;
+          if (delta != 0) hot.emplace_back(delta, info.first, tid);
+        }
+        std::sort(hot.begin(), hot.end(),
+                  [](const auto& a, const auto& b) { return std::get<0>(a) > std::get<0>(b); });
+        if (!hot.empty()) {
+          line += " | cpu:";
+          for (std::size_t i = 0; i < hot.size() && i < 4; ++i) {
+            char b[64];
+            std::snprintf(b, sizeof b, " %s/%d %.1fs", std::get<1>(hot[i]).c_str(), std::get<2>(hot[i]),
+                          static_cast<double>(std::get<0>(hot[i])) / 100.0);
+            line += b;
+          }
+        }
+      }
       if (slices != 0) {
         quiet_windows = 0;
-        if (!frames.empty()) line += " | " + frames;
         Live(line);
       } else if (host_calls != 0) {
         quiet_windows = 0;

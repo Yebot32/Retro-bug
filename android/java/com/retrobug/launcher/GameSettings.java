@@ -8,6 +8,8 @@ package com.retrobug.launcher;
 final class GameSettings {
     /** "fast" = Tier J (the JIT), "safe" = Tier I (the interpreter). */
     String cpu = "fast";
+    // Guest CPU topology for game worker pools. Independent of JIT vs interpreter.
+    String cores = "auto";
     /** The targetSdk the converted copy is made for (24..36); 35 installs past Play Protect on both test devices. */
     int target = 35;
 
@@ -19,6 +21,10 @@ final class GameSettings {
     int scale = 100;
     /** M6: "stretch" (fill the screen, as before), "fit169" or "fit43" (letterboxed to that shape). */
     String aspect = "stretch";
+
+    /** "touch" = a controller drives touch input; "game" = the game reads the controller itself. */
+    String pad = "touch";
+
 
     boolean hasPatch(String id) { return ("," + patches + ",").contains("," + id + ","); }
 
@@ -43,6 +49,9 @@ final class GameSettings {
                 case "cpu":
                     if (v.equals("fast") || v.equals("safe")) s.cpu = v;
                     break;
+                case "cores":
+                    if (v.equals("auto") || v.equals("one") || v.equals("device")) s.cores = v;
+                    break;
                 case "target":
                     try {
                         int t = Integer.parseInt(v);
@@ -58,6 +67,9 @@ final class GameSettings {
                     break;
                 case "aspect":
                     if (v.equals("stretch") || v.equals("fit169") || v.equals("fit43")) s.aspect = v;
+                    break;
+                case "pad":
+                    if (v.equals("touch") || v.equals("game")) s.pad = v;
                     break;
                 default:
                     break;  // a newer launcher's key: ignored
@@ -76,8 +88,10 @@ final class GameSettings {
         // M6 keys only when set: older settings text stays exactly as it was.
         if (!patches.isEmpty()) s += "patches=" + patches + "\n";
         if (!mods.isEmpty()) s += "mods=" + mods + "\n";
+        if (!cores.equals("auto")) s += "cores=" + cores + "\n";
         if (scale != 100) s += "scale=" + scale + "\n";
         if (!aspect.equals("stretch")) s += "aspect=" + aspect + "\n";
+        if (!pad.equals("touch")) s += "pad=" + pad + "\n";
         return s;
     }
 }

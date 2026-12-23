@@ -8,6 +8,8 @@
  */
 #include "rb/exec/jit.h"
 
+#include "rb/exec/block_history.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -462,6 +464,30 @@ JitExecutor::JitExecutor(mem::GuestMemory& memory, GuestAddr return_address,
   fallback_interp_ = std::make_unique<InterpExecutor>(memory_, return_address, dispatch);
 }
 
+void JitExecutor::SetHistory(const std::string& path) {
+  if (ok()) history_ = std::make_unique<BlockHistory>(memory_, path);
+}
+
+void JitExecutor::BlockTranslated(std::uint64_t descriptor, std::uint32_t start, std::uint32_t end) {
+  const bool declined = std::exchange(declined_, false);
+  if (history_ == nullptr || warming_ || declined) return;
+  history_->Translated(descriptor, start, end);
+}
+
+/// Translate a slice of what the history has queued. Only between Runs: dynarmic cannot emit while it
+/// is executing. The slice is short and rate-limited so a long queue never reads as a freeze.
+void JitExecutor::Warm() {
+  if (history_ == nullptr || !history_->Due()) return;
+  warming_ = true;
+  precompiled_.fetch_add(
+      history_->Drain([this](std::uint64_t descriptor) { jit_->Precompile(descriptor); }),
+      std::memory_order_relaxed);
+  warming_ = false;
+  // Reading code can ask for a halt (the call sentinel, a vetoed instruction). That was about a block
+  // nobody is running, so it must not stop the Run that follows.
+  jit_->ClearHalt(Dynarmic::HaltReason::UserDefined1);
+}
+
 JitExecutor::~JitExecutor() {
   if (page_observer_ != 0) memory_.RemoveObserver(page_observer_);
 }
@@ -602,6 +628,7 @@ RunResult JitExecutor::Run(MachineState& state, unsigned max_instructions) {
     out.detail = "a zero-instruction budget runs nothing";
     return out;
   }
+  Warm();
   live_ = &state;
   budget_ = max_instructions;
   executed_ = 0;
@@ -617,7 +644,13 @@ RunResult JitExecutor::Run(MachineState& state, unsigned max_instructions) {
   pending_illegal_pc_ = 0;
 
   SyncIn(state);
+  const auto before = translated();
   const Dynarmic::HaltReason hr = jit_->Run();
+  if (translated() != before) {
+    cold_remaining_ = 1'000'000;
+  } else {
+    cold_remaining_ -= std::min(cold_remaining_, executed_);
+  }
   SyncOut(state);
   if (pending_pc_ != 0 && pending_ != Pending::Syscall && pending_ != Pending::None) {
     // Dynarmic advances PC across the fetch it could not read, which leaves the core pointing one
@@ -929,6 +962,7 @@ bool JitExecutor::PreCodeReadHook(bool is_thumb, GuestAddr pc, Dynarmic::A32::IR
     if (match == nullptr || form.ones > match->ones) match = &form;
   }
   if (match != nullptr) {
+    declined_ = true;
     SetPending(Pending::Unimplemented,
                std::string{"the A32 front end declined to translate the instruction at 0x"} +
                    Hex(pc) + " (banked-register or privileged load/store; " + match->body + ")");

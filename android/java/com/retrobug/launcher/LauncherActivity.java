@@ -134,33 +134,37 @@ public class LauncherActivity extends Activity {
     private Screen screen_ = Screen.HOME;
     private String reportTitle_ = "";
 
+    private MenuMusic music;
+    private boolean resumed;
+
+    private void syncMusic() {
+        if (music == null) return;
+        if (resumed && screen_ != Screen.RUN && SettingsScreen.musicEnabled(this)) music.start();
+        else music.stop();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        syncMusic();
+    }
+
+    @Override protected void onPause() {
+        if (library_ != null) library_.banner.finish();
+        resumed = false;
+        syncMusic();
+        super.onPause();
+    }
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(HoloTheme.PANEL);
-        getWindow().setNavigationBarColor(0xFF000000);
-        boolean scripted = diagnosticsAllowed() && getIntent() != null && getIntent().getExtras() != null
-                && !getIntent().getExtras().isEmpty();
+        HoloTheme.load(this);
+        styleSystemBars();
+        boolean scripted = diagnosticsAllowed() && isDiagnosticLaunch(getIntent());
+        if (!scripted) music = new MenuMusic(this);
+        show(Screen.HOME);
         autoUpdates = !scripted;
-        if (saved == null && !scripted) {
-            // A player's start: the boot animation over the library, which is already scanning under it; the animation
-            // lifts off when it ends. Scripted starts (`-e ...`) skip it.
-            final android.widget.FrameLayout stack = new android.widget.FrameLayout(this);
-            stack.addView(library());
-            final View[] boot = new View[1];
-            boot[0] = new BootScreen(this, new Runnable() {
-                @Override public void run() {
-                    boot[0].animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
-                        @Override public void run() { stack.removeView(boot[0]); }
-                    });
-                }
-            });
-            stack.addView(boot[0]);
-            screen_ = Screen.HOME;
-            setContentView(stack);
-        } else {
-            show(Screen.HOME);
-        }
         /*
          * An unattended run, so that a test does not depend on tapping the right pixel.
          *
@@ -336,6 +340,15 @@ public class LauncherActivity extends Activity {
 
     /// The `-e` paths (stage/repack/run/bootcheck/...) exist for the tools. They are honoured only in a debuggable
     /// build: the activity is exported, and a release build must not let any caller repack or run a game for it.
+    private static boolean isDiagnosticLaunch(Intent intent) {
+        // Home launchers can supply their own extras on an ordinary icon tap.
+        if (intent == null) return false;
+        for (String key : new String[]{"shimcheck", "stage", "unstage", "repack", "stubcheck", "bootcheck", "run"}) {
+            if (intent.getStringExtra(key) != null) return true;
+        }
+        return false;
+    }
+
     private boolean diagnosticsAllowed() {
         return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
@@ -345,6 +358,7 @@ public class LauncherActivity extends Activity {
         if (which == Screen.HOME) getWindow().getDecorView().post(new Runnable() {
             @Override public void run() { updates.present(LauncherActivity.this, false); }
         });
+        syncMusic();
         View next;
         switch (which) {
             case HOME: next = library(); break;
@@ -384,6 +398,9 @@ public class LauncherActivity extends Activity {
             return library_;
         }
         library_ = new LibraryScreen(this, bg_, new LibraryScreen.Host() {
+            @Override public void speaking(boolean active) {
+                if (music != null) music.setSpeaking(active);
+            }
             @Override public void addApk() { addApkOrFolder(); }
             @Override public void openSettings() { show(Screen.PREFS); }
             @Override public void pickFile(Intent i, java.util.function.Consumer<Uri> done) { LauncherActivity.this.pickFile(i, done); }
@@ -397,7 +414,12 @@ public class LauncherActivity extends Activity {
             @Override public void checkUpdates() { updates.check(LauncherActivity.this, true); }
             @Override public void back() { show(Screen.HOME); }
             @Override public void openDeveloper() { show(Screen.DEV); }
-            @Override public void restyle() { show(Screen.PREFS); }
+            @Override public void musicChanged() { syncMusic(); }
+            @Override public void restyle() {
+                styleSystemBars();
+                if (library_ != null) library_.restyle();
+                show(Screen.PREFS);
+            }
         });
     }
 
@@ -1208,7 +1230,7 @@ public class LauncherActivity extends Activity {
     /// The add button asks for a file or a folder first: restoring a library is tens of APKs in one
     /// folder, and picking them one at a time is not a workflow.
     private void addApkOrFolder() {
-        new android.app.AlertDialog.Builder(this)
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Add games")
                 .setItems(new CharSequence[]{"APK file", "Folder of APKs"},
                         new android.content.DialogInterface.OnClickListener() {
@@ -1558,5 +1580,9 @@ public class LauncherActivity extends Activity {
     private int dp(int value) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics());
+    }
+    private void styleSystemBars() {
+        getWindow().setStatusBarColor(HoloTheme.BG);
+        getWindow().setNavigationBarColor(HoloTheme.theme.bottom);
     }
 }

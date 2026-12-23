@@ -99,6 +99,9 @@ int Dup3(int old_fd, int new_fd, std::uint32_t guest_flags);
 /// equivalent and refuses with ENOSYS — named, not stubbed, because a stub that returns a pipe would give
 /// the guest different semantics under the same fd.
 int EventFd(std::uint32_t init, std::uint32_t guest_flags);
+int InotifyInit(std::uint32_t guest_flags);
+int InotifyAddWatch(int fd, const char* path, std::uint32_t mask);
+int InotifyRemoveWatch(int fd, int watch);
 
 /// epoll. Linux's kernel implementation; Darwin refuses with ENOSYS (kqueue is not a drop-in: it has no
 /// per-fd "modify" and needs a registration table to emulate EPOLL_CTL_DEL) until a title needs it.

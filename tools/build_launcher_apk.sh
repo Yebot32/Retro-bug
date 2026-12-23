@@ -220,9 +220,9 @@ else
 fi
 # Keep the public version separate from the install counter, even for local builds.
 # The default must upgrade existing compatibility builds (including code 622).
-VERSION_CODE=644
+VERSION_CODE=717
 VERSION_CODE="${RB_VERSION_CODE:-$VERSION_CODE}"
-DEFAULT_VERSION="0.1.3"
+DEFAULT_VERSION="0.1.4"
 VERSION_NAME="${RB_VERSION_NAME:-$DEFAULT_VERSION}"
 # Dev builds are debuggable, which is what lets the `-e` diagnostic paths run (LauncherActivity gates them on
 # FLAG_DEBUGGABLE). `RB_RELEASE=1` drops both the flag and the diagnostics: that is the build to hand to someone.

@@ -682,6 +682,55 @@ final class AxmlEditor {
         return true;
     }
 
+    private static final int ATTR_TARGET_ACTIVITY = 0x01010202;
+
+    /**
+     * After a rename, games still build activity class names from getPackageName() ("<new>.installer.GameInstaller"
+     * for a class that is really "<old>.installer.GameInstaller"), and the start fails. Declares an activity-alias
+     * under the new package for every activity whose class is under the old one. Returns how many were added.
+     */
+    int addRenamedActivityAliases(String oldPkg, String newPkg) throws IOException {
+        List<String> targets = new ArrayList<>();
+        for (byte[] c : nodes) {
+            if (u16(c, 0) != XML_START_ELEMENT || !"activity".equals(str(s32(c, NODE_HEADER + 4)))) continue;
+            String n = stringValue(c, findAttr(c, "name"));
+            if (n == null) continue;
+            String full = fullClassName(oldPkg, n);
+            if (full.startsWith(oldPkg + ".") && !full.startsWith(newPkg + ".")) targets.add(full);
+        }
+        if (targets.isEmpty()) return 0;
+        int nName = ensureAttrName("name", ATTR_NAME);
+        int nTarget = ensureAttrName("targetActivity", ATTR_TARGET_ACTIVITY);
+        int ns = indexOf(ANDROID_NS);
+        if (ns < 0) throw new IOException("manifest declares no android namespace to attach the alias to");
+        int tag = poolString("activity-alias");
+        int end = -1;
+        for (int i = nodes.size() - 1; i >= 0 && end < 0; i--) {
+            byte[] c = nodes.get(i);
+            if (u16(c, 0) == XML_END_ELEMENT && "application".equals(str(s32(c, NODE_HEADER + 4)))) end = i;
+        }
+        if (end < 0) throw new IOException("<application> has no end element");
+        int line = s32(nodes.get(end), 8);
+        for (String full : targets) {
+            int vName = poolString(newPkg + full.substring(oldPkg.length())), vTarget = poolString(full);
+            byte[] start = new byte[NODE_HEADER + 20 + 2 * ATTR_SIZE];
+            put16(start, 0, XML_START_ELEMENT); put16(start, 2, NODE_HEADER); put32(start, 4, start.length);
+            put32(start, 8, line); put32(start, 12, -1);
+            put32(start, NODE_HEADER, -1); put32(start, NODE_HEADER + 4, tag);
+            put16(start, NODE_HEADER + 8, 20); put16(start, NODE_HEADER + 10, ATTR_SIZE);
+            put16(start, NODE_HEADER + 12, 2);
+            putStringAttr(start, NODE_HEADER + 20, ns, nName, vName);
+            putStringAttr(start, NODE_HEADER + 20 + ATTR_SIZE, ns, nTarget, vTarget);
+            byte[] close = new byte[NODE_HEADER + 8];
+            put16(close, 0, XML_END_ELEMENT); put16(close, 2, NODE_HEADER); put32(close, 4, close.length);
+            put32(close, 8, line); put32(close, 12, -1);
+            put32(close, NODE_HEADER, -1); put32(close, NODE_HEADER + 4, tag);
+            nodes.add(end++, start);
+            nodes.add(end++, close);
+        }
+        return targets.size();
+    }
+
     private static final int ATTR_VALUE = 0x01010024;
 
     /** The integer android:value of {@code <meta-data android:name=name>} under {@code <application>}, or null. */
@@ -937,6 +986,20 @@ final class AxmlEditor {
     private static void putStringAttr(byte[] c, int a, int ns, int name, int value) {
         put32(c, a, ns); put32(c, a + 4, name); put32(c, a + 8, value);
         put16(c, a + 12, 8); c[a + 14] = 0; c[a + 15] = TYPE_STRING; put32(c, a + 16, value);
+    }
+
+    /** Resource XML can declare explicit intents, including the targets of Android preference rows. */
+    int renameIntentTargets(String oldPackage, String newPackage) {
+        int changed = 0;
+        for (byte[] node : nodes) {
+            if (u16(node, 0) != XML_START_ELEMENT || !"intent".equals(str(s32(node, NODE_HEADER + 4)))) continue;
+            int attr = findAttr(node, "targetPackage");
+            if (attr < 0 || !ANDROID_NS.equals(str(s32(node, attr)))
+                    || !oldPackage.equals(stringValue(node, attr))) continue;
+            putStringAttr(node, attr, s32(node, attr), s32(node, attr + 4), poolString(newPackage));
+            changed++;
+        }
+        return changed;
     }
 
     /** Pool index of {@code s}, appended when missing (values need no resource-map slot). */

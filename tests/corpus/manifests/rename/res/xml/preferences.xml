@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+    <Preference android:key="tutorial">
+        <intent android:targetPackage="com.retrobug.fixture"
+                android:targetClass="com.retrobug.fixture.Tutorial" />
+    </Preference>
+    <Preference android:key="external">
+        <intent android:targetPackage="com.example.external"
+                android:targetClass="com.example.external.Help" />
+    </Preference>
+</PreferenceScreen>

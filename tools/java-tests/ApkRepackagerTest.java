@@ -307,8 +307,12 @@ public class ApkRepackagerTest {
     }
 
     static String xmltree(File apk) throws IOException, InterruptedException {
+        return xmltree(apk, "AndroidManifest.xml");
+    }
+
+    static String xmltree(File apk, String entry) throws IOException, InterruptedException {
         File txt = new File(scratch, apk.getName() + ".xmltree.txt");
-        int rc = new ProcessBuilder(aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk.getPath())
+        int rc = new ProcessBuilder(aapt2, "dump", "xmltree", "--file", entry, apk.getPath())
                 .redirectErrorStream(true).redirectOutput(txt).start().waitFor();
         String t = new String(Files.readAllBytes(txt.toPath()), StandardCharsets.UTF_8);
         check(rc == 0, apk.getName() + ": aapt2 dump xmltree exit " + rc + ": " + t);
@@ -640,12 +644,20 @@ public class ApkRepackagerTest {
         check(res.contains("Package name=com.retrobug.fixture.rb id=7f") && res.contains("string/app_name"),
                 "aapt2: resources.arsc package renamed: " + res);
         check(methodOf(out, "resources.arsc") == ZipEntry.STORED, "renamed resources.arsc stays STORED");
+        String prefs = xmltree(out, "res/xml/preferences.xml");
+        check(prefs.contains("targetPackage(0x01010021)=\"com.retrobug.fixture.rb\"")
+                        && prefs.contains("targetClass(0x0101002f)=\"com.retrobug.fixture.Tutorial\""),
+                "aapt2: preference intent targets the renamed package and original class: " + prefs);
+        check(prefs.contains("targetPackage(0x01010021)=\"com.example.external\""),
+                "aapt2: external preference intent keeps its destination: " + prefs);
 
         // Without a rename: arsc byte-identical, package unchanged, no rename lines.
         File plain = new File(scratch, "rename.plain.apk");
         ApkRepackager.Result p = ApkRepackager.transform(in, runtimeWithShims(), plain);
         check(p.renamedFrom == null && "com.retrobug.fixture".equals(p.packageName), "no rename: package kept");
         check(Arrays.equals(readAll(plain).get("resources.arsc"), readAll(in).get("resources.arsc")), "no rename: arsc untouched");
+        check(Arrays.equals(readAll(plain).get("res/xml/preferences.xml"), readAll(in).get("res/xml/preferences.xml")),
+                "no rename: binary preference XML untouched");
         check(!reportHas(p, "rename", "") && !reportHas(p, "resources.arsc", ""), "no rename: no rename lines: " + p.report);
 
         // A full new name; a bad one is refused and leaves no output behind.
@@ -735,6 +747,13 @@ public class ApkRepackagerTest {
         addsSaveProvider();
         repairsElfAssets();
         dropsSharedUserAndMaxSdk();
+        byte[] unknown = new byte[3791340];
+        String managers = "assets/bin/Data/globalgamemanagers";
+        check(!ApkRepackager.limitRunCatchUp("com.BlueArk.SBGS", managers, unknown),
+                "unknown Game Station manager hash is ignored");
+        check(!ApkRepackager.limitRunCatchUp("com.BlueArk.SBGS", managers, new byte[8]),
+                "short manager file is ignored");
+        check(Arrays.equals(unknown, new byte[unknown.length]), "unrecognized manager bytes preserved");
         twoUsesSdk();
         appliesPatches();
         appliesMods();

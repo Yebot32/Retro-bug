@@ -12,6 +12,11 @@ https://github.com/dima-xd/armbat/tree/53563f09e9f17d3e811c451cff447f457d5fe191
 Adapted the uniform precision fallback from runtime/src/hle/guest_gles.cpp for RetroBug's
 Android and iOS graphics bridges. Guest name-array validation follows the same design.
 Asset descriptor failure handling follows runtime/src/hle/guest_android.cpp.
+The PVRTC decoder in core/gfx/pvrtc.cpp and core/include/rb/gfx/pvrtc.h is adapted from
+runtime/src/hle/guest_pvrtc.cpp and runtime/include/armbat/pvrtc.h at Apache-2.0 revision
+https://github.com/dima-xd/armbat/tree/778ad695ed43ddfeb0bfaf15800af554d93d57a6
+The decoder retains the Imagination Technologies Ltd. permission notice in its source.
+
 
 ================================================================================
 Vendored source (external/)

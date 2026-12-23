@@ -381,6 +381,17 @@ __attribute__((visibility("default"))) int fx_double_delete(JNIEnv* env, jobject
   return 7;
 }
 
+/* Releasing the game's own copy of a string's chars (Rabbids Big Bang strdups them and releases the duplicate):
+ * ART's release is a delete[] of whatever it is given, so the native runs on. Result 5. */
+__attribute__((visibility("default"))) int fx_release_own_copy(JNIEnv* env, jstring s) {
+  char own[8] = "own";
+  const char* u = (*env)->GetStringUTFChars(env, s, 0);
+  if (u == 0) return -1;
+  (*env)->ReleaseStringUTFChars(env, s, own);
+  (*env)->ReleaseStringUTFChars(env, s, u);
+  return 5;
+}
+
 /* A worker that attaches, makes a local, and detaches per event without deleting it (legal: detach frees a
  * thread's locals). Result 0, or the failing step. */
 __attribute__((visibility("default"))) int fx_attach_cycles(JNIEnv* env, JavaVM* vm, int n) {
@@ -420,4 +431,22 @@ __attribute__((visibility("default"))) int fx_identifier(JNIEnv* env, int which)
   int r = (s == 0 ? 1 : 0) | ((*env)->ExceptionCheck(env) ? 0 : 2);
   if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   return r;
+}
+
+/* What Angry Birds does from native code: ask PackageManager about a package by a name compiled into it. `which`
+ * picks the method, `asked` is that package. The fake answers with the name it was asked for; so does this. */
+__attribute__((visibility("default"))) jobject fx_package_query(JNIEnv* env, int which, const char* asked) {
+  jstring name = (*env)->NewStringUTF(env, asked);
+  jclass c = (*env)->FindClass(env, "android/content/pm/PackageManager");
+  if (c == 0) return 0;
+  jobject pm = (*env)->AllocObject(env, c);
+  if (which == 2) {
+    jmethodID installer = (*env)->GetMethodID(env, c, "getInstallerPackageName", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (pm == 0 || installer == 0) return 0;
+    return (*env)->CallObjectMethod(env, pm, installer, name);
+  }
+  jmethodID m = (*env)->GetMethodID(env, c, which ? "getApplicationInfo" : "getPackageInfo",
+                                    "(Ljava/lang/String;I)Ljava/lang/String;");
+  if (pm == 0 || m == 0) return 0;
+  return (*env)->CallObjectMethod(env, pm, m, name, 0);
 }

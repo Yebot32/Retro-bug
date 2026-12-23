@@ -178,7 +178,7 @@ final class ConvertJob {
                     ApkRepackager.mods = ModStore.enabled(app, game, settings);
                     ApkRepackager.aspect = settings.aspect;
                     // Saves first: an update re-makes the copy (patches, mods, target), so its progress is kept aside.
-                    String backup = SaveClient.backup(app, game);
+                    String backup = SaveClient.backup(app, game, out);
                     if (backup != null) out.append("saves: backed up to ").append(backup).append('\n');
                     final File signed = convert(app, game.apk, game.copySuffix, game.copyPackage(), out);
                     writeText(reportFile, out.toString());

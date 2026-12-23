@@ -40,6 +40,7 @@
 
 namespace rb::exec {
 
+class BlockHistory;
 class InterpExecutor;
 
 /**
@@ -65,6 +66,7 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   void Invalidate(GuestAddr from, GuestAddr to) override;
 
   CodeTier tier() const override { return CodeTier::Translate; }
+  [[nodiscard]] bool recently_compiled() const override { return cold_remaining_ != 0; }
 
   [[nodiscard]] bool ok() const override { return err_.empty(); }
   [[nodiscard]] const std::string& error() const { return err_; }
@@ -242,9 +244,26 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   [[nodiscard]] std::uint64_t translated() const { return translated_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t invalidations() const { return invalidations_.load(std::memory_order_relaxed); }
 
+ public:
+  /// Remember translated blocks in `path`, and translate the ones remembered there ahead of their first
+  /// use. Call once, before the first Run.
+  void SetHistory(const std::string& path);
+  /// Blocks translated ahead of use from the history, since construction.
+  [[nodiscard]] std::uint64_t precompiled() const { return precompiled_.load(std::memory_order_relaxed); }
+
+  void BlockTranslated(std::uint64_t descriptor, std::uint32_t start, std::uint32_t end) override;
+
  private:
   GuestAddr return_address_;
   const HostDispatch* dispatch_;
+
+  std::unique_ptr<BlockHistory> history_;
+  std::atomic<std::uint64_t> precompiled_{0};
+  bool warming_ = false;  ///< inside Warm, so a block reported now is one the history asked for
+  /// The block being translated holds a declined instruction. Its refusal is raised while translating,
+  /// so it must not be remembered and translated ahead.
+  bool declined_ = false;
+  void Warm();
 
   /**
    * Dynarmic's global exclusive monitor, for the one core this object is.
@@ -284,6 +303,9 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   std::string err_;
 
   MachineState* live_ = nullptr;  ///< the caller's state, for the duration of one Run
+  // Count guest instructions, not wall time, so blocked or suspended games do
+  // not lose the short checkpoint when they resume a partially compiled path.
+  unsigned cold_remaining_ = 0;
   unsigned budget_ = 0;
   unsigned executed_ = 0;
   Pending pending_ = Pending::None;

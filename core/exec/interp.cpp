@@ -917,10 +917,9 @@ struct BlockScratch {
   /// unrelated `ADDS` in between, and `MRS rD, CPSR` reads it out of CPSR's own bits.
   std::vector<std::uint32_t> ge_;
 
-  static BlockScratch& Spare() {
-    static thread_local BlockScratch spare;
-    return spare;
-  }
+  /// This thread's spare buffers, or null once the thread has destroyed them. Guest code still runs after that:
+  /// an exiting adopted thread retires from a pthread key destructor, which comes after the thread_local ones.
+  static BlockScratch* Spare();
 
   void Exchange(BlockScratch& other) {
     temps_.swap(other.temps_);
@@ -931,6 +930,17 @@ struct BlockScratch {
   }
 };
 
+BlockScratch* BlockScratch::Spare() {
+  static thread_local bool gone = false;  // trivially destructible, so it outlives the buffers below
+  if (gone) return nullptr;
+  struct Holder {
+    BlockScratch scratch;
+    ~Holder() { gone = true; }
+  };
+  static thread_local Holder holder;
+  return &holder.scratch;
+}
+
 /// Interprets successive blocks using the same operand buffers. Each block starts with empty SSA
 /// slots and reads any state it needs from CPSR or the guest registers.
 class BlockRunner : private BlockScratch {
@@ -938,9 +948,11 @@ class BlockRunner : private BlockScratch {
   BlockRunner(mem::GuestMemory& memory, MachineState& state, LocationDescriptor& location,
               ExclusiveState& excl)
       : memory_{memory}, state_{state}, location_{location}, excl_{excl} {
-    Exchange(Spare());
+    if (BlockScratch* spare = Spare()) Exchange(*spare);
   }
-  ~BlockRunner() { Exchange(Spare()); }
+  ~BlockRunner() {
+    if (BlockScratch* spare = Spare()) Exchange(*spare);
+  }
 
   /// Returns false when execution must stop, with `stop` filled in. On true, `successor` is where to
   /// go next — already reflected in the location reference handed to the constructor.
