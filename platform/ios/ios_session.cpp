@@ -1124,7 +1124,11 @@ extern "C" int rb_ios_apk_prefers_portrait(const char* apk_path) {
   for (const auto* path : {"lib/armeabi/libgumball.so", "lib/armeabi-v7a/libgumball.so", "assets/rb32/libgumball.so"}) {
     if (archive->EntrySize(path)) return 1;
   }
-  return 0;
+  const auto manifest = archive->Read("AndroidManifest.xml", &error);
+  if (!manifest) return 0;
+  // portrait, sensorPortrait, reversePortrait, userPortrait
+  const auto orientation = rb::platform::ios::ReadApkIdentity(*manifest).screen_orientation;
+  return orientation == 1 || orientation == 7 || orientation == 9 || orientation == 12;
 }
 
 extern "C" RbIosSession* rb_ios_create(const char* apk_path, const char* lib_name, const char* data_dir,

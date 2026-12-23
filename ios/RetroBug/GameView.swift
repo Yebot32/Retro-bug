@@ -23,7 +23,8 @@ struct GameView: View {
             let gameWidth = portrait && width > height ? height * height / width : width
             let overrideScale = UserDefaults.standard.double(forKey: "scale." + apk.lastPathComponent)
             GameSurface(apk: apk, lib: lib, performanceOverlay: performanceOverlay,
-                        renderScale: overrideScale > 0 ? overrideScale : renderScale, runtimeJit: runtimeJit)
+                        renderScale: overrideScale > 0 ? overrideScale : renderScale, runtimeJit: runtimeJit,
+                        portrait: portrait)
                 .frame(width: gameWidth, height: height)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
@@ -42,6 +43,8 @@ struct GameView: View {
         .ignoresSafeArea()
         .accessibilityAction(.escape) { dismiss() }
         .statusBarHidden(true)
+        .onAppear { if portrait { Orientation.use(portrait: true) } }
+        .onDisappear { if portrait { Orientation.use(portrait: false) } }
     }
 }
 
@@ -51,10 +54,11 @@ private struct GameSurface: UIViewRepresentable {
     let performanceOverlay: Bool
     let renderScale: Double
     let runtimeJit: Bool
+    let portrait: Bool
 
     func makeUIView(context: Context) -> GameUIView {
         GameUIView(apk: apk, lib: lib, performanceOverlay: performanceOverlay,
-                   renderScale: renderScale, runtimeJit: runtimeJit)
+                   renderScale: renderScale, runtimeJit: runtimeJit, portrait: portrait)
     }
 
     func updateUIView(_ uiView: GameUIView, context: Context) {}
@@ -69,6 +73,8 @@ final class GameUIView: UIView {
     private let lib: String
     private let performanceOverlay: Bool
     private let runtimeJit: Bool
+    private let portrait: Bool
+    private let openedAt = CACurrentMediaTime()
     private var session: OpaquePointer?
     private var started = false
     private var lastSize = CGSize.zero
@@ -85,7 +91,8 @@ final class GameUIView: UIView {
 
     override class var layerClass: AnyClass { CAEAGLLayer.self }
 
-    init(apk: URL, lib: String, performanceOverlay: Bool, renderScale: Double, runtimeJit: Bool) {
+    init(apk: URL, lib: String, performanceOverlay: Bool, renderScale: Double, runtimeJit: Bool, portrait: Bool) {
+        self.portrait = portrait
         self.apk = apk
         self.lib = lib
         self.performanceOverlay = performanceOverlay
@@ -268,6 +275,13 @@ final class GameUIView: UIView {
         super.layoutSubviews()
         guard let s = session, bounds.width > 1, bounds.height > 1 else { return }
         if started && lastSize == bounds.size { return }
+        // A portrait game starts once the screen has turned, because a size change restarts it. If the
+        // system refuses to turn, it starts anyway after two seconds.
+        if portrait && !started && window?.windowScene?.interfaceOrientation.isPortrait != true
+            && CACurrentMediaTime() - openedAt < 2 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
+            return
+        }
         lastSize = bounds.size
         beganLoading = CACurrentMediaTime()
         lastFrameSample = nil
