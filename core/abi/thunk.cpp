@@ -88,6 +88,7 @@ bool ThunkCaller::Call(const char* spec, void* fn, exec::MachineState& s, const 
   };
   U ints[kMaxInts] = {};
   double fps[kMaxFps] = {};
+  std::vector<unsigned char> joined;  // a 'b' argument whose pages are not one run of host memory
   unsigned ni = 0, nf = 0, n = 0;
   for (const char* a = colon + 1; *a != '\0'; ++a) {
     const char c = *a;
@@ -121,6 +122,31 @@ bool ThunkCaller::Call(const char* spec, void* fn, exec::MachineState& s, const 
         ints[ni] = reinterpret_cast<U>(host);
         break;
       }
+      case 'b': {
+        // Bytes to read, as many as the integer before it says. A guest page can be backed away from its
+        // neighbours (a 16 KiB host page holding different protections), so the host callee gets one block.
+        void* host = w == 0 ? nullptr : mem.HostForAccess(w);
+        if (w != 0 && host == nullptr) return refuse("pointer argument " + Hex(w) + " is not guest memory");
+        const auto bytes = ni == 0 ? std::int64_t{0} : static_cast<std::int64_t>(ints[ni - 1]);
+        bool one_run = true;
+        for (std::int64_t at = mem::kGuestPage - (w & (mem::kGuestPage - 1)); host != nullptr && at < bytes && one_run;
+             at += mem::kGuestPage) {
+          one_run = std::uint64_t{w} + static_cast<std::uint64_t>(at) < mem.window_bytes() &&
+                    mem.HostForAccess(w + static_cast<std::uint32_t>(at)) == static_cast<char*>(host) + at;
+        }
+        if (!one_run) {
+          if (std::uint64_t{w} + static_cast<std::uint64_t>(bytes) > mem.window_bytes()) {
+            return refuse("buffer " + Hex(w) + " extends beyond guest memory");
+          }
+          joined.resize(static_cast<std::size_t>(bytes));
+          if (!mem.Read(w, joined.data(), joined.size())) {
+            return refuse("buffer " + Hex(w) + " of " + std::to_string(bytes) + " bytes is not all readable");
+          }
+          host = joined.data();
+        }
+        ints[ni] = reinterpret_cast<U>(host);
+        break;
+      }
       case 'o': {
         // A valid buffer offset can have the same value as a mapped guest address.
         // Only that case needs a driver query to distinguish an offset from a client pointer.
@@ -135,7 +161,7 @@ bool ThunkCaller::Call(const char* spec, void* fn, exec::MachineState& s, const 
         ints[ni] = reinterpret_cast<U>(host);
         break;
       }
-      default: return refuse(std::string{"argument letter '"} + c + "' is not one of iufdlpoh");
+      default: return refuse(std::string{"argument letter '"} + c + "' is not one of iufdlpboh");
     }
     if (++ni > kMaxInts) return refuse("more than 16 integer arguments");
   }

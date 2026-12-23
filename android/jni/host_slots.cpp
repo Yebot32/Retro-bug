@@ -485,7 +485,7 @@ void HostSlots::enable_thunks() {
       auto native = [&](bool buffer = false) {
         void* fn = sub ? reinterpret_cast<void*>(glCompressedTexSubImage2D)
                        : reinterpret_cast<void*>(glCompressedTexImage2D);
-        return abi::ThunkCaller::Call(sub ? "v:uiiiiiuip" : "v:uiuiiiip", fn, s, p_.memory(),
+        return abi::ThunkCaller::Call(sub ? "v:uiiiiiuib" : "v:uiuiiiib", fn, s, p_.memory(),
                                       handles_, why, buffer ? GlBufferBound : nullptr, GL_PIXEL_UNPACK_BUFFER_BINDING);
       };
       if (format < 0x8c00 || format > 0x8c03) return native();
