@@ -10,6 +10,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -287,9 +288,42 @@ void the_rest_of_a_games_first_run() {
   CHECK(r.Sys(263, 2 /*CLOCK_PROCESS_CPUTIME_ID*/, p) == 0 && ns(p) >= ns(c1));
 }
 
+/// A 32-bit library that was built without large-file support locks with the old struct flock and commands 5 to 7.
+/// SQLite in Time Surfer does; refused, it reported "disk I/O error" and the game aborted.
+void the_32_bit_record_locks() {
+  struct Flock32 { std::int16_t type, whence; std::int32_t start, len, pid; };
+  Rig r;
+  std::system("mkdir -p /data/local/tmp/rb_hostio; echo -n 0123456789 > /data/local/tmp/rb_hostio/l");
+  const std::string path = std::string{kDir} + "/l";
+  const std::int32_t fd = r.Sys(322, AtFdcwd, r.Str(path), O_RDWR, 0);
+  const Flock32 write_lock{F_WRLCK, SEEK_SET, 2, 4, 0};
+  for (const std::uint32_t nr : {55u /*fcntl*/, 221u /*fcntl64*/}) {
+    CHECK_CTX(r.Sys(nr, fd, 6 /*F_SETLK*/, r.Put(&write_lock, sizeof write_lock)) == 0, "F_SETLK " + std::to_string(nr));
+  }
+  CHECK(r.Sys(221, fd, 7 /*F_SETLKW*/, r.Put(&write_lock, sizeof write_lock)) == 0);
+  // Another process sees exactly those bytes locked, and F_GETLK in the guest's own layout names it.
+  int pipefd[2];
+  CHECK(::pipe(pipefd) == 0);
+  const pid_t child = ::fork();
+  if (child == 0) {
+    Flock32 probe{F_WRLCK, SEEK_SET, 0, 0, 0};
+    const std::uint32_t at = r.Put(&probe, sizeof probe);
+    const std::int32_t rc = r.Sys(221, fd, 5 /*F_GETLK*/, at);
+    r.m->Read(at, &probe, sizeof probe);
+    const bool ok = rc == 0 && probe.type == F_WRLCK && probe.start == 2 && probe.len == 4 && probe.pid == ::getppid();
+    ::_exit(ok ? 0 : 1);
+  }
+  int status = -1;
+  CHECK(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(r.Sys(221, fd, 6, 0x80000) == -EFAULT);
+  CHECK(r.Sys(221, fd, 5, 0x80000) == -EFAULT);
+  r.Sys(6, fd);
+}
+
 }  // namespace
 
 int main() {
+  the_32_bit_record_locks();
   the_rest_of_a_games_first_run();
   files_round_trip();
   pipes_and_messages();

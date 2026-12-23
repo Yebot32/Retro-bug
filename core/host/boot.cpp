@@ -172,6 +172,8 @@ bool Boot::BootBridge(std::string* out) {
     Say("FATAL: rb_runtime_boot: " + err);
     return false;
   }
+  jni_->set_renamed_from({cfg_.renamed_from.begin(), cfg_.renamed_from.end()},
+                         {cfg_.package_name.begin(), cfg_.package_name.end()});
   jni_->set_allocator([&p](std::uint32_t bytes, std::string* e) {
     rb::runtime::Ggl::Held hold(p.ggl());
     return p.MapFree(bytes, rb::mem::kRead | rb::mem::kWrite, e);
@@ -231,6 +233,7 @@ bool Boot::BootScope(const std::string& apk, rb::loader::ZipReader& zip, std::st
   o.unresolved_trap = cfg_.unresolved_trap;
   o.ctor_tier = cfg_.ctor_tier;
   o.enable_jit = cfg_.enable_jit;
+  o.block_history = cfg_.block_history;
   o.aot = cfg_.aot;
   o.log = [this](const std::string& s) { Live(s); };
   o.host_resolver = [this](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
@@ -966,7 +969,7 @@ void Boot::StartMonitor() {
       if (jit != nullptr) {
         const std::uint64_t t = jit->translated(), inv = jit->invalidations();
         line += " | translated " + std::to_string(t - last_t) + " instr, " + std::to_string(inv - last_i) +
-                " invalidations";
+                " invalidations, " + std::to_string(jit->precompiled()) + " blocks ahead in all";
         last_t = t;
         last_i = inv;
       }

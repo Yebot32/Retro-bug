@@ -13,8 +13,32 @@ public final class BannerSceneTest {
         sky.eraseColor(0xff254578);
         letters.eraseColor(0xfffff6de);
         Canvas canvas = new Canvas(frame);
+        sameMascotSize(canvas, frame);
         for (LauncherTheme skin : LauncherTheme.values()) {
             verify(new BannerScene(sky, letters, skin), skin, canvas, frame, sky, letters);
+        }
+    }
+
+    // Every skin's mascot stands about as tall as Pixel Dusk's. Measured on a blank banner, between
+    // the KitKat sparkles and the first letter; only solid pixels count, so ambient dots do not.
+    private static void sameMascotSize(Canvas canvas, Bitmap frame) {
+        Bitmap blank = Bitmap.createBitmap(960, 224, Bitmap.Config.ARGB_8888);
+        int dusk = 0;
+        for (LauncherTheme skin : LauncherTheme.values()) {
+            frame.eraseColor(0);
+            new BannerScene(blank, blank, skin).idle(canvas, 0);
+            int top = 224, bottom = -1;
+            for (int y = 0; y < 224; y++)
+                for (int x = 200; x < 296; x++)
+                    if ((frame.getPixel(x, y) >>> 24) == 255) {
+                        top = Math.min(top, y);
+                        bottom = Math.max(bottom, y);
+                    }
+            int height = bottom - top + 1;
+            System.out.println(skin + " mascot height " + height);
+            if (skin == LauncherTheme.DUSK) dusk = height;
+            else if (Math.abs(height - dusk) > 8)
+                throw new AssertionError(skin + " mascot is " + height + " px, Pixel Dusk's " + dusk);
         }
     }
 

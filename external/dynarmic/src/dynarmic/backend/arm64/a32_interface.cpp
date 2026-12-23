@@ -72,6 +72,12 @@ struct Jit::Impl final {
         HaltExecution(HaltReason::CacheInvalidation);
     }
 
+    void Precompile(std::uint64_t descriptor) {
+        ASSERT(!jit_interface->is_executing);
+        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&halt_reason)));
+        current_address_space.GetOrEmit(IR::LocationDescriptor{descriptor});
+    }
+
     void Reset() {
         current_state = {};
     }
@@ -182,6 +188,10 @@ void Jit::ClearCache() {
 
 void Jit::InvalidateCacheRange(std::uint32_t start_address, std::size_t length) {
     impl->InvalidateCacheRange(start_address, length);
+}
+
+void Jit::Precompile(std::uint64_t descriptor) {
+    impl->Precompile(descriptor);
 }
 
 void Jit::Reset() {

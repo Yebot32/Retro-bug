@@ -203,25 +203,16 @@ final class SettingsScreen extends LinearLayout {
             tile.setPadding(gap, gap, gap, gap);
             tile.setBackground(HoloTheme.card(c));
             android.widget.ImageView preview = new android.widget.ImageView(c) {
-                @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-                    super.onSizeChanged(w, h, oldW, oldH);
-                    if (w == 0 || h == 0 || getDrawable() == null) return;
-                    // Keep the sun or moon in view even on narrow cards.
-                    float width = getDrawable().getIntrinsicWidth();
-                    float height = getDrawable().getIntrinsicHeight();
-                    float scale = Math.max(w / width, h / height);
-                    android.graphics.Matrix m = new android.graphics.Matrix();
-                    m.setScale(scale, scale);
-                    m.postTranslate(Math.min(0, Math.max(w - width * scale, w * .64f - width * scale * .85f)),
-                            (h - height * scale) * .25f);
-                    setImageMatrix(m);
+                @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                    int w = MeasureSpec.getSize(widthSpec);
+                    setMeasuredDimension(w, BannerLayout.height(w));
                 }
             };
-            preview.setImageBitmap(BannerArt.landscape(c, theme));
-            preview.setScaleType(android.widget.ImageView.ScaleType.MATRIX);
+            preview.setImageBitmap(bannerPreview(c, theme));
+            preview.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
             preview.setBackground(HoloTheme.rect(theme.bg, 10, c));
             preview.setClipToOutline(true);
-            tile.addView(preview, new LayoutParams(LayoutParams.MATCH_PARENT, HoloTheme.dp(c, 50)));
+            tile.addView(preview, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             TextView title = HoloTheme.text(c, theme.label, 14,
                     selected ? HoloTheme.accent(c) : HoloTheme.TEXT, HoloTheme.MEDIUM);
             title.setPadding(0, gap, 0, 0);
@@ -239,6 +230,16 @@ final class SettingsScreen extends LinearLayout {
             choices.addView(tile, params);
         }
         return choices;
+    }
+
+    /** The banner as the library draws it at rest. */
+    private static android.graphics.Bitmap bannerPreview(Context c, LauncherTheme t) {
+        if (t == LauncherTheme.DUSK) return BannerArt.resource(c, "dusk");
+        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(960, 224,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        new BannerScene(BannerArt.landscape(c, t), BannerArt.resource(c, "letters"), t)
+                .idle(new android.graphics.Canvas(image), 0);
+        return image;
     }
 
     private static int indexOf(String show) {

@@ -100,15 +100,23 @@ final class HoloTheme {
             surface.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
             surface.setColors(kit ? new int[]{0xff783e35,0xff51282a}
                     : new int[]{0xff36384c,0xff202338});
-            // A single narrow filling under the card keeps the candy edge without a third layer.
-            GradientDrawable filling = rect(kit ? 0xffbb7350 : 0xff99afcd, 16, c);
+            // The layer under the card: Oreo cream, or KitKat wafer.
+            GradientDrawable filling = rect(kit ? 0xffdc9e5c : 0xffeee6d6, 16, c);
             android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
                     new Drawable[]{filling, surface});
             layers.setLayerInset(0, dp(c,1), 0, dp(c,1), 0);
-            layers.setLayerInset(1, 0, 0, 0, dp(c,2));
+            layers.setLayerInset(1, 0, 0, 0, dp(c,4));
             s.addState(new int[]{}, layers);
         } else s.addState(new int[]{}, surface);
         return s;
+    }
+
+    /** The search box. The candy skins outline it, or it disappears into their gradients. */
+    static Drawable field(Context c) {
+        GradientDrawable g = rect(theme == LauncherTheme.DUSK ? PANEL_RAISED : PANEL, 24, c);
+        if (theme != LauncherTheme.DUSK) g.setStroke(dp(c, 2), DIVIDER);
+        else g.setCornerRadius(dp(c, 14));
+        return g;
     }
 
     static Drawable button(Context c, boolean primary) {

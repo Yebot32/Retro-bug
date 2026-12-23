@@ -425,8 +425,29 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
         if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
           cmd = cmd == 12 ? F_GETLK : cmd == 13 ? F_SETLK : F_SETLKW;
           r = R(::fcntl(fd, cmd, H(m, a[2])));
-        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // the 32-bit-offset struct flock
-          r = -EINVAL;
+        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // F_GETLK/F_SETLK/F_SETLKW with 32-bit offsets
+          struct Flock32 { std::int16_t type, whence; std::int32_t start, len, pid; };
+          Flock32 g{};
+          if (!m.Read(a[2], &g, sizeof g)) {
+            r = -EFAULT;
+            break;
+          }
+          struct flock host {};
+          host.l_type = g.type;
+          host.l_whence = g.whence;
+          host.l_start = g.start;
+          host.l_len = g.len;
+          r = R(::fcntl(fd, cmd == 5 ? F_GETLK : cmd == 6 ? F_SETLK : F_SETLKW, &host));
+          if (r == 0 && cmd == 5) {
+            const auto fits = [](std::int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; };
+            if (host.l_type != F_UNLCK && (!fits(host.l_start) || !fits(host.l_len))) {
+              r = -EOVERFLOW;  // as the kernel answers a 32-bit caller
+              break;
+            }
+            g = {host.l_type, host.l_whence, static_cast<std::int32_t>(host.l_start),
+                 static_cast<std::int32_t>(host.l_len), host.l_pid};
+            if (!m.Write(a[2], &g, sizeof g)) r = -EFAULT;
+          }
         } else {
           r = R(::fcntl(fd, cmd, static_cast<long>(static_cast<std::int32_t>(a[2]))));
         }

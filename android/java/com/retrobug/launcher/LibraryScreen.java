@@ -119,7 +119,7 @@ final class LibraryScreen extends LinearLayout {
         tools.addView(actions);
         field = new LinearLayout(c);
         field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setBackground(HoloTheme.rect(HoloTheme.PANEL_RAISED, 14, c));
+        field.setBackground(HoloTheme.field(c));
         search = new EditText(c);
         search.setBackground(null);
         search.setSingleLine();
@@ -206,7 +206,7 @@ final class LibraryScreen extends LinearLayout {
         setBackground(HoloTheme.background());
         count.setTextColor(HoloTheme.TEXT);
         empty.setTextColor(HoloTheme.TEXT_2);
-        field.setBackground(HoloTheme.rect(HoloTheme.PANEL_RAISED, 14, c));
+        field.setBackground(HoloTheme.field(c));
         search.setTextColor(HoloTheme.TEXT);
         search.setHintTextColor(HoloTheme.TEXT_2);
         clear.setTextColor(HoloTheme.TEXT);

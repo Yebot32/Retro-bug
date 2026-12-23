@@ -100,6 +100,10 @@ struct UserCallbacks : public TranslateCallbacks {
     // A conservative implementation that always returns false is safe.
     virtual bool IsReadOnlyMemory(VAddr /*vaddr*/) { return false; }
 
+    /// RetroBug (patches/dynarmic/0016): a block covering [start, end) was just emitted. `descriptor` can be
+    /// handed to Jit::Precompile in a later process to emit the same block ahead of its first use.
+    virtual void BlockTranslated(std::uint64_t /*descriptor*/, VAddr /*start*/, VAddr /*end*/) {}
+
     /// The interpreter must execute exactly num_instructions starting from PC.
     virtual void InterpreterFallback(VAddr pc, size_t num_instructions) = 0;
 

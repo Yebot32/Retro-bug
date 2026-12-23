@@ -563,6 +563,7 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
   if (options.enable_jit) {
     p->jit_ = std::make_unique<exec::JitExecutor>(m, kReturnAddress, p->abi_.get());
     if (options.ctor_tier == 2 && !p->jit_->ok()) return fail("Tier J is unavailable: " + p->jit_->error());
+    if (!options.block_history.empty()) p->jit_->SetHistory(options.block_history);
   }
   if (options.aot != nullptr) {
     p->aot_ = std::make_unique<exec::AotExecutor>(m, kReturnAddress, *options.aot, p->abi_.get(),

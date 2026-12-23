@@ -40,6 +40,7 @@
 
 namespace rb::exec {
 
+class BlockHistory;
 class InterpExecutor;
 
 /**
@@ -243,9 +244,26 @@ class JitExecutor : public Executor, public Dynarmic::A32::UserCallbacks {
   [[nodiscard]] std::uint64_t translated() const { return translated_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::uint64_t invalidations() const { return invalidations_.load(std::memory_order_relaxed); }
 
+ public:
+  /// Remember translated blocks in `path`, and translate the ones remembered there ahead of their first
+  /// use. Call once, before the first Run.
+  void SetHistory(const std::string& path);
+  /// Blocks translated ahead of use from the history, since construction.
+  [[nodiscard]] std::uint64_t precompiled() const { return precompiled_.load(std::memory_order_relaxed); }
+
+  void BlockTranslated(std::uint64_t descriptor, std::uint32_t start, std::uint32_t end) override;
+
  private:
   GuestAddr return_address_;
   const HostDispatch* dispatch_;
+
+  std::unique_ptr<BlockHistory> history_;
+  std::atomic<std::uint64_t> precompiled_{0};
+  bool warming_ = false;  ///< inside Warm, so a block reported now is one the history asked for
+  /// The block being translated holds a declined instruction. Its refusal is raised while translating,
+  /// so it must not be remembered and translated ahead.
+  bool declined_ = false;
+  void Warm();
 
   /**
    * Dynarmic's global exclusive monitor, for the one core this object is.

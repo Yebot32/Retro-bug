@@ -79,12 +79,6 @@ final class BannerScene {
         }
     }
 
-    private void scaleHero(Canvas c, float pose) {
-        if (theme == LauncherTheme.DUSK) return;
-        float scale = 1+.48f*(1-pose);
-        c.scale(scale,scale);
-    }
-
     private static float progress(float t, float from, float to) {
         return Math.min(1f, Math.max(0f, (t - from) / (to - from)));
     }
@@ -129,7 +123,6 @@ final class BannerScene {
 
         c.save();
         c.translate(x,y);
-        scaleHero(c,reach);
         // The far arm reaches behind the letter before the near hand curls around it.
         c.save();
         c.translate(51*reach,0);
@@ -176,7 +169,6 @@ final class BannerScene {
 
         c.save();
         c.translate(x,y);
-        scaleHero(c,reach);
         if (!hug) {
             // Raise the same arm that waves, then lower it along the reverse arc.
             arm(c,-1,wave*(141 + 22*sin(14*t)) + 130*toss);
@@ -223,25 +215,55 @@ final class BannerScene {
                 rect(c,x+8,-6,2,31,0xff632b19);
             }
         } else if (theme == LauncherTheme.OREO) {
-            paint.setColor(0xff101017);
-            c.drawCircle(0,11,24,paint);
-            paint.setColor(0xfff8fff7);
-            c.drawCircle(0,9,23,paint);
-            paint.setColor(0xff16141a);
-            c.drawCircle(0,6,23,paint);
-            paint.setColor(0xff655960);
-            for (int i=0;i<16;i++) {
-                float a=i*.392699f;
-                c.drawCircle(18*sin(a),6+18*sin(a+1.5708f),1.7f,paint);
-            }
-            c.drawOval(-14,-2,14,14,paint);
-            paint.setColor(0xff1b151e);
-            c.drawOval(-11,0,11,12,paint);
-            paint.setColor(0xffe4dacf);
-            c.drawOval(-6,1,6,11,paint);
-            paint.setColor(0xff15111a);
-            c.drawCircle(0,6,3,paint);
+            cookieBody(c);
         }
+    }
+
+    private void cookieBody(Canvas c) {
+        // Shadow, then the cream filling showing below the top biscuit.
+        paint.setColor(0xff0d0b11);
+        c.drawCircle(0,11,25,paint);
+        paint.setColor(0xfffffdf4);
+        c.drawCircle(0,9,24,paint);
+        paint.setColor(0xffd9d3c6);
+        c.drawArc(-24,-15,24,33,20,140,false,paint);
+        paint.setColor(0xfffffdf4);
+        c.drawCircle(0,7.5f,23,paint);
+        // Top biscuit with a scalloped rim.
+        paint.setColor(0xff1b1720);
+        c.drawCircle(0,6,21.5f,paint);
+        for (int i=0;i<20;i++) {
+            float a=i*.314159f;
+            c.drawCircle(21*sin(a),6+21*sin(a+1.5708f),2.6f,paint);
+        }
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(1.6f);
+        paint.setColor(0xff5c505c);
+        for (int i=0;i<24;i++) {
+            float a=i*.261799f, dx=sin(a), dy=sin(a+1.5708f);
+            c.drawLine(17*dx,6+17*dy,20.5f*dx,6+20.5f*dy,paint);
+        }
+        c.drawCircle(0,6,14.5f,paint);
+        paint.setStrokeWidth(2.2f);
+        paint.setColor(0x66ffffff);
+        c.drawArc(-19,-13,19,25,200,60,false,paint);
+        paint.setStyle(Paint.Style.FILL);
+        // A stamped flower in the middle, as on a biscuit. No dot or whites: those read as an eye.
+        paint.setColor(0xff6a5c6a);
+        for (int i=0;i<4;i++) {
+            c.save();
+            c.rotate(i*90,0,6);
+            c.drawOval(-2.6f,-4.5f,2.6f,4.5f,paint);
+            c.restore();
+        }
+        c.save();
+        c.rotate(45,0,6);
+        for (int i=0;i<4;i++) {
+            c.drawCircle(0,-4.5f,1.3f,paint);
+            c.rotate(90,0,6);
+        }
+        c.restore();
     }
 
     private void face(Canvas c) {
@@ -250,6 +272,9 @@ final class BannerScene {
             rect(c,-20,-35,40,7,0xff121722);
             rect(c,-23,-28,46,11,0xffe3edf2);
             rect(c,-17,-32,34,7,0xffffffff);
+            rect(c,-23,-19,46,2,0xffaebfca);
+            rect(c,-14,-31,9,2,0xffbfe6ff);
+            rect(c,-19,-27,5,2,0xffbfe6ff);
         } else if (theme == LauncherTheme.KITKAT) {
             rect(c,-18,-33,36,3,0xffda965e);
             rect(c,-24,-27,4,10,0xffb56944);
@@ -361,7 +386,6 @@ final class BannerScene {
         paint.setAlpha(255);
         c.save();
         c.translate(x,y);
-        scaleHero(c,Math.max(down,push));
         c.rotate(angle);
         float squash = hit*.18f + .13f*sigh + .12f*arc(t,3.21f,3.62f);
         c.translate(0,39*squash);
@@ -443,7 +467,11 @@ final class BannerScene {
         c.translate(side*36,-3);
         c.rotate(-side*swing);
         rect(c,-6,0,12,18,body);
-        if (theme == LauncherTheme.OREO) rect(c,-6,4,12,12,0xffeef7fa);
+        if (theme == LauncherTheme.OREO) {
+            rect(c,-6,4,12,12,0xfffffdf4);
+            rect(c,-6,4,12,2,0xffc9d6de);
+            rect(c,-6,14,12,2,0xffc9d6de);
+        }
         if (theme == LauncherTheme.KITKAT) rect(c,-6,1,3,16,0xffc47548);
         rect(c,side < 0 ? 0 : -6,-6,6,6,body);
         rect(c,side < 0 ? 0 : -6,18,6,6,body);

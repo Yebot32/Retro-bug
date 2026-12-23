@@ -89,6 +89,10 @@ struct BootConfig {
   /// Build the JIT object. False on iOS: the backend allocates executable memory, which the platform
   /// forbids; the boot still runs, on Tier I.
   bool enable_jit = true;
+  /// The package this copy is installed as and the one it was made from, when they differ; else both "".
+  std::string package_name, renamed_from;
+  /// Passed to GuestProcessOptions::block_history.
+  std::string block_history;
   /// Support Unity Mono proxies that read Android's pre-Lollipop linker descriptors.
   bool legacy_linker_records = false;
   /// A per-game AOT profile (AOT task 5), compiled into a per-game app. When set and every profiled

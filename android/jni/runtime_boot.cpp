@@ -73,6 +73,16 @@ std::string SettingsText() {
   return text;
 }
 
+/// Where the engine remembers what it translated, so a later launch can do it early. In code_cache: the
+/// platform empties that on an update, and it stays out of save exports and backups.
+std::string BlockHistoryPath() {
+  const std::string pkg = PackageName();
+  if (pkg.empty()) return {};
+  const std::string dir = "/data/user/" + std::to_string(::getuid() / 100000) + "/" + pkg + "/code_cache";
+  ::mkdir(dir.c_str(), 0771);
+  return dir + "/rb-blocks.bin";
+}
+
 /// The value of `key` in the settings ("key=value" lines, as GameSettings.format writes them), "" when absent.
 /// Exact key match: "overlay=10" is not "overlay=1", and "xcpu=safe" is not "cpu".
 std::string Setting(const std::string& key) {
@@ -409,6 +419,16 @@ rb::host::BootConfig MakeConfig(Platform& p) {
   c.ctor_tier = Tier();
   c.legacy_linker_records = true;
   c.target_sdk = TargetSdk();
+  c.block_history = BlockHistoryPath();
+  // The repackager's "install beside" names (RbShimProvider.originalPackage reads them the same way).
+  const std::string own = PackageName();
+  for (const std::string suffix : {".compat.rb", ".rb"}) {
+    if (own.size() > suffix.size() && own.ends_with(suffix)) {
+      c.package_name = own;
+      c.renamed_from = own.substr(0, own.size() - suffix.size());
+      break;
+    }
+  }
   c.log = LogLine;
   c.make_java = [&p](std::string* err) -> std::unique_ptr<rb::abi::HostJava> {
     if (p.vm == nullptr) {
