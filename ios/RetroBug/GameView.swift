@@ -281,6 +281,8 @@ final class GameUIView: UIView {
         if portrait && CACurrentMediaTime() - openedAt < 3 {
             let full = window?.bounds.size ?? .zero
             if full.width > full.height || abs(bounds.width - full.width) > 1 {
+                // The first request can arrive before this screen is allowed to turn, so it is asked again.
+                Orientation.use(portrait: true)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
                 return
             }

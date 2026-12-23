@@ -980,15 +980,19 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
       if (!platform::MemoryInfo(&host)) {
         return Outcome::Answered(err::kEfault, call + " = -EFAULT (-14): the host refused to describe itself");
       }
-      // The arm32 `struct sysinfo` prefix, field for field: uptime, loads[3], totalram, freeram, sharedram,
-      // bufferram, totalswap, freeswap. Written field by field so the widths are the guest's, not the
-      // host's — `long` is 4 bytes on one side of this ABI pair and 8 on the other.
-      const std::uint32_t words[10] = {
+      // The arm32 `struct sysinfo`, 64 bytes, written field by field so the widths are the guest's. Its sizes are
+      // 32-bit, so a device with 4 GiB or more is described in pages with mem_unit set, as the kernel does for a
+      // 32-bit process. Cutting the byte count to 32 bits instead told a game on an 8 GiB iPad it had no memory.
+      const bool large = ((host.totalram | host.totalswap) >> 32) != 0;
+      const std::uint32_t unit = large ? 4096u : 1u;
+      const auto units = [unit](std::uint64_t bytes) { return static_cast<std::uint32_t>(bytes / unit); };
+      std::uint32_t words[16] = {
           static_cast<std::uint32_t>(host.uptime),
           host.loads[0], host.loads[1], host.loads[2],
-          static_cast<std::uint32_t>(host.totalram), static_cast<std::uint32_t>(host.freeram),
-          static_cast<std::uint32_t>(host.sharedram), static_cast<std::uint32_t>(host.bufferram),
-          static_cast<std::uint32_t>(host.totalswap), static_cast<std::uint32_t>(host.freeswap)};
+          units(host.totalram), units(host.freeram), units(host.sharedram), units(host.bufferram),
+          units(host.totalswap), units(host.freeswap)};
+      words[10] = host.procs & 0xffffu;
+      words[13] = unit;
       if (at != 0 && !memory_->Write(at, words, sizeof words)) {
         return Outcome::Answered(err::kEfault, call + ": the sysinfo at 0x" + Hex(at) +
                                                    " is not writable guest memory");
