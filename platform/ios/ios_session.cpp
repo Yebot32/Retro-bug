@@ -748,6 +748,7 @@ bool RbIosSession::Boot(std::string* err) {
             self->width, self->height, self->display_rotation, self->display_density, self->display_refresh};
       };
       services.data_dir = self->data_dir;
+      services.preferences_file = self->session_dir + "/shared-preferences";
       services.native_library_dir = self->apk + "/" + self->lib_dir;
       services.load_library = [self](const std::string& name) {
         if (!self->boot) return false;

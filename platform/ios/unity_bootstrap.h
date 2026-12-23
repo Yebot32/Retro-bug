@@ -34,6 +34,8 @@ class UnityBootstrap {
     std::function<bool(const std::string&, const std::vector<std::uint8_t>&, std::function<void(WebReply)>)> fetch;
     std::string data_dir;
     std::string native_library_dir;
+    /// Where this game's SharedPreferences (Unity's PlayerPrefs) are kept. Empty: for this run only.
+    std::string preferences_file;
   };
   static std::shared_ptr<UnityJavaTasks> InstallJava(java::TableJava& java, const std::string& apk,
       const ApkIdentity& identity, const JavaServices& services = {});
@@ -55,6 +57,7 @@ class UnityBootstrap {
   // Unity 3.x, whose Java side owns the GL surface and starts the engine in its own order.
   bool StartLegacy(const std::string& apk, std::string* why);
   bool legacy_ = false;
+  bool single_display_ = false;  ///< Unity 4.3 to 4.6
   struct Pointer { int input_id; unsigned android_id; float x, y; };
   host::Boot& boot_;
   java::TableJava& java_;

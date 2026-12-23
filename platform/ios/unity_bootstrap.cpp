@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <tuple>
 #include <variant>
 #include <utility>
@@ -62,6 +63,7 @@ constexpr char kManager[] = "android/content/pm/PackageManager";
 constexpr char kPackageInfo[] = "android/content/pm/PackageInfo";
 constexpr char kPrefs[] = "android/content/SharedPreferences";
 constexpr char kEditor[] = "android/content/SharedPreferences$Editor";
+constexpr char kPlayerPrefs[] = "com/unity3d/player/PlayerPrefs";
 constexpr char kMotion[] = "android/view/MotionEvent";
 constexpr char kConnectivity[] = "android/net/ConnectivityManager";
 constexpr char kNetworkInfo[] = "android/net/NetworkInfo";
@@ -765,22 +767,100 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
   }
 }
 
-void InstallPreferences(Java& vm) {
-  // The Unity Java profile keeps its preference groups separate within each running title.
-  struct Scalar { char type; std::uint64_t bits; };
-  using Value = std::variant<Scalar, std::u16string>;
-  using Group = std::map<std::u16string, Value>;
+struct Scalar {
+  char type;
+  std::uint64_t bits;
+};
+using Value = std::variant<Scalar, std::u16string>;
+using Group = std::map<std::u16string, Value>;
+using Groups = std::map<std::u16string, Group>;
+
+// The preferences file: "RBP1", then (group, key, type, value) records until the end. Text is a 32-bit count of
+// UTF-16 units and the units; type 'S' is followed by text and any other by eight bytes.
+constexpr std::string_view kPreferencesMagic = "RBP1";
+
+void SavePreferences(const std::string& path, const Groups& groups) {
+  if (path.empty()) return;
+  std::string out(kPreferencesMagic);
+  const auto raw = [&out](const void* data, std::size_t size) { out.append(static_cast<const char*>(data), size); };
+  const auto text = [&raw](const std::u16string& s) {
+    const auto units = static_cast<std::uint32_t>(s.size());
+    raw(&units, sizeof units);
+    raw(s.data(), s.size() * sizeof(char16_t));
+  };
+  for (const auto& [name, group] : groups) {
+    for (const auto& [key, value] : group) {
+      text(name);
+      text(key);
+      if (const auto* scalar = std::get_if<Scalar>(&value)) {
+        raw(&scalar->type, 1);
+        raw(&scalar->bits, sizeof scalar->bits);
+      } else {
+        raw("S", 1);
+        text(std::get<std::u16string>(value));
+      }
+    }
+  }
+  // Written beside the old file and moved over it, so a save cut short leaves the last good one.
+  const auto fresh = path + ".new";
+  {
+    std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
+    file.write(out.data(), static_cast<std::streamsize>(out.size()));
+    file.flush();
+    if (!file) return;
+  }
+  std::error_code ignored;
+  std::filesystem::rename(fresh, path, ignored);
+}
+
+Groups LoadPreferences(const std::string& path) {
+  Groups groups;
+  if (path.empty()) return groups;
+  std::ifstream file(path, std::ios::binary);
+  const std::string in((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (!std::string_view(in).starts_with(kPreferencesMagic)) return groups;
+  std::size_t at = kPreferencesMagic.size();
+  const auto raw = [&](void* data, std::size_t size) {
+    if (size > in.size() - at) return false;
+    std::copy_n(in.data() + at, size, static_cast<char*>(data));
+    at += size;
+    return true;
+  };
+  const auto text = [&](std::u16string* s) {
+    std::uint32_t units = 0;
+    if (!raw(&units, sizeof units) || units > (in.size() - at) / sizeof(char16_t)) return false;
+    s->resize(units);
+    return raw(s->data(), units * sizeof(char16_t));
+  };
+  while (at < in.size()) {
+    std::u16string name, key, string;
+    Scalar scalar{};
+    if (!text(&name) || !text(&key) || !raw(&scalar.type, 1)) break;
+    if (scalar.type == 'S') {
+      if (!text(&string)) break;
+      groups[name][key] = std::move(string);
+    } else {
+      if (!raw(&scalar.bits, sizeof scalar.bits)) break;
+      groups[name][key] = scalar;
+    }
+  }
+  return groups;
+}
+
+void InstallPreferences(Java& vm, const std::string& path) {
+  // Each game has its own file; its preference groups stay separate inside it.
   struct State {
     struct Edit {
       bool clear = false;
       std::map<std::u16string, std::optional<Value>> changes;
     };
     std::mutex mutex;
-    std::map<std::u16string, Group> groups;
+    Groups groups;
     std::map<int, Edit> editors;
     std::map<int, Group> snapshots;
   };
   const auto state = std::make_shared<State>();
+  state->groups = LoadPreferences(path);
   const auto text = [](Java& j, Java::Ref ref) { return j.StringOf(j.ObjectOf(ref)); };
   const auto group = [](Java& j, int self) { return j.StringOf(static_cast<int>(j.FieldOf(self, "group"))); };
   constexpr char map[] = "java/util/Map";
@@ -918,7 +998,7 @@ void InstallPreferences(Java& vm) {
     }
     return j.MakeRef(self);
   });
-  const auto commit = [state, group](Java& j, int self, const auto&) {
+  const auto commit = [state, group, path](Java& j, int self, const auto&) {
     const auto name = group(j, self);
     std::lock_guard<std::mutex> lock(state->mutex);
     if (const auto edit = state->editors.find(self); edit != state->editors.end()) {
@@ -929,11 +1009,67 @@ void InstallPreferences(Java& vm) {
         else values.erase(key);
       }
       state->editors.erase(edit);
+      SavePreferences(path, state->groups);
     }
     return 1u;
   };
   vm.DefineMethod(kEditor, "commit", "()Z", false, commit);
   vm.DefineMethod(kEditor, "apply", "()V", false, commit);
+
+  // Unity 3 reads and writes them through a class of its own instead.
+  vm.DefineClass(kPlayerPrefs, "java/lang/Object");
+  const std::u16string own = u"playerprefs";
+  const auto define = [&](const std::string& name, const std::string& sig, char type) {
+    vm.DefineMethod(kPlayerPrefs, "Get" + name, "(Ljava/lang/String;" + sig + ")" + sig, false,
+                    [state, text, own, type](Java& j, int, const auto& args) -> std::uint64_t {
+      const auto key = text(j, args.at(0));
+      std::optional<Value> value;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        const auto& values = state->groups[own];
+        if (const auto item = values.find(key); item != values.end()) value = item->second;
+      }
+      if (value && type == 'S' && std::holds_alternative<std::u16string>(*value)) {
+        return j.NewString(std::get<std::u16string>(*value));
+      }
+      if (value && type != 'S') {
+        if (const auto* scalar = std::get_if<Scalar>(&*value); scalar && scalar->type == type) return scalar->bits;
+      }
+      return args.at(1);
+    });
+    vm.DefineMethod(kPlayerPrefs, "Set" + name, "(Ljava/lang/String;" + sig + ")Z", false,
+                    [state, text, own, path, type](Java& j, int, const auto& args) {
+      const auto key = text(j, args.at(0));
+      Value value = Scalar{type, args.at(1)};
+      if (type == 'S') value = args.at(1) == 0 ? std::u16string{} : text(j, args.at(1));
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->groups[own][key] = std::move(value);
+      SavePreferences(path, state->groups);
+      return 1u;
+    });
+  };
+  define("Int", "I", 'I');
+  define("Float", "F", 'F');
+  define("String", "Ljava/lang/String;", 'S');
+  vm.DefineMethod(kPlayerPrefs, "HasKey", "(Ljava/lang/String;)Z", false, [state, text, own](Java& j, int, const auto& args) {
+    const auto key = text(j, args.at(0));
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->groups[own].contains(key);
+  });
+  vm.DefineMethod(kPlayerPrefs, "DeleteKey", "(Ljava/lang/String;)V", false,
+                  [state, text, own, path](Java& j, int, const auto& args) {
+    const auto key = text(j, args.at(0));
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->groups[own].erase(key) != 0) SavePreferences(path, state->groups);
+    return 0u;
+  });
+  vm.DefineMethod(kPlayerPrefs, "DeleteAll", "()V", false, [state, own, path](Java&, int, const auto&) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->groups[own].clear();
+    SavePreferences(path, state->groups);
+    return 0u;
+  });
+  vm.DefineMethod(kPlayerPrefs, "Sync", "()V", false, [](Java&, int, const auto&) { return 0u; });
 }
 
 void InstallServiceConnection(Java& vm, const UnityBootstrap::JavaServices& services) {
@@ -1698,7 +1834,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   InstallPlayerCallbacks(java, services);
   InstallLegacyPlayerQueries(java);
   InstallSystemServices(java, services);
-  InstallPreferences(java);
+  InstallPreferences(java, services.preferences_file);
   InstallServiceConnection(java, services);
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
@@ -1852,6 +1988,17 @@ bool UnityBootstrap::StartLegacy(const std::string& apk, std::string* why) {
   if (!boot_.LoadJavaPlugin("libmono.so", why)) return false;
   if (!call_string("nativeFile", "(Ljava/lang/String;)V", apk_path)) return false;
   if (!Call("initJni", "()V", {}, why)) return false;
+  // Next its Java side builds the PlayerPrefs object, whose constructor hands itself to the engine.
+  if (!java_.natives(kPlayerPrefs).empty()) {
+    const auto prefs = java_.NewInstance(kPlayerPrefs);
+    std::string error;
+    boot_.CallNative("InitPlayerPrefs()V", prefs, {}, &error);
+    java_.DeleteLocalRef(prefs);
+    if (!error.empty()) {
+      *why = "PlayerPrefs.InitPlayerPrefs: " + error;
+      return false;
+    }
+  }
   if (Has("nativeInitWWW", "(Ljava/lang/Class;)V")) {
     const auto web = java_.FindClass(kWeb);
     const bool accepted = Call("nativeInitWWW", "(Ljava/lang/Class;)V", {web}, why);
@@ -1885,8 +2032,11 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
   }
   legacy_ = Has("initJni", "()V") && Has("unityAndroidInit", "(Ljava/lang/String;Ljava/lang/String;)Z");
   if (legacy_) return StartLegacy(apk, why);
+  // Unity 4.3 to 4.6 draws into the surface it is given, as later versions do, but knows only one display.
+  single_display_ = Has("nativeRecreateGfxState", "(Landroid/view/Surface;)V") && Has("nativeResize", "(IIII)V");
   for (const auto& [name, sig] : {std::pair{"initJni", "(Landroid/content/Context;)V"},
-                                 {"nativeRecreateGfxState", "(ILandroid/view/Surface;)V"},
+                                 {"nativeRecreateGfxState", single_display_ ? "(Landroid/view/Surface;)V"
+                                                                            : "(ILandroid/view/Surface;)V"},
                                  {"nativeRender", "()Z"}, {"nativeResume", "()V"},
                                  {"nativePause", "()Z"}, {"nativeFocusChanged", "(Z)V"}}) {
     if (!Has(name, sig)) {
@@ -1909,6 +2059,15 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
   activity_ = java_.NewGlobalRef(java_.GetField('L', true, player, activity_field));
   java_.DeleteLocalRef(player);
 
+  const auto register_apk = [&] {
+    if (!Has("nativeFile", "(Ljava/lang/String;)V")) return true;
+    boot_.Live("unity: register the APK as a data source");
+    const auto path = java_.NewString(std::filesystem::path(apk).u16string());
+    const bool accepted = Call("nativeFile", "(Ljava/lang/String;)V", {path}, why);
+    java_.DeleteLocalRef(path);
+    return accepted;
+  };
+  if (single_display_ && !register_apk()) return false;  // its constructor does this first
   boot_.Live("unity: initJni with UnityPlayerActivity");
   if (!Call("initJni", "(Landroid/content/Context;)V", {activity_}, why)) return false;
   // UnityPlayer's constructor hands libunity its WWW class here; without it the first request is made on a null class.
@@ -1925,18 +2084,22 @@ bool UnityBootstrap::Start(const std::string& apk, std::string* why) {
     java_.DeleteLocalRef(web);
     if (!accepted) return false;
   }
-  if (Has("nativeFile", "(Ljava/lang/String;)V")) {
-    boot_.Live("unity: register the APK as a data source");
-    const auto path = java_.NewString(std::filesystem::path(apk).u16string());
-    const bool accepted = Call("nativeFile", "(Ljava/lang/String;)V", {path}, why);
-    java_.DeleteLocalRef(path);
-    if (!accepted) return false;
+  if (single_display_) {
+    if (Has("nativeSetDefaultDisplay", "(I)V") && !Call("nativeSetDefaultDisplay", "(I)V", {0}, why)) return false;
+  } else if (!register_apk()) {
+    return false;
   }
   return Attach(why);
 }
 
 bool UnityBootstrap::Attach(std::string* why) {
   boot_.Live("unity: attach primary render surface");
+  if (single_display_) {
+    if (!Call("nativeRecreateGfxState", "(Landroid/view/Surface;)V", {surface_}, why)) return false;
+    auto& egl = EglShim::Instance();
+    const auto width = static_cast<std::uint32_t>(egl.width()), height = static_cast<std::uint32_t>(egl.height());
+    return Call("nativeResize", "(IIII)V", {width, height, width, height}, why) && Resume(why);
+  }
   if (!Call("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", {0, surface_}, why)) return false;
   if (Has("nativeSendSurfaceChangedEvent", "()V") && !Call("nativeSendSurfaceChangedEvent", "()V", {}, why)) {
     return false;

@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -626,6 +627,48 @@ void unity_can_read_committed_preferences_and_probe_android_services() {
   CHECK(!java.ExceptionCheck());
 }
 
+void unity_preferences_outlive_the_game() {
+  const auto file = (std::filesystem::temp_directory_path() / "rb-shared-preferences").string();
+  std::error_code ignored;
+  std::filesystem::remove(file, ignored);
+  // Each pass is one launch; the second must find what the first saved. The last starts from a cut-short file.
+  for (int launch = 0; launch < 3; ++launch) {
+    if (launch == 2) std::filesystem::resize_file(file, std::filesystem::file_size(file) - 3, ignored);
+    java::TableJava java;
+    java::AndroidEnv env;
+    java::InstallAndroidBase(java, env);
+    java::InstallDlgl(java, env);
+    platform::ios::UnityBootstrap::JavaServices services;
+    services.preferences_file = file;
+    platform::ios::UnityBootstrap::InstallJava(java, "/games/test.apk", {env.package_name, u"1", 1}, services);
+    const auto activity = java.NewInstance("com/unity3d/player/UnityPlayerActivity");
+    const auto get_prefs = java.GetMethodID(java.GetObjectClass(activity), "getSharedPreferences",
+                                            "(Ljava/lang/String;I)Landroid/content/SharedPreferences;", false);
+    const auto prefs = java.Call('L', false, activity, 0, get_prefs, {java.NewString(u"game"), 0});
+    const auto prefs_class = java.GetObjectClass(prefs);
+    const auto get_int = java.GetMethodID(prefs_class, "getInt", "(Ljava/lang/String;I)I", false);
+    const auto level = java.NewString(u"level");
+    const auto old = java.NewInstance("com/unity3d/player/PlayerPrefs");
+    const auto old_class = java.GetObjectClass(old);
+    const auto get_text = java.GetMethodID(old_class, "GetString",
+                                           "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+    const auto name = java.Call('L', false, old, 0, get_text, {java.NewString(u"name"), java.NewString(u"none")});
+    CHECK(java.Call('I', false, prefs, 0, get_int, {level, 1}) == (launch == 0 ? 1u : 7u));
+    CHECK(java.GetStringChars(name) == (launch == 1 ? u"Bug \u00e9" : u"none"));
+    if (launch != 0) continue;
+    const auto edit = java.GetMethodID(prefs_class, "edit", "()Landroid/content/SharedPreferences$Editor;", false);
+    const auto editor = java.Call('L', false, prefs, 0, edit, {});
+    const auto editor_class = java.GetObjectClass(editor);
+    java.Call('L', false, editor, 0, java.GetMethodID(editor_class, "putInt",
+              "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;", false), {level, 7});
+    java.Call('Z', false, editor, 0, java.GetMethodID(editor_class, "commit", "()Z", false), {});
+    java.Call('Z', false, old, 0, java.GetMethodID(old_class, "SetString", "(Ljava/lang/String;Ljava/lang/String;)Z",
+              false), {java.NewString(u"name"), java.NewString(u"Bug \u00e9")});
+    CHECK(!java.ExceptionCheck());
+  }
+  std::filesystem::remove(file, ignored);
+}
+
 void proc_maps_describes_guest_addresses_and_permissions() {
   runtime::GuestProcessOptions options;
   options.ctor_tier = 1;
@@ -1101,6 +1144,7 @@ int main() {
   unity_uses_the_imports_package_and_launch_intent();
   unity_can_cache_its_player_callbacks_and_power_methods();
   unity_can_read_committed_preferences_and_probe_android_services();
+  unity_preferences_outlive_the_game();
   unity_reads_apk_asset_streams_and_finds_its_obb_directory();
   proc_maps_describes_guest_addresses_and_permissions();
   older_game_bridges_answer_the_startup_lookups();
