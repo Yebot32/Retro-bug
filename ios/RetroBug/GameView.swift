@@ -274,21 +274,20 @@ final class GameUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let s = session, bounds.width > 1, bounds.height > 1 else { return }
-        if started && lastSize == bounds.size { return }
-        // A portrait game starts once the screen has turned, because a size change restarts it. If the
-        // system refuses to turn, it starts anyway after two seconds.
-        if portrait && !started && window?.windowScene?.interfaceOrientation.isPortrait != true
-            && CACurrentMediaTime() - openedAt < 2 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
-            return
+        // The engine cannot be restarted inside a running app, so a later size change only rescales the picture.
+        if started { return }
+        // A portrait game starts once the screen has finished turning. If the system refuses to turn, it
+        // starts anyway, narrowed, after three seconds.
+        if portrait && CACurrentMediaTime() - openedAt < 3 {
+            let full = window?.bounds.size ?? .zero
+            if full.width > full.height || abs(bounds.width - full.width) > 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
+                return
+            }
         }
         lastSize = bounds.size
         beganLoading = CACurrentMediaTime()
         lastFrameSample = nil
-        if started {
-            rb_ios_stop(s)
-            started = false
-        }
         let scale = contentScaleFactor
         let w = Int32(bounds.width * scale)
         let h = Int32(bounds.height * scale)
@@ -365,8 +364,10 @@ final class GameUIView: UIView {
         guard let s = session, let id = touchIds[ObjectIdentifier(touch)] else { return }
         let point = touch.location(in: self)
         let scale = Float(contentScaleFactor)
-        let x = Float(point.x) * scale
-        let y = Float(point.y) * scale
+        // Touches are in the size the game started at, which a later turn of the screen does not change.
+        let fit = started && bounds.width > 0 ? Float(lastSize.width / bounds.width) : 1
+        let x = Float(point.x) * fit * scale
+        let y = Float(point.y) * fit * scale
         switch kind {
         case 0: rb_ios_touch_begin(s, id, x, y)
         case 1: rb_ios_touch_move(s, id, x, y)
