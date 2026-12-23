@@ -649,6 +649,11 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  [path = env.files_dir](TableJava& f, int, const auto&) {
                    return f.NewString(path.empty() ? u"unmounted" : u"mounted");
                  });
+  // The app's own files folder stands for shared storage; a game looks there for its expansion files.
+  j.DefineMethod("android/os/Environment", "getExternalStorageDirectory", "()Ljava/io/File;", true,
+                 [path = env.files_dir](TableJava& f, int, const auto&) -> Ref {
+                   return path.empty() ? 0 : NewFile(f, path);
+                 });
   j.DefineClass("android/content/ContentResolver", "java/lang/Object");
   j.DefineMethod("android/content/Context", "getContentResolver", "()Landroid/content/ContentResolver;", false,
                  [](TableJava& f, int, const auto&) { return f.NewInstance("android/content/ContentResolver"); });
