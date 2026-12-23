@@ -1439,6 +1439,31 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kActivity, "requestRewardVideo",
                       "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;", false, empty);
   }
+  {
+    // Firebase refuses to start without options from the app's resources, and a game's start-up can stop on that
+    // failure. Placeholder options let it start; nothing here reaches a server.
+    constexpr char kOptions[] = "com/google/firebase/FirebaseOptions";
+    constexpr char kApp[] = "com/google/firebase/FirebaseApp";
+    java.DefineClass(kOptions, "java/lang/Object");
+    java.DefineClass(kApp, "java/lang/Object");
+    java.DefineMethod(kOptions, "fromResource",
+                      "(Landroid/content/Context;)Lcom/google/firebase/FirebaseOptions;", true,
+                      [](Java& j, int, const auto&) { return j.NewInstance("com/google/firebase/FirebaseOptions"); });
+    for (const char* getter : {"getApiKey", "getApplicationId", "getDatabaseUrl", "getGcmSenderId",
+                               "getStorageBucket"}) {
+      java.DefineMethod(kOptions, getter, "()Ljava/lang/String;", false,
+                        [](Java& j, int, const auto&) { return j.NewString(u"offline"); });
+    }
+    const auto app = [](Java& j, int, const auto&) { return j.NewInstance("com/google/firebase/FirebaseApp"); };
+    for (const char* sig :
+         {"(Landroid/content/Context;Lcom/google/firebase/FirebaseOptions;Ljava/lang/String;)"
+          "Lcom/google/firebase/FirebaseApp;",
+          "(Landroid/content/Context;Lcom/google/firebase/FirebaseOptions;)Lcom/google/firebase/FirebaseApp;"}) {
+      java.DefineMethod(kApp, "initializeApp", sig, true, app);
+    }
+    java.DefineMethod(kApp, "getInstance", "()Lcom/google/firebase/FirebaseApp;", true, app);
+    java.DefineMethod(kApp, "getInstance", "(Ljava/lang/String;)Lcom/google/firebase/FirebaseApp;", true, app);
+  }
   InstallLegacyFmod(java, services);
   InstallApkAccess(java, apk, services.native_library_dir);
   const auto class_name = [](Java& j, int, const auto& args) {
