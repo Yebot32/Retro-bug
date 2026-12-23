@@ -352,6 +352,10 @@ final class ApkRepackager {
                 edited = true;
                 addShims = true;
             }
+            if (plan.originalTarget < 28 && r.newTargetSdk >= 28 && ed.allowCleartext()) {
+                edited = true;
+                r.report.add("cleartext: plain http stays allowed, as for the original's target " + plan.originalTarget);
+            }
             if (debuggable) {  // diagnostics only (`-e debuggable 1`): simpleperf and run-as on the repack
                 ed.setDebuggable();
                 edited = true;

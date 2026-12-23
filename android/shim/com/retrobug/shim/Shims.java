@@ -11,6 +11,8 @@
 // assets/rbshim.dex, which the repackager adds to a game as an extra classesN.dex. Public API only, API <= 24.
 package com.retrobug.shim;
 
+import android.os.Parcel;
+import android.os.IBinder;
 import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentCallbacks;
@@ -29,6 +31,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -36,6 +39,7 @@ public final class Shims {
     public static final String TAG = "RBSHIM";
     public static final String TARGET_SDK = "target-sdk";
     public static final String RECEIVERS = "receivers";
+    public static final String DEVICE_IDS = "device-ids";
     public static final String STRICT_NETWORK = "strict-network";
     public static final String FILE_URI = "file-uri";
     public static final String PERMISSIONS = "permissions";
@@ -62,6 +66,7 @@ public final class Shims {
                     case FILE_URI: fileUri(out); break;
                     case PERMISSIONS: permissions(ctx, out); break;
                     case RECEIVERS: receivers(out); break;
+                    case DEVICE_IDS: deviceIds(out); break;
                     default: say(out, "shim " + id + " FAILED: unknown shim id (newer repackager than runtime?)");
                 }
             } catch (Throwable t) {
@@ -164,6 +169,69 @@ public final class Shims {
                     }
                 }));
         say(out, "shim " + RECEIVERS + ": registerReceiver without RECEIVER_* is exported, as before Android 14");
+    }
+
+    // ---------------------------------------------------------------- device-ids
+
+    /**
+     * Stands in front of this process's two telephony binders and turns the identifier refusal into "no ID". The
+     * binder cache is filled before TelephonyManager first asks, so the game's Java and native calls both pass here.
+     */
+    @SuppressWarnings("unchecked")
+    static void deviceIds(List<String> out) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 29) return;
+        Class<?> manager = Class.forName("android.os.ServiceManager");
+        Method lookup = manager.getMethod("getService", String.class);
+        Field field = manager.getDeclaredField("sCache");
+        field.setAccessible(true);
+        Map<String, IBinder> cache = (Map<String, IBinder>) field.get(null);
+        for (String name : new String[]{"phone", "iphonesubinfo"}) {
+            IBinder real = (IBinder) lookup.invoke(null, name);
+            if (real != null) cache.put(name, refusalAsNone(real));  // a tablet without a radio has neither
+        }
+        say(out, "shim " + DEVICE_IDS + ": a refused device or subscriber ID reads as none");
+    }
+
+    private static IBinder refusalAsNone(final IBinder real) {
+        return (IBinder) Proxy.newProxyInstance(IBinder.class.getClassLoader(), new Class<?>[]{IBinder.class},
+                new InvocationHandler() {
+                    @Override public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                        // No local interface, so the framework's stub talks to this object's transact.
+                        if (m.getName().equals("queryLocalInterface")) return null;
+                        if (m.getName().equals("equals")) return proxy == args[0];
+                        Object result;
+                        try {
+                            result = m.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                        if (m.getName().equals("transact") && args[2] != null) {
+                            blankRefusal((Parcel) args[2]);
+                        }
+                        return result;
+                    }
+                });
+    }
+
+    private static void blankRefusal(Parcel reply) {
+        int at = reply.dataPosition();
+        try {
+            reply.readException();
+            reply.setDataPosition(at);
+        } catch (SecurityException e) {
+            if (!DeviceIds.isRefusal(e.getMessage())) {
+                reply.setDataPosition(at);
+                return;
+            }
+            // The refused calls all return a String: answer "no exception, null".
+            reply.setDataSize(0);
+            reply.setDataPosition(0);
+            reply.writeNoException();
+            reply.writeString(null);
+            reply.setDataPosition(0);
+        } catch (RuntimeException e) {
+            reply.setDataPosition(at);
+        }
     }
 
     // ---------------------------------------------------------------- permissions

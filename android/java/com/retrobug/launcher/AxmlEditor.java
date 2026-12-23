@@ -460,6 +460,30 @@ final class AxmlEditor {
 
     private static final int ATTR_DEBUGGABLE = 0x0101000f;
     private static final int ATTR_APP_CATEGORY = 0x01010545;
+    private static final int ATTR_USES_CLEARTEXT = 0x010104ec;
+
+    /**
+     * Sets {@code <application android:usesCleartextTraffic="true">}: the default until target 28. False when the game
+     * says something about it itself (that attribute or a network security config), which then stands.
+     */
+    boolean allowCleartext() throws IOException {
+        int app = findElement("application");
+        if (app < 0) return false;
+        if (findAttr(nodes.get(app), "usesCleartextTraffic") >= 0 || findAttr(nodes.get(app), "networkSecurityConfig") >= 0) {
+            return false;
+        }
+        int nameIdx = ensureAttrName("usesCleartextTraffic", ATTR_USES_CLEARTEXT);  // first: it may insert into the pool
+        int androidNs = indexOf(ANDROID_NS);
+        if (androidNs < 0) return false;
+        app = findElement("application");
+        byte[] c = withAttribute(nodes.get(app), androidNs, nameIdx, ATTR_USES_CLEARTEXT, -1);
+        int off = findAttr(c, "usesCleartextTraffic");
+        c[off + 15] = TYPE_INT_BOOLEAN;
+        put32(c, off + 16, -1);
+        put32(c, off + 8, -1);  // no raw string value
+        nodes.set(app, c);
+        return true;
+    }
 
     /** Preserve an explicitly declared legacy game classification on modern Android. */
     boolean promoteLegacyGameCategory() throws IOException {

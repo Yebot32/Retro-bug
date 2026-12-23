@@ -570,6 +570,25 @@ public class ApkRepackagerTest {
         }
     }
 
+    /** Plain http was allowed to a game written before Android 9: its copy keeps that at a current target. */
+    static void keepsCleartextForOldGames() throws Exception {
+        Map<String, byte[]> x = new LinkedHashMap<>();
+        x.put("lib/armeabi-v7a/libfoo.so", b("V7A"));
+        String attr = "usesCleartextTraffic(0x010104ec)=true";
+        ApkRepackager.targetFloor = 35;
+        try {
+            File out = new File(scratch, "cleartext.out.apk");
+            ApkRepackager.Result r = ApkRepackager.transform(build("min_only", null, "cleartext", x), runtime(), out);
+            check(xmltree(out).contains(attr), "a game for Android 2.2 keeps plain http");
+            check(reportHas(r, "cleartext", "http"), "report says so: " + r.report);
+            File out30 = new File(scratch, "cleartext30.out.apk");
+            ApkRepackager.transform(build("min_only", minOnlyManifestWithTarget(30), "cleartext30", x), runtime(), out30);
+            check(!xmltree(out30).contains("usesCleartextTraffic"), "written for Android 11: left as it was");
+        } finally {
+            ApkRepackager.targetFloor = 0;
+        }
+    }
+
     static void shimsWhenNotNeededOrImpossible() throws Exception {
         Map<String, byte[]> x = new LinkedHashMap<>();
         x.put("classes.dex", Files.readAllBytes(new File(fixtures, "RiskyFixture.dex").toPath()));
@@ -754,6 +773,7 @@ public class ApkRepackagerTest {
         appliesMods();
         setsAspect();
         receiverGamesStayAt33();
+        keepsCleartextForOldGames();
         shimsWhenNotNeededOrImpossible();
         renamesPackage();
         movesV7aAndStubs();
