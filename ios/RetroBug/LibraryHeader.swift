@@ -91,7 +91,9 @@ struct LibraryHeader<Content: View>: View {
                     .padding(.horizontal, 12)
                 if !query.isEmpty { HoloBarAction(label: "Clear", accent: Holo.text) { query = "" } }
             }
-            .frame(height: 48).background(Holo.panelRaised).cornerRadius(14)
+            .frame(height: 48).background(Holo.theme == .dusk ? Holo.panelRaised : Holo.panel).cornerRadius(24)
+            .overlay(RoundedRectangle(cornerRadius: 24)
+                .strokeBorder(Holo.theme == .dusk ? Color.clear : Holo.divider, lineWidth: 2))
         }
     }
 }

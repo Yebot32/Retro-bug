@@ -89,6 +89,8 @@ final class GameUIView: UIView {
 
     private var touchIds: [ObjectIdentifier: Int32] = [:]
     private var nextTouch: Int32 = 0
+    private var pad: PadControls?
+    private var padIds: [PadControls.Finger: Int32] = [:]
 
     override class var layerClass: AnyClass { CAEAGLLayer.self }
 
@@ -147,6 +149,7 @@ final class GameUIView: UIView {
             ])
         }
         boot()
+        pad = PadControls(view: self) { [weak self] kind, finger, point in self?.padTouch(kind, finger, point) }
         // The render thread stops drawing and calls the game's nativeOnPause/Resume itself; this only
         // flips a flag, so a backgrounding app never blocks on the guest.
         NotificationCenter.default.addObserver(
@@ -329,6 +332,8 @@ final class GameUIView: UIView {
 
     func endSession() {
         guard let s = session else { return }
+        pad?.stop()
+        pad = nil
         session = nil
         timer?.invalidate()
         timer = nil
@@ -367,8 +372,22 @@ final class GameUIView: UIView {
     }
 
     private func send(_ kind: Int32, _ touch: UITouch) {
-        guard let s = session, let id = touchIds[ObjectIdentifier(touch)] else { return }
-        let point = touch.location(in: self)
+        guard let id = touchIds[ObjectIdentifier(touch)] else { return }
+        send(kind, id, touch.location(in: self))
+    }
+
+    // A controller's fingers share the touch ids with real ones.
+    private func padTouch(_ kind: Int32, _ finger: PadControls.Finger, _ point: CGPoint) {
+        if kind == 0 {
+            padIds[finger] = nextTouch
+            nextTouch += 1
+        }
+        guard let id = padIds[finger] else { return }
+        send(kind, id, point)
+    }
+
+    private func send(_ kind: Int32, _ id: Int32, _ point: CGPoint) {
+        guard let s = session else { return }
         let scale = Float(contentScaleFactor)
         // Touches are in the size the game started at, which a later turn of the screen does not change.
         let fit = started && bounds.width > 0 ? Float(lastSize.width / bounds.width) : 1

@@ -71,6 +71,12 @@ final class BannerView: UIView {
     private var start = 0.0
     private var voice: AVAudioPlayer?
     private var scene = -1
+    private static let special = 5
+    private static let breezeSeconds = 6.0
+    private let theme = Holo.theme
+    private lazy var wallpaper = Self.wallpaper(theme)
+    private var welcome = 0.0
+    private var ambient: CADisplayLink?
     private var secondLine = false
     private var duration = 0
     var onLine: ((String?) -> Void)?
@@ -90,6 +96,7 @@ final class BannerView: UIView {
         accessibilityTraits = .button
         accessibilityLabel = "RetroBug"
         accessibilityHint = "Tap to say hello. Shake or hold for a surprise."
+        if theme != .dusk { accessibilityLabel = "RetroBug, " + theme.label }
         // An iPad on a stand can play the same reactions without moving the device.
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdBanner(_:)))
         let touch = UITapGestureRecognizer(target: self, action: #selector(tap))
@@ -103,14 +110,32 @@ final class BannerView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init()") }
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        ambient?.invalidate()
+        ambient = nil
         if window == nil { finish() }
+        else if theme != .dusk && !UIAccessibility.isReduceMotionEnabled {
+            // The sparkles drift for a few seconds after the library appears.
+            welcome = CACurrentMediaTime()
+            let link = CADisplayLink(target: self, selector: #selector(breathe))
+            link.preferredFramesPerSecond = 20
+            link.add(to: .main, forMode: .common)
+            ambient = link
+        }
         listen()
+    }
+    @objc private func breathe() {
+        if CACurrentMediaTime() - welcome >= Self.breezeSeconds {
+            ambient?.invalidate()
+            ambient = nil
+        }
+        if scene < 0 { setNeedsDisplay() }
     }
     override func accessibilityActivate() -> Bool { tap(); return true }
     @objc private func accessibleShake() -> Bool { shake(); return true }
     @objc private func tap() { react(Int.random(in: 0..<3)) }
     @objc private func holdBanner(_ gesture: UILongPressGestureRecognizer) {
-        if gesture.state == .began { shake() }
+        guard gesture.state == .began else { return }
+        if theme == .dusk { shake() } else { react(Self.special) }
     }
     private func shake() {
         guard scene < 0 && enabled else { return }
@@ -135,9 +160,10 @@ final class BannerView: UIView {
         scene = choice
         listen()
         secondLine = false
-        duration = Self.mouths[choice].count * 50 + 320
-        onLine?(Self.lines[choice])
-        if let url = Bundle.main.url(forResource: "bug\(choice)", withExtension: "wav") {
+        let special = choice == Self.special
+        duration = special ? 2450 : Self.mouths[choice].count * 50 + 320
+        onLine?(special ? (theme == .kitkat ? "Android 4.4" : "Android 8.0") : Self.lines[choice])
+        if !special, let url = Bundle.main.url(forResource: "bug\(choice)", withExtension: "wav") {
             voice = try? AVAudioPlayer(contentsOf: url)
             voice?.prepareToPlay()
         }
@@ -153,7 +179,7 @@ final class BannerView: UIView {
     @objc private func tick() {
         let ms = milliseconds
         if ms >= duration { finish(); return }
-        if scene >= 3 && !secondLine && ms >= (scene == 4 ? 2250 : 4270) {
+        if (scene == 3 || scene == 4) && !secondLine && ms >= (scene == 4 ? 2250 : 4270) {
             secondLine = true
             onLine?(scene == 4 ? "Next time, you fix it." : "Sigh…")
         }
@@ -170,24 +196,60 @@ final class BannerView: UIView {
         setNeedsDisplay()
         listen()
     }
+    private static func wallpaper(_ theme: LauncherTheme) -> UIImage? {
+        if theme == .dusk { return hills }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 960, height: 224), format: format)
+            .image { _ in RBDrawWallpaper(Int32(theme.rawValue)) }
+    }
+
+    private static var previews: [LauncherTheme: UIImage] = [:]
+
+    /** The banner as the library draws it at rest. */
+    static func preview(_ theme: LauncherTheme) -> UIImage {
+        if let made = previews[theme] { return made }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 960, height: 224), format: format).image { _ in
+            if theme != .dusk, let hills = wallpaper(theme), let word = word {
+                RBDrawMascot(hills, word, Int32(theme.rawValue), -1, 0, 1000, 0, 0)
+            } else {
+                idle?.draw(in: CGRect(x: 0, y: 0, width: 960, height: 224))
+            }
+        }
+        previews[theme] = image
+        return image
+    }
+
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         let scale = min(bounds.width / 960, bounds.height / 224)
         context.translateBy(x: bounds.midX - 480 * scale, y: bounds.midY - 112 * scale)
         context.scaleBy(x: scale, y: scale)
         let ms = milliseconds
-        guard scene >= 0, ms < duration, !UIAccessibility.isReduceMotionEnabled,
-              let hills = Self.hills, let word = Self.word else {
+        let elapsed = CACurrentMediaTime() - welcome
+        let breeze = ambient == nil ? 0 : Float(elapsed / Self.breezeSeconds * 2 * .pi)
+        let playing = scene >= 0 && ms < duration && !UIAccessibility.isReduceMotionEnabled
+        guard playing || theme != .dusk, let hills = wallpaper, let word = Self.word else {
             context.interpolationQuality = .none
             Self.idle?.draw(in: CGRect(x: 0, y: 0, width: 960, height: 224))
             return
         }
-        let samples = Self.mouths[scene]
-        let i = ms / 50
-        let a = i < samples.count ? Float(samples[i]) : 0
-        let b = i+1 < samples.count ? Float(samples[i+1]) : 0
-        let f = Float(ms % 50) / 50
-        let mouth = 2 * (a + (b-a)*f*f*(3-2*f))
-        RBDrawMascot(hills, word, Int32(scene), Int32(ms), Int32(duration), mouth)
+        if !playing {
+            RBDrawMascot(hills, word, Int32(theme.rawValue), -1, ambient == nil ? 0 : Int32(elapsed * 1000),
+                         1000, 0, breeze)
+            return
+        }
+        var mouth: Float = 0
+        if scene != Self.special {
+            let samples = Self.mouths[scene]
+            let i = ms / 50
+            let a = i < samples.count ? Float(samples[i]) : 0
+            let b = i+1 < samples.count ? Float(samples[i+1]) : 0
+            let f = Float(ms % 50) / 50
+            mouth = 2 * (a + (b-a)*f*f*(3-2*f))
+        }
+        RBDrawMascot(hills, word, Int32(theme.rawValue), Int32(scene), Int32(ms), Int32(duration), mouth, breeze)
     }
 }

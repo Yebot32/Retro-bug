@@ -34,6 +34,14 @@ struct SettingsView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     HoloSection(title: "Personalise", accent: holo.accent)
+                    HStack(spacing: 6) {
+                        ForEach(LauncherTheme.allCases, id: \.self) { themeTile($0) }
+                    }
+                    .padding(.horizontal, 12).padding(.top, 12)
+                    Text("Hold the KitKat or Oreo banner for a surprise.")
+                        .font(Holo.regular(13)).foregroundColor(Holo.text3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.top, 8)
                     HoloRow(title: "Accent colour",
                             subtitle: "Tap to change the highlight colour",
                             accent: holo.accent,
@@ -110,7 +118,7 @@ struct SettingsView: View {
                 .padding(.bottom, 40)
             }
         }
-        .background(Holo.bg.ignoresSafeArea())
+        .background(Holo.background.ignoresSafeArea())
         .task(id: runtimeJit) {
             jitAvailable = runtimeJit && rb_ios_jit_available() != 0
         }
@@ -119,6 +127,22 @@ struct SettingsView: View {
                 HoloToast(text: toast)
             }
         }
+    }
+
+    private func themeTile(_ theme: LauncherTheme) -> some View {
+        let selected = holo.theme == theme
+        return Button { holo.theme = theme } label: {
+            VStack(spacing: 6) {
+                Image(uiImage: BannerView.preview(theme)).resizable().aspectRatio(960.0 / 224, contentMode: .fit)
+                    .cornerRadius(10)
+                Text(theme.label).font(Holo.medium(14)).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundColor(selected ? holo.accent : Holo.text)
+            }
+            .padding(6)
+            .background(HoloCard(accent: holo.accent, active: selected))
+        }
+        .accessibilityLabel(theme.label + " theme")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func setting(_ title: String, _ help: String, _ value: Binding<Bool>) -> some View {

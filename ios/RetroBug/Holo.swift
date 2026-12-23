@@ -13,18 +13,48 @@ extension Color {
     }
 }
 
+/// Android's LauncherTheme: the same three skins and colours.
+enum LauncherTheme: Int, CaseIterable {
+    case dusk, kitkat, oreo
+
+    var label: String { ["Pixel Dusk", "KitKat 4.4", "Oreo 8.0"][rawValue] }
+    var accentName: String { ["Mint", "Wafer", "Milk chocolate"][rawValue] }
+    var accent: UInt32 { [0xB9E98A, 0xFFDC9C, 0xEDBD94][rawValue] }
+    var bg: UInt32 { [0x141528, 0x8A2435, 0x204D88][rawValue] }
+    var middle: UInt32 { [0x141528, 0x501B29, 0x162B50][rawValue] }
+    var bottom: UInt32 { [0x141528, 0x321723, 0x101B35][rawValue] }
+    var panel: UInt32 { [0x20223B, 0x592D2A, 0x242638][rawValue] }
+    var raised: UInt32 { [0x303251, 0x692739, 0x253E68][rawValue] }
+    var divider: UInt32 { [0x414462, 0x984851, 0x466791][rawValue] }
+    var text: UInt32 { [0xFFF5DD, 0xFFF8EA, 0xFFF9EA][rawValue] }
+    var secondary: UInt32 { [0xCBCBE2, 0xFFDFCC, 0xD6ECFF][rawValue] }
+    var hint: UInt32 { [0xA8AAC8, 0xFFD4BC, 0xC6DDF9][rawValue] }
+    var accentKey: String { self == .dusk ? "accent" : "accent_\(rawValue)" }
+}
+
 enum Holo {
-    static let bg = Color(rgb: 0x141528)
-    static let panel = Color(rgb: 0x20223B)
-    static let panelRaised = Color(rgb: 0x303251)
-    static let divider = Color(rgb: 0x414462)
-    static let text = Color(rgb: 0xFFF5DD)
-    static let text2 = Color(rgb: 0xCBCBE2)
-    static let text3 = Color(rgb: 0xA8AAC8)
+    /// Set by HoloState; the screens that show these colours are rebuilt when it changes.
+    static var theme = LauncherTheme(rawValue: UserDefaults.standard.integer(forKey: "theme")) ?? .dusk
+
+    static var bg: Color { Color(rgb: theme.bg) }
+    static var panel: Color { Color(rgb: theme.panel) }
+    static var panelRaised: Color { Color(rgb: theme.raised) }
+    static var divider: Color { Color(rgb: theme.divider) }
+    static var text: Color { Color(rgb: theme.text) }
+    static var text2: Color { Color(rgb: theme.secondary) }
+    static var text3: Color { Color(rgb: theme.hint) }
     static let danger = Color(rgb: 0xFFAAA3)
 
-    static let accentNames = ["Mint", "Sky", "Peach", "Lilac"]
-    static let accents = [Color(rgb: 0xB9E98A), Color(rgb: 0x8AD9FF), Color(rgb: 0xFFC58F), Color(rgb: 0xD0B3FF)]
+    static var background: LinearGradient {
+        LinearGradient(colors: [Color(rgb: theme.bg), Color(rgb: theme.middle), Color(rgb: theme.bottom)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    /// The first choice is always the theme's own accent.
+    static var accentNames: [String] { [theme.accentName, "Sky", "Peach", "Lilac"] }
+    static var accents: [Color] {
+        [Color(rgb: theme.accent), Color(rgb: 0x8AD9FF), Color(rgb: 0xFFC58F), Color(rgb: 0xD0B3FF)]
+    }
 
     /// Text that reads on any of the light Holo accents, as the Android theme uses.
     static let darkOnAccent = Color(rgb: 0x141528)
@@ -37,19 +67,30 @@ enum Holo {
     static func condensed(_ size: CGFloat) -> Font { .custom("RobotoCondensed-Regular", size: size) }
 }
 
-/// The accent and the developer flag moved from the Android app's "ui" preferences: the same colours,
-/// the same seven-tap developer switch, so the two apps read the same way.
+/// The theme, its accent and the developer flag, as the Android app's "ui" preferences.
 final class HoloState: ObservableObject {
+    @Published var theme: LauncherTheme {
+        didSet {
+            Holo.theme = theme
+            UserDefaults.standard.set(theme.rawValue, forKey: "theme")
+            accentIndex = Self.savedAccent(theme)
+        }
+    }
     @Published var accentIndex: Int {
-        didSet { UserDefaults.standard.set(accentIndex, forKey: "accent") }
+        didSet { UserDefaults.standard.set(accentIndex, forKey: theme.accentKey) }
     }
     @Published var developer: Bool {
         didSet { UserDefaults.standard.set(developer, forKey: "developer") }
     }
 
+    private static func savedAccent(_ theme: LauncherTheme) -> Int {
+        let saved = UserDefaults.standard.integer(forKey: theme.accentKey)
+        return (0..<4).contains(saved) ? saved : 0
+    }
+
     init() {
-        let saved = UserDefaults.standard.object(forKey: "accent") as? Int ?? 0
-        accentIndex = (saved >= 0 && saved < Holo.accents.count) ? saved : 0
+        theme = Holo.theme
+        accentIndex = Self.savedAccent(Holo.theme)
         developer = UserDefaults.standard.bool(forKey: "developer")
     }
 
@@ -57,6 +98,31 @@ final class HoloState: ObservableObject {
     var accentName: String { Holo.accentNames[accentIndex] }
 
     func nextAccent() { accentIndex = (accentIndex + 1) % Holo.accents.count }
+}
+
+/// A raised card. The candy themes add the filling that shows under the top layer.
+struct HoloCard: View {
+    let accent: Color
+    let active: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        ZStack {
+            if active {
+                shape.fill(Holo.panelRaised)
+                shape.strokeBorder(accent, lineWidth: 2)
+            } else if Holo.theme == .dusk {
+                shape.fill(Holo.panel)
+            } else {
+                let kit = Holo.theme == .kitkat
+                shape.fill(Color(rgb: kit ? 0xDC9E5C : 0xEEE6D6)).padding(.vertical, 1)
+                shape.fill(LinearGradient(colors: [Color(rgb: kit ? 0x783E35 : 0x36384C),
+                                                   Color(rgb: kit ? 0x51282A : 0x202338)],
+                                          startPoint: .top, endPoint: .bottom))
+                    .padding(.bottom, 4)
+            }
+        }
+    }
 }
 
 // MARK: - Action bar

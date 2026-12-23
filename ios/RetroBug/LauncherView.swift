@@ -1,6 +1,6 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// Pixel dusk library. Imported APKs are stored in Documents/Games for Files and USB access.
+// The library, in one of the three themes. Imported APKs are stored in Documents/Games for Files and USB access.
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -84,7 +84,7 @@ struct LauncherView: View {
 
     var body: some View {
         ZStack {
-            Holo.bg.ignoresSafeArea()
+            Holo.background.ignoresSafeArea()
             let visible = matches
             LibraryHeader(query: $query, accent: holo.accent, count: visible.count,
                           importing: importsInFlight != 0, active: bannerActive, music: music,
@@ -96,6 +96,7 @@ struct LauncherView: View {
                 else { grid(visible) }
             }
             .padding(.horizontal, 12).padding(.top, 12)
+            .id(holo.theme)
             .accessibilityHidden(showSettings || menuGame != nil || pendingDelete != nil)
             if showSettings {
                 SettingsView(holo: holo, libName: $libName,
@@ -103,6 +104,7 @@ struct LauncherView: View {
                              onShareLog: { sheet = .share },
                              updateStatus: checking ? "Checking GitHub…" : updateStatus,
                              checkUpdates: { Task { await checkUpdates(manual: true) } })
+                    .id(holo.theme)
                     .transition(.opacity)
             }
             if let game = menuGame {
@@ -474,9 +476,7 @@ struct GameTileView: View {
         .padding(.horizontal, 8)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .background(pressed ? Holo.panelRaised : Holo.panel)
-        .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(pressed ? accent : .clear, lineWidth: 2))
+        .background(HoloCard(accent: accent, active: pressed))
         .contentShape(Rectangle())
         .opacity(shown ? 1 : 0)
         .offset(y: shown ? 0 : 24)

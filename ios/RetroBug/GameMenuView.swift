@@ -172,8 +172,8 @@ struct GameMenuView: View {
             GeometryReader { size in
                 art.resizable().scaledToFill().frame(width: size.size.width, height: size.size.height)
                     .blur(radius: 15).clipped()
-                    .overlay(LinearGradient(colors: [Color(rgb: 0x1E203D).opacity(0.77),
-                                                     Color(rgb: 0x28213D).opacity(0.87), Holo.bg],
+                    .overlay(LinearGradient(colors: [Holo.panelRaised.opacity(0.77),
+                                                     Holo.panel.opacity(0.87), Holo.panel],
                                             startPoint: .topLeading, endPoint: .bottomTrailing))
             }
         }

@@ -61,3 +61,4 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: CoreMotion.framework
       - sdk: ImageIO.framework
+      - sdk: GameController.framework
