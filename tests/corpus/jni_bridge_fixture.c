@@ -381,6 +381,17 @@ __attribute__((visibility("default"))) int fx_double_delete(JNIEnv* env, jobject
   return 7;
 }
 
+/* Releasing the game's own copy of a string's chars (Rabbids Big Bang strdups them and releases the duplicate):
+ * ART's release is a delete[] of whatever it is given, so the native runs on. Result 5. */
+__attribute__((visibility("default"))) int fx_release_own_copy(JNIEnv* env, jstring s) {
+  char own[8] = "own";
+  const char* u = (*env)->GetStringUTFChars(env, s, 0);
+  if (u == 0) return -1;
+  (*env)->ReleaseStringUTFChars(env, s, own);
+  (*env)->ReleaseStringUTFChars(env, s, u);
+  return 5;
+}
+
 /* A worker that attaches, makes a local, and detaches per event without deleting it (legal: detach frees a
  * thread's locals). Result 0, or the failing step. */
 __attribute__((visibility("default"))) int fx_attach_cycles(JNIEnv* env, JavaVM* vm, int n) {

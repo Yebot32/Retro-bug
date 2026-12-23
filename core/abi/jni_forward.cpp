@@ -1249,8 +1249,10 @@ bool ForwardingJni::StringEntry(std::uint32_t i, exec::MachineState& s, std::str
       std::lock_guard<std::mutex> lk(arena_mu_);
       const auto it = copies_.find(s.r[2]);
       if (it == copies_.end() || it->second.kind != 0) {
-        *err = Hex(s.r[2]) + " is not a string copy this bridge handed out (released twice?)";
-        return false;
+        // ART's release is a delete[] of whatever it is given, so games that release their own strdup of the
+        // chars run on there. Not ours to free: the guest's block is left allocated.
+        Note("a string release of " + Hex(s.r[2]) + ", which is not a string copy this bridge handed out: ignored");
+        return true;
       }
       rec = it->second;
       copies_.erase(it);

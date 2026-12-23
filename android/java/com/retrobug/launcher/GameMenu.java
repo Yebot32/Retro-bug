@@ -455,6 +455,16 @@ final class GameMenu {
                         }
                     }));
         }
+        final TextView[] padValue = new TextView[1];
+        list.addView(valueRow("Controller", padText(), "Touch: sticks move a pointer, A taps or drags there, the d-pad "
+                + "swipes, shoulder buttons hold the sides, B goes back. Game: the game reads the controller itself. "
+                + "Takes effect the next time the game starts.", padValue, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        settings.pad = settings.pad.equals("touch") ? "game" : "touch";
+                        store.put(game.packageName, settings);
+                        padValue[0].setText(padText());
+                    }
+                }));
         final TextView[] aspectValue = new TextView[1];
         list.addView(valueRow("Aspect", aspectText(), "Fit keeps the game's shape with black bars. Rebuild the copy to apply a change.",
                 aspectValue, new View.OnClickListener() {
@@ -481,6 +491,8 @@ final class GameMenu {
     }
 
     private String scaleText() { return settings.scale == 100 ? "Full" : settings.scale + " %"; }
+
+    private String padText() { return settings.pad.equals("game") ? "Game" : "Touch"; }
 
     private String aspectText() {
         return settings.aspect.equals("fit169") ? "Fit 16:9" : settings.aspect.equals("fit43") ? "Fit 4:3" : "Stretch";

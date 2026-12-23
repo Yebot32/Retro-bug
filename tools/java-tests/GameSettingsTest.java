@@ -57,6 +57,10 @@ public class GameSettingsTest {
         GameSettings u = GameSettings.parse("foo=1\ncpu=safe\n");
         check("safe".equals(u.cpu), "unknown keys are ignored, known ones still read");
         check(GameSettings.parse(null).target == 35, "null text is the defaults");
+        GameSettings pad = GameSettings.parse("pad=game\n");
+        check(pad.pad.equals("game") && pad.format().contains("\npad=game\n"), "a game keeping its own controls round trips");
+        check(new GameSettings().pad.equals("touch") && !new GameSettings().format().contains("pad=")
+                && GameSettings.parse("pad=mouse").pad.equals("touch"), "controller mapping defaults to touch");
         System.out.println("GameSettingsTest: " + checks + " checks, " + failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -47,7 +47,129 @@ public final class RbShimProvider extends ContentProvider {
         if ("1".equals(setting(settings, "overlay"))) Overlay.install(getContext());
         String scale = setting(settings, "scale");  // M6 render scale (75 / 50); absent = 100, untouched
         if ("75".equals(scale) || "50".equals(scale)) RenderScale.install(getContext(), Integer.parseInt(scale));
+        if (!"game".equals(setting(settings, "pad"))) Controller.install(getContext());
+        keepAdCrashHandler();
+        answerCpuInfoForOldUnity();
         return true;
+    }
+
+    private boolean hasClass(String name) {
+        try {
+            Class.forName(name, false, getContext().getClassLoader());
+            return true;
+        } catch (Throwable absent) {
+            return false;
+        }
+    }
+
+    /** Removes the race itself where it can be reached: each Heyzap client's map of running requests. */
+    @SuppressWarnings("unchecked")
+    private void guardHeyzapRequests() {
+        for (String owner : new String[] {"com.heyzap.internal.APIClient", "com.heyzap.internal.FileFetchClient"}) {
+            try {
+                java.lang.reflect.Field held = Class.forName(owner, true, getContext().getClassLoader()).getDeclaredField("client");
+                held.setAccessible(true);
+                Object client = held.get(null);
+                if (client == null) continue;
+                java.lang.reflect.Field requests = Class.forName("com.heyzap.http.AsyncHttpClient", false, getContext().getClassLoader())
+                        .getDeclaredField("requestMap");
+                requests.setAccessible(true);
+                java.util.Map<Object, Object> now = (java.util.Map<Object, Object>) requests.get(client);
+                java.util.Map<Object, Object> safe = RaceSafe.guard(now);
+                if (safe != now) {
+                    requests.set(client, safe);
+                    java.lang.reflect.Field threads = requests.getDeclaringClass().getDeclaredField("threadPool");
+                    threads.setAccessible(true);
+                    threads.set(client, RaceSafe.cappedPool());
+                    android.util.Log.i("RBSHIM", "ad library's request list made thread-safe, threads capped (" + owner + ")");
+                }
+            } catch (Throwable otherShape) {
+                // A different version of the library: the crash handler still covers it.
+            }
+        }
+    }
+
+    private java.util.concurrent.ExecutorService heyzapPool;
+
+    private void capHeyzapThreads() {
+        try {
+            Class<?> pools = Class.forName("com.heyzap.internal.ExecutorPool", true, getContext().getClassLoader());
+            Object now = pools.getDeclaredMethod("getInstance").invoke(null);
+            if (heyzapPool != null && now == heyzapPool) return;
+            java.lang.reflect.Field ref = pools.getDeclaredField("ref");
+            java.lang.reflect.Field pool = pools.getDeclaredField("pool");
+            ref.setAccessible(true);
+            pool.setAccessible(true);
+            java.util.concurrent.ExecutorService capped = RaceSafe.cappedPool();
+            pool.set(ref.get(null), capped);
+            heyzapPool = capped;
+            android.util.Log.i("RBSHIM", "ad library's thread pool capped");
+        } catch (Throwable otherShape) {
+            // A different version of the library: left as it is.
+        }
+    }
+
+    private void keepAdCrashHandler() {
+        AdCrash.install();
+        // The library that needs this also gets a handler set over ours long after the last screen change.
+        if (hasClass("com.heyzap.http.AsyncHttpClient")) {
+            final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            main.postDelayed(new Runnable() {
+                @Override public void run() {
+                    AdCrash.install();
+                    guardHeyzapRequests();
+                    capHeyzapThreads();
+                    main.postDelayed(this, 1000);
+                }
+            }, 1000);
+        }
+        android.content.Context app = getContext().getApplicationContext();
+        if (!(app instanceof android.app.Application)) return;
+        ((android.app.Application) app).registerActivityLifecycleCallbacks(new Shims.Lifecycle() {
+            @Override public void onActivityResumed(android.app.Activity a) { AdCrash.install(); }
+        });
+    }
+
+    /**
+     * Unity 3 and 4 players read /proc/cpuinfo in Java before loading their engine and, finding no ARMv7/VFP words in
+     * a 64-bit kernel's answer, skip System.loadLibrary("unity") or show "your hardware does not support this
+     * application". Those players ship libmono + libunity and no libmain (which later players load instead); for them
+     * only, Java's open of /proc/cpuinfo is answered with an ARMv7 one, and the player runs its own load order.
+     */
+    private void answerCpuInfoForOldUnity() {
+        try {
+            ClassLoader loader = getContext().getClassLoader();
+            if (!(loader instanceof dalvik.system.BaseDexClassLoader)) return;
+            dalvik.system.BaseDexClassLoader dex = (dalvik.system.BaseDexClassLoader) loader;
+            if (dex.findLibrary("main") != null || dex.findLibrary("mono") == null || dex.findLibrary("unity") == null) return;
+            final String fake = new java.io.File(getContext().getFilesDir(), "rb-cpuinfo").getAbsolutePath();
+            try (java.io.OutputStream o = new java.io.FileOutputStream(fake)) {
+                o.write(("Processor\t: ARMv7 Processor rev 0 (v7l)\nprocessor\t: 0\n"
+                        + "Features\t: swp half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt\n"
+                        + "CPU implementer\t: 0x41\nCPU architecture: 7\n").getBytes("UTF-8"));
+            }
+            Class<?> libcore = Class.forName("libcore.io.Libcore");
+            Class<?> os = Class.forName("libcore.io.Os");
+            java.lang.reflect.Field field = libcore.getDeclaredField("os");
+            field.setAccessible(true);
+            final Object real = field.get(null);
+            field.set(null, java.lang.reflect.Proxy.newProxyInstance(os.getClassLoader(), new Class<?>[] {os},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override public Object invoke(Object p, java.lang.reflect.Method m, Object[] args) throws Throwable {
+                            if (args != null && args.length == 3 && "open".equals(m.getName()) && "/proc/cpuinfo".equals(args[0])) {
+                                args[0] = fake;
+                            }
+                            try {
+                                return m.invoke(real, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                        }
+                    }));
+            Log.i(Shims.TAG, "old Unity player: /proc/cpuinfo answered as ARMv7 for its CPU check");
+        } catch (Throwable t) {
+            Log.i(Shims.TAG, "old Unity player: cpuinfo not replaced: " + t);
+        }
     }
 
     /** The value of `key` in "key=value" settings text (GameSettings.format), null when absent. Exact key match. */

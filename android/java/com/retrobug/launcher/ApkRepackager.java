@@ -83,7 +83,8 @@ final class ApkRepackager {
     // Generation 44 caches indirect jumps and lets each game choose its worker CPU count.
     // Generation 45 shortens audio waits and limits cold-frame catch-up in Game Station 4.9.0.
     // Generation 46 validates save archives and replaces installed OBBs atomically.
-    static final int RUNTIME_STAMP = 46;
+    // Generation 47 adds controller-to-touch, ad-library crash handling and writable code pages.
+    static final int RUNTIME_STAMP = 47;
 
     // Only the tested Unity TimeManager layout. A cold JIT frame could otherwise advance
     // the runner past its first lane trigger. Leave the fixed timestep and time scale intact.
@@ -258,6 +259,8 @@ final class ApkRepackager {
                 String packageDerivedAuthority = "com.sega.sonic.transformed".equals(originalPackage)
                         ? originalPackage + ".provider.ZipFileContentProvider" : null;
                 List<String> changes = ed.renamePackage(neu, packageDerivedAuthority);
+                int aliases = ed.addRenamedActivityAliases(originalPackage, neu);
+                if (aliases > 0) r.report.add("rename: " + aliases + " activity alias(es) under " + neu);
                 r.renamedFrom = r.packageName;
                 r.packageName = neu;
                 edited = true;
@@ -312,7 +315,7 @@ final class ApkRepackager {
                     : normalTarget;
             if (legacyPush) {
                 r.report.add("targetSdk kept at " + requestedTarget
-                        + ": the bundled push SDK uses legacy PendingIntents");
+                        + ": the game does not run under the rules newer targets add (Android 12 and later)");
             }
             boolean receivers = requestedTarget >= 34 && ShimPlan.effectiveTarget(oldT, oldMin) < 34
                     && registersReceivers(zip);

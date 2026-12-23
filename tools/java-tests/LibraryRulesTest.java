@@ -72,6 +72,12 @@ public class LibraryRulesTest {
                 "Rolling Sky's CM push service keeps legacy PendingIntents");
         check(LibraryRules.legacyPushTarget("com.turbochilli.rollingsky.rb", 35) == 30,
                 "Rolling Sky's already-renamed package keeps the legacy cap");
+        check(LibraryRules.legacyPushTarget("com.tapulous.taptaprevenge4", 35) == 30, "Tap Tap keeps legacy PendingIntents");
+        check(LibraryRules.legacyPushTarget("com.UBI.A90.WW.rb", 35) == 30, "UBI's bundled push keeps legacy PendingIntents");
+        check(LibraryRules.legacyPushTarget("com.ubisoft.rabbidsrunner.rb", 33) == 30,
+                "Rabbids registers for push with a legacy PendingIntent");
+        check(LibraryRules.legacyPushTarget("com.disney.cars3_goo.rb", 33) == 30, "Cars 3 hangs on its logo above 30");
+        check(LibraryRules.legacyPushTarget("com.turner.ttgfigures2", 33) == 30, "Teeny Titans 2 hangs on its splash above 30");
         check(LibraryRules.legacyPushTarget("com.sega.ssasr", 33) == 30,
                 "All-Stars Racing can create its legacy PendingIntents on current Android");
         check(LibraryRules.legacyPushTarget("com.gamevil.punchhero.glo.rb", 33) == 30,

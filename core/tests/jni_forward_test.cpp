@@ -411,6 +411,17 @@ void double_delete_is_tolerated(int tier) {
   CHECK_CTX(HasNote(pr, "already deleted"), Notes(pr));
 }
 
+/// Releasing chars the bridge never handed out (the native's own copy of them) is ignored and named.
+void foreign_chars_release_is_tolerated(int tier) {
+  Proc pr = Boot(tier);
+  CHECK_CTX(pr.p != nullptr, pr.err);
+  if (!pr.p) return;
+  const abi::GuestAddr s = pr.fwd->ToGuestLocal(pr.java->NewJavaString(u"abc"));
+  const Result r = Call(pr, tier, "fx_release_own_copy", {Value32::Ptr(s)});
+  CHECK_CTX(Returned(r) && r.ret.i() == 5, r.rr.detail + " / " + Notes(pr));
+  CHECK_CTX(HasNote(pr, "not a string copy"), Notes(pr));
+}
+
 /// A native's argument used after that native returned. Gumball's gumballJNIBegin saves `this` in a static on
 /// every entry and never restores it, so a nested native (a Java callback's) leaves its own `this` there and the
 /// outer native then calls GetObjectClass on it. ART reads a native's arguments from the call's stack, unchecked
@@ -571,6 +582,7 @@ int main() {
     direct_buffer_over_guest_memory(tier);
     reflection_round_trip(tier);
     double_delete_is_tolerated(tier);
+    foreign_chars_release_is_tolerated(tier);
     argument_used_after_its_native_returned(tier);
     detach_frees_the_threads_locals(tier);
     long_new_string_utf(tier);

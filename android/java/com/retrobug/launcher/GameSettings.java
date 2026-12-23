@@ -22,6 +22,10 @@ final class GameSettings {
     /** M6: "stretch" (fill the screen, as before), "fit169" or "fit43" (letterboxed to that shape). */
     String aspect = "stretch";
 
+    /** "touch" = a controller drives touch input; "game" = the game reads the controller itself. */
+    String pad = "touch";
+
+
     boolean hasPatch(String id) { return ("," + patches + ",").contains("," + id + ","); }
 
     /** Only well-formed ids (as Patch/Mod ids are) survive; anything else is dropped. */
@@ -64,6 +68,9 @@ final class GameSettings {
                 case "aspect":
                     if (v.equals("stretch") || v.equals("fit169") || v.equals("fit43")) s.aspect = v;
                     break;
+                case "pad":
+                    if (v.equals("touch") || v.equals("game")) s.pad = v;
+                    break;
                 default:
                     break;  // a newer launcher's key: ignored
             }
@@ -84,6 +91,7 @@ final class GameSettings {
         if (!cores.equals("auto")) s += "cores=" + cores + "\n";
         if (scale != 100) s += "scale=" + scale + "\n";
         if (!aspect.equals("stretch")) s += "aspect=" + aspect + "\n";
+        if (!pad.equals("touch")) s += "pad=" + pad + "\n";
         return s;
     }
 }
