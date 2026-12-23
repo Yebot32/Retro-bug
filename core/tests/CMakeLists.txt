@@ -247,6 +247,7 @@ if(TARGET rb_inbound)
   # build; the iOS app is its one user. (halfbrick_bootstrap.cpp is not: it calls the framework's GL entry
   # points, which live in an Objective-C++ file, so the iOS build is where it is compiled.)
   add_executable(rb_host_boot_tests host_boot_test.cpp "${CMAKE_SOURCE_DIR}/platform/ios/pikpok_bootstrap.cpp"
+    "${CMAKE_SOURCE_DIR}/platform/ios/walaber_bootstrap.cpp"
     "${CMAKE_SOURCE_DIR}/platform/ios/unity_bootstrap.cpp" "${CMAKE_SOURCE_DIR}/platform/ios/apk_identity.cpp"
     "${CMAKE_SOURCE_DIR}/platform/ios/apk_icon.cpp" egl_shim_stub.cpp)
   target_include_directories(rb_host_boot_tests PRIVATE "${CMAKE_SOURCE_DIR}/platform/ios")

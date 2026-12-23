@@ -68,6 +68,7 @@
 #include "rb/java/table_java.h"
 #include "halfbrick_bootstrap.h"
 #include "pikpok_bootstrap.h"
+#include "walaber_bootstrap.h"
 #include "rb/loader/guest_elf.h"
 #include "rb/runtime/guest_thread.h"
 #include "rb/runtime/inbound.h"
@@ -466,6 +467,8 @@ struct RbIosSession {
   rb::platform::ios::ApkIdentity apk_identity;
   std::shared_ptr<rb::platform::ios::UnityJavaTasks> unity_tasks;
   std::unique_ptr<rb::platform::ios::GumballBootstrap> gumball;
+  std::unique_ptr<rb::platform::ios::WalaberBootstrap> walaber;  ///< Where's My Mickey?
+  std::shared_ptr<std::atomic<bool>> walaber_network;
   bool dlgl_apk = false;  ///< the APK ships assets/rb32/libdlgl.so: boot the whole DLGE Java load order
   bool booted = false;  ///< render thread only
   bool runtime_jit = true;  ///< configured before the render thread starts
@@ -669,6 +672,8 @@ bool RbIosSession::Boot(std::string* err) {
     rb::java::InstallDlgl(*java, env);
     rb::java::InstallBlockyroads(*java, env);
     rb::java::InstallPikPok(*java, env, self->display_density);
+    self->walaber_network = rb::platform::ios::WalaberBootstrap::Install(
+        *java, {self->width, self->height, self->display_density, self->apk_identity.version_name});
     rb::java::InstallHalfbrick(*java, env.model, env.manufacturer, env.package_name,
                                self->apk_identity.version_name, env.sdk_int);
     java->DefineMethod("com/halfbrick/mortar/HBSupport", "GetUUID", "()Ljava/lang/String;", true,
@@ -1078,6 +1083,11 @@ bool RbIosSession::Boot(std::string* err) {
     gumball = std::make_unique<rb::platform::ios::GumballBootstrap>(*boot, *java, lib, data_dir + "/files");
     client_version = 1;
     self->Log("engine: Gumball JNI surface (APK assets, GLES1 and touch)");
+  } else if (exports(rb::platform::ios::WalaberBootstrap::kInitExport)) {
+    walaber = std::make_unique<rb::platform::ios::WalaberBootstrap>(
+        *boot, *java, lib, env.files_dir + "/" + env.package_name, display_density, walaber_network);
+    client_version = 1;
+    self->Log("engine: Walaber (GLSurfaceView renderer, GLES1 and touch)");
   } else if (exports("Java_org_cocos2dx_lib_Cocos2dxHelper_nativeSetApkPath")) {
     game = std::make_unique<rb::platform::ios::Cocos2dxBootstrap>(*boot, *java, lib);
     self->Log("engine: Cocos2d-x (Cocos2dxHelper natives)");
@@ -1362,6 +1372,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                            : s->pikpok    ? s->pikpok->Start(s->apk, s->width, s->height, &why)
                            : s->halfbrick ? s->halfbrick->Start(s->apk, s->width, s->height, &why)
                            : s->unity     ? s->unity->Start(s->apk, &why)
+                           : s->walaber   ? s->walaber->Start(s->apk, egl.width(), egl.height(), &why)
                            : s->gumball   ? s->gumball->Start(s->apk, egl.width(), egl.height(), &why)
                                           : s->game->Start(s->apk, s->width, s->height, &why);
       if (!started) {
@@ -1369,6 +1380,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                             : s->pikpok    ? "initApplication"
                             : s->halfbrick ? "SystemInit"
                             : s->unity     ? "Unity startup"
+                            : s->walaber   ? "rendererInit"
                                            : "nativeInit"} +
                 ": " + why);
         egl.ReleaseThread();
@@ -1408,6 +1420,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
             else if (s->pikpok) s->pikpok->Resume(&e);
             else if (s->halfbrick) s->halfbrick->Resume(&e);
             else if (s->unity) s->unity->Resume(&e);
+            else if (s->walaber) s->walaber->Resume();
             else if (s->gumball) s->gumball->Resume();
             else s->game->Resume(&e);
             s->Log("resume");
@@ -1416,6 +1429,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
             else if (s->pikpok) s->pikpok->Pause(&e);
             else if (s->halfbrick) s->halfbrick->Pause(&e);
             else if (s->unity) s->unity->Pause(&e);
+            else if (s->walaber) s->walaber->Pause();
             else if (s->game) s->game->Pause(&e);
             s->Log("pause");
           }
@@ -1444,11 +1458,12 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
           if (s->gumball) {
             continue;
           }
-          if (s->dlgl || s->pikpok || s->halfbrick) {
+          if (s->dlgl || s->pikpok || s->halfbrick || s->walaber) {
             // Android's MotionEvent action: down 0, up 1, move 2, cancel 3.
             const int action = t.kind == 0 ? 0 : t.kind == 1 ? 2 : t.kind == 2 ? 1 : 3;
             if (s->dlgl) s->dlgl->Touch(action, t.x, t.y);
             else if (s->pikpok) s->pikpok->Touch(t.id, action, t.x, t.y);
+            else if (s->walaber) s->walaber->Touch(t.id, action, t.x, t.y);
             else s->halfbrick->Touch(t.id, action, t.x, t.y, t.received);
             continue;
           }
@@ -1465,6 +1480,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                               : s->pikpok    ? s->pikpok->Render(&why)
                               : s->halfbrick ? s->halfbrick->Render(&why)
                               : s->unity     ? s->unity->Render(&why)
+                              : s->walaber   ? s->walaber->Render(&why)
                               : s->gumball   ? s->gumball->Render(&why)
                                              : s->game->Render(&why);
         const auto render_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
