@@ -150,6 +150,22 @@ std::string GuestProcess::CpuInfo(unsigned processors) {
   return info;
 }
 
+std::string GuestProcess::ProcStat() const {
+  // Older Unity collectors fall back to startstack when pthread_getattr_np
+  // cannot identify the initial thread. Never expose the host stack here.
+  const auto pid = std::to_string(kPid);
+  std::string row = pid + " (retrobug) R 1 " + pid + " " + pid + " 0 -1";
+  for (unsigned field = 9; field <= 52; ++field) {
+    switch (field) {
+      case 18: row += " 20"; break;  // default priority
+      case 20: row += " 1"; break;   // initial thread
+      case 28: row += " " + std::to_string(stack_top_); break;
+      default: row += " 0"; break;
+    }
+  }
+  return row + "\n";
+}
+
 std::string GuestProcess::ProcMaps() const {
   std::string info;
   for (const auto& [lo, hi] : mem_->MappedRanges()) {
@@ -563,6 +579,7 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
   if (options.enable_jit) {
     p->jit_ = std::make_unique<exec::JitExecutor>(m, kReturnAddress, p->abi_.get());
     if (options.ctor_tier == 2 && !p->jit_->ok()) return fail("Tier J is unavailable: " + p->jit_->error());
+    if (!options.block_history.empty()) p->jit_->SetHistory(options.block_history);
   }
   if (options.aot != nullptr) {
     p->aot_ = std::make_unique<exec::AotExecutor>(m, kReturnAddress, *options.aot, p->abi_.get(),
@@ -598,18 +615,28 @@ std::unique_ptr<GuestProcess> GuestProcess::Create(const GuestProcessOptions& op
 GuestAddr GuestProcess::FindFree(std::size_t bytes) const {
   const std::uint32_t size = RoundUp(static_cast<std::uint32_t>(bytes), mem::kGuestPage);
   constexpr GuestAddr kFloor = 0x0001'0000u;
-  for (GuestAddr cand = kFloor; static_cast<std::uint64_t>(cand) + size <= ceiling_; cand += mem::kGuestPage) {
-    bool free = true;
-    for (GuestAddr pg = cand; pg < cand + size; pg += mem::kGuestPage) {
-      if (mem_->IsMapped(pg)) {
-        free = false;
-        cand = pg;  // resume past the occupied page
-        break;
+  // Scan `size` bytes at a time from `start`; an occupied page resumes the scan past that page, as before.
+  const auto scan = [&](GuestAddr start) -> GuestAddr {
+    if (start < kFloor) start = kFloor;
+    for (GuestAddr cand = start; static_cast<std::uint64_t>(cand) + size <= ceiling_; cand += mem::kGuestPage) {
+      bool free = true;
+      for (GuestAddr pg = cand; pg < cand + size; pg += mem::kGuestPage) {
+        if (mem_->IsMapped(pg)) {
+          free = false;
+          cand = pg;  // resume past the occupied page
+          break;
+        }
       }
+      if (free) return cand;
     }
-    if (free) return cand;
-  }
-  return 0;
+    return 0;
+  };
+  if (const GuestAddr at = scan(free_hint_.load(std::memory_order_relaxed)); at != 0) return at;
+  // Nothing at or above the hint (it drifted past every hole, or the window filled above it): a full scan
+  // from the floor still finds a lower hole, and the hint moves to what it found.
+  const GuestAddr at = scan(kFloor);
+  if (at != 0) free_hint_.store(at, std::memory_order_relaxed);
+  return at;
 }
 
 GuestAddr GuestProcess::MapFree(std::size_t bytes, unsigned prot, std::string* err) {

@@ -8,6 +8,9 @@
 // only records what to boot; rb_ios_start's thread boots it once, then initialises and draws.
 
 #include "rb_ios.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,11 +68,13 @@
 #include "rb/java/table_java.h"
 #include "halfbrick_bootstrap.h"
 #include "pikpok_bootstrap.h"
+#include "walaber_bootstrap.h"
 #include "rb/loader/guest_elf.h"
 #include "rb/runtime/guest_thread.h"
 #include "rb/runtime/inbound.h"
 #include "text_render.h"
 #include "unity_bootstrap.h"
+#include "web_fetch.h"
 
 /// Defined by the AOT runtime: arms the raw-fd entry breadcrumbs (aot.cpp).
 extern "C" void rb_aot_set_debug_fd(int fd, int budget);
@@ -176,7 +181,8 @@ bool JitAvailable() {
   // The probe runs again for every launch, not once per process: the grant can arrive *after* the app
   // started — StikDebug (and SideStore's own JIT) enable it for a running app, and the next game the
   // player starts should see it. A cached "no" would keep the interpreter for the rest of the session.
-  const int v = MapJitWorks() ? 1 : 0;
+  // Without MAP_JIT the debugger has to prepare every code block as it is made, so it must still be attached.
+  const int v = MapJitWorks() || DebuggerAttached() ? 1 : 0;
   g_jit_available.store(v, std::memory_order_relaxed);
   return v == 1;
 }
@@ -423,6 +429,7 @@ std::u16string HalfbrickInstallationId(const std::string& session_dir) {
 
 struct RbIosSession {
   struct Touch {
+    std::chrono::steady_clock::time_point received = std::chrono::steady_clock::now();
     int kind = 0;  // 0 begin, 1 move, 2 end, 3 cancel
     int id = 0;
     float x = 0, y = 0;
@@ -460,6 +467,8 @@ struct RbIosSession {
   rb::platform::ios::ApkIdentity apk_identity;
   std::shared_ptr<rb::platform::ios::UnityJavaTasks> unity_tasks;
   std::unique_ptr<rb::platform::ios::GumballBootstrap> gumball;
+  std::unique_ptr<rb::platform::ios::WalaberBootstrap> walaber;  ///< Where's My Mickey?
+  std::shared_ptr<std::atomic<bool>> walaber_network;
   bool dlgl_apk = false;  ///< the APK ships assets/rb32/libdlgl.so: boot the whole DLGE Java load order
   bool booted = false;  ///< render thread only
   bool runtime_jit = true;  ///< configured before the render thread starts
@@ -483,6 +492,7 @@ struct RbIosSession {
   std::deque<std::string> log;
   std::FILE* log_file = nullptr;  ///< appended and flushed per line, so a crash leaves the lines that led to it
 
+  std::atomic<bool> preserve_swipes{false};
   std::mutex touch_mu;
   std::vector<Touch> touches;
 
@@ -567,6 +577,17 @@ void Take(RbIosSession* s, int kind, int id, float x, float y) {
   t.y = y;
   std::lock_guard<std::mutex> lk(s->touch_mu);
   if (kind == 1 && !s->touches.empty() && s->touches.back().kind == 1 && s->touches.back().id == id) {
+    // Keep the curve of a slice between slow frames. Sample at most one
+    // move per 25 ms bucket and cap the backlog through long loading pauses.
+    if (s->preserve_swipes.load() && s->touches.size() < 16) {
+      const auto bucket = [](const auto& event) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(event.received.time_since_epoch()).count() / 25;
+      };
+      if (bucket(s->touches.back()) != bucket(t)) {
+        s->touches.push_back(t);
+        return;
+      }
+    }
     s->touches.back() = t;
     return;
   }
@@ -594,6 +615,9 @@ bool RbIosSession::Boot(std::string* err) {
       if (std::filesystem::is_regular_file(env.obb_dir + obb, error)) self->Log("assets: found " + obb.substr(1));
     }
   }
+  // Keep the iOS container UUID out of legacy Unity expansion-file buffers.
+  const auto unity_obb = unity_apk ? env.obb_dir : std::string{};
+  if (!unity_obb.empty()) env.obb_dir = "/obb";
   env.model = "iPad";
   env.manufacturer = "Apple";
   env.brand = "Apple";
@@ -634,12 +658,12 @@ bool RbIosSession::Boot(std::string* err) {
   cfg.monitor = false;
   cfg.legacy_linker_records = self->unity_apk;
   cfg.log = [self](const std::string& line) { self->Log(line); };
-  if (self->unity_apk) {
-    cfg.on_guest_exit = [self](int status) {
-      if (!self->closing.load()) self->Fail("Unity guest exited with status " + std::to_string(status));
-      self->running.store(false);
-    };
-  }
+  // An exit from a guest belongs to this game, including cancellation during
+  // first-frame startup. The library must survive when we stop the guest.
+  cfg.on_guest_exit = [self](int status) {
+    if (!self->closing.load()) self->Fail("Game exited with status " + std::to_string(status));
+    self->running.store(false);
+  };
   cfg.make_java = [self, env](std::string*) -> std::unique_ptr<rb::abi::HostJava> {
     auto java = std::make_unique<rb::java::TableJava>();
     java->set_define_unknown_classes(self->stock_apk);
@@ -647,7 +671,9 @@ bool RbIosSession::Boot(std::string* err) {
     rb::java::InstallCocos2dx(*java, env);
     rb::java::InstallDlgl(*java, env);
     rb::java::InstallBlockyroads(*java, env);
-    rb::java::InstallPikPok(*java, env);
+    rb::java::InstallPikPok(*java, env, self->display_density);
+    self->walaber_network = rb::platform::ios::WalaberBootstrap::Install(
+        *java, {self->width, self->height, self->display_density, self->apk_identity.version_name});
     rb::java::InstallHalfbrick(*java, env.model, env.manufacturer, env.package_name,
                                self->apk_identity.version_name, env.sdk_int);
     java->DefineMethod("com/halfbrick/mortar/HBSupport", "GetUUID", "()Ljava/lang/String;", true,
@@ -657,7 +683,6 @@ bool RbIosSession::Boot(std::string* err) {
     constexpr char support[] = "com/halfbrick/mortar/HBSupport";
     constexpr char mortar_native[] = "com/halfbrick/mortar/NativeGameLib";
     constexpr char mortar_activity[] = "com/halfbrick/mortar/MortarGameActivity";
-    java->DefineClass(mortar_native, "java/lang/Object");
     java->DefineClass(mortar_activity, "android/app/Activity");
     java->DefineMethod(mortar_native, "SupportsOpenSL", "()Z", true,
                        [](auto&, int, const auto&) { return 1u; });
@@ -717,17 +742,19 @@ bool RbIosSession::Boot(std::string* err) {
     if (self->unity_apk) {
       rb::platform::ios::UnityBootstrap::JavaServices services;
       services.log = [self](const std::string& line) { self->Log(line); };
+      services.fetch = rb::platform::ios::FetchGameServer;
       services.display = [self] {
         return rb::platform::ios::UnityBootstrap::DisplayInfo{
             self->width, self->height, self->display_rotation, self->display_density, self->display_refresh};
       };
       services.data_dir = self->data_dir;
+      services.preferences_file = self->session_dir + "/shared-preferences";
       services.native_library_dir = self->apk + "/" + self->lib_dir;
       services.load_library = [self](const std::string& name) {
         if (!self->boot) return false;
         const std::string library = name.starts_with("lib") && name.ends_with(".so") ? name : "lib" + name + ".so";
         std::string why;
-        const bool loaded = self->boot->DlOpen(library, &why) != 0;
+        const bool loaded = self->boot->LoadJavaPlugin(library, &why);
         self->Log("unity: loadLibrary " + library + (loaded ? " loaded" : ": " + why));
         return loaded;
       };
@@ -742,7 +769,7 @@ bool RbIosSession::Boot(std::string* err) {
     // The first Java calls of a session are named in full: a title whose own Java does not run here can
     // only be driven by knowing which calls it makes, and the failures alone do not say what it asked
     // for before it failed.
-    java->set_call_trace_budget(400);
+    java->set_call_trace_budget(self->profile_pc ? 1600 : 400);
     return java;
   };
   cfg.resolve_host = [self](const std::string& name) -> std::optional<rb::exec::GuestAddr> {
@@ -771,7 +798,8 @@ bool RbIosSession::Boot(std::string* err) {
     }
     return lines;
   };
-  cfg.on_bridge = [self](rb::host::Boot& boot, rb::runtime::GuestProcess& process) {
+  cfg.on_bridge = [self, unity_obb](rb::host::Boot& boot, rb::runtime::GuestProcess& process) {
+    if (!unity_obb.empty()) process.monitor().set_directory_alias("/obb", unity_obb);
     self->host = std::make_unique<rb::platform::ios::IosHost>(
         process, boot, [self](const std::string& line) { self->Log(line); });
     if (self->unity_apk) self->host->EnableUnityWindow(self->width, self->height);
@@ -796,6 +824,10 @@ bool RbIosSession::Boot(std::string* err) {
     }
     process.monitor().set_file_provider([&process, cpuinfo, proc_stat, cpu_set, meminfo](const std::string& path)
                                            -> std::optional<std::vector<std::uint8_t>> {
+      if (path == "/proc/self/stat" || path == "/proc/" + std::to_string(process.kPid) + "/stat") {
+        const auto stat = process.ProcStat();
+        return std::vector<std::uint8_t>(stat.begin(), stat.end());
+      }
       if (path == "/proc/self/maps") {
         const auto maps = process.ProcMaps();
         return std::vector<std::uint8_t>(maps.begin(), maps.end());
@@ -841,6 +873,13 @@ bool RbIosSession::Boot(std::string* err) {
       char buf[64] = {};
       if (CFStringGetCString(v, buf, sizeof buf, kCFStringEncodingUTF8)) build = buf;
     }
+    // CFBundleVersion stays the same across CI builds; without the commit, one crash would keep every
+    // later build off the JIT.
+    if (CFStringRef v = static_cast<CFStringRef>(
+            CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("RBGitCommit")))) {
+      char buf[64] = {};
+      if (CFStringGetCString(v, buf, sizeof buf, kCFStringEncodingUTF8)) build += std::string{"+"} + buf;
+    }
   }
 #endif
   const std::string jit_marker = self->session_dir + "/jit-attempt";
@@ -860,12 +899,12 @@ bool RbIosSession::Boot(std::string* err) {
   } else if (jit_crashed_this_build && !jit_wanted) {
     // the marker explains it; no second line
   } else if (jit_wanted) {
-    self->Log("jit: MAP_JIT is granted — Tier J is available (mprotect_flip=" +
-              std::to_string(ProbeExecutableMemory() ? 1 : 0) + ")");
+    self->Log("jit: Tier J is available (map_jit=" + std::to_string(MapJitWorks() ? 1 : 0) +
+              " debugger=" + std::to_string(DebuggerAttached() ? 1 : 0) + ")");
   } else {
     // The two facts beside the refusal say which kind of launch this was (a debugger, a signed grant,
     // or neither) and whether the old, unsafe mprotect path would have looked green here.
-    self->Log("jit: no MAP_JIT grant — Tier J is skipped (debugger=" +
+    self->Log("jit: no MAP_JIT or debugger grant — Tier J is skipped (debugger=" +
               std::to_string(DebuggerAttached() ? 1 : 0) + " mprotect_flip=" +
               std::to_string(ProbeExecutableMemory() ? 1 : 0) + ")");
   }
@@ -950,6 +989,8 @@ bool RbIosSession::Boot(std::string* err) {
     rb::host::BootConfig attempt_cfg = cfg;
     attempt_cfg.ctor_tier = mode == Engine::Jit ? 2 : 1;
     attempt_cfg.enable_jit = mode == Engine::Jit;
+    // What the last launch translated is translated ahead in this one. In the cache: it can always be rebuilt.
+    if (mode == Engine::Jit) attempt_cfg.block_history = self->session_dir + "/cache/translated-blocks";
 #if defined(RB_AOT_PROFILE)
     attempt_cfg.aot = mode == Engine::Aot ? aot_selected : nullptr;
 #endif
@@ -1018,7 +1059,13 @@ bool RbIosSession::Boot(std::string* err) {
   const auto exports = [module](const char* name) {
     return module != nullptr && module->FindExport(name).has_value();
   };
-  if (unity_apk) {
+  if (unity_apk || exports("Java_com_unity3d_player_UnityPlayer_nativeRender")) {
+    // A renamed Unity build (Rovio's libABK.so, ...) ships no libunity.so, so the layout
+    // heuristic misses it; the UnityPlayer natives are the evidence instead.
+    if (!unity_apk && self->host != nullptr) {
+      self->unity_apk = true;
+      self->host->EnableUnityWindow(self->width, self->height);
+    }
     unity = std::make_unique<rb::platform::ios::UnityBootstrap>(*boot, *java, unity_tasks);
     self->Log("engine: experimental UnityPlayer lifecycle");
   } else if (dlgl_apk || lib == "libdlgl.so") {
@@ -1031,11 +1078,17 @@ bool RbIosSession::Boot(std::string* err) {
   } else if (exports("Java_com_halfbrick_mortar_NativeGameLib_native_1SystemInit")) {
     halfbrick = std::make_unique<rb::platform::ios::HalfbrickBootstrap>(
         *boot, *java, lib, env.files_dir, env.cache_dir);
+    preserve_swipes.store(true);
     self->Log("engine: Halfbrick Mortar (file manager, step renderer, touch)");
   } else if (exports(rb::platform::ios::GumballBootstrap::kInitExport)) {
     gumball = std::make_unique<rb::platform::ios::GumballBootstrap>(*boot, *java, lib, data_dir + "/files");
     client_version = 1;
     self->Log("engine: Gumball JNI surface (APK assets, GLES1 and touch)");
+  } else if (exports(rb::platform::ios::WalaberBootstrap::kInitExport)) {
+    walaber = std::make_unique<rb::platform::ios::WalaberBootstrap>(
+        *boot, *java, lib, env.files_dir + "/" + env.package_name, display_density, walaber_network);
+    client_version = 1;
+    self->Log("engine: Walaber (GLSurfaceView renderer, GLES1 and touch)");
   } else if (exports("Java_org_cocos2dx_lib_Cocos2dxHelper_nativeSetApkPath")) {
     game = std::make_unique<rb::platform::ios::Cocos2dxBootstrap>(*boot, *java, lib);
     self->Log("engine: Cocos2d-x (Cocos2dxHelper natives)");
@@ -1058,6 +1111,24 @@ bool RbIosSession::Boot(std::string* err) {
   return true;
 }
 
+static rb::platform::ios::ApkIdentity ReadLibraryIdentity(const std::string& path) {
+  std::string why;
+  auto archive = rb::loader::ApkArchive::Open(path, &why);
+  if (archive && archive->EntrySize("AndroidManifest.xml").value_or(0) <= 2 * 1024 * 1024) {
+    if (const auto manifest = archive->Read("AndroidManifest.xml", &why))
+      return rb::platform::ios::ReadApkIdentity(*manifest);
+  }
+  return {};
+}
+
+extern "C" int rb_ios_apk_package(const char* path, char* name, int length) {
+  if (!path || !name || length < 1) return -1;
+  const auto identity = ReadLibraryIdentity(path);
+  if (identity.package.empty() || identity.package.size() >= static_cast<std::size_t>(length)) return -1;
+  CopyOut(identity.package, name, length);
+  return identity.version_code;
+}
+
 extern "C" int rb_ios_apk_prefers_portrait(const char* apk_path) {
   if (!apk_path) return 0;
   std::string error;
@@ -1066,7 +1137,11 @@ extern "C" int rb_ios_apk_prefers_portrait(const char* apk_path) {
   for (const auto* path : {"lib/armeabi/libgumball.so", "lib/armeabi-v7a/libgumball.so", "assets/rb32/libgumball.so"}) {
     if (archive->EntrySize(path)) return 1;
   }
-  return 0;
+  const auto manifest = archive->Read("AndroidManifest.xml", &error);
+  if (!manifest) return 0;
+  // portrait, sensorPortrait, reversePortrait, userPortrait
+  const auto orientation = rb::platform::ios::ReadApkIdentity(*manifest).screen_orientation;
+  return orientation == 1 || orientation == 7 || orientation == 9 || orientation == 12;
 }
 
 extern "C" RbIosSession* rb_ios_create(const char* apk_path, const char* lib_name, const char* data_dir,
@@ -1123,15 +1198,7 @@ extern "C" RbIosSession* rb_ios_create(const char* apk_path, const char* lib_nam
   }
   s->stock_apk = s->lib_dir != "assets/rb32/";
   s->unity_apk = unity || s->lib == "libunity.so";
-  {
-    std::string why;
-    auto archive = rb::loader::ApkArchive::Open(s->apk, &why);
-    if (archive && archive->EntrySize("AndroidManifest.xml").value_or(0) <= 2 * 1024 * 1024) {
-      if (const auto manifest = archive->Read("AndroidManifest.xml", &why)) {
-        s->apk_identity = rb::platform::ios::ReadApkIdentity(*manifest);
-      }
-    }
-  }
+  s->apk_identity = ReadLibraryIdentity(s->apk);
   if (s->unity_apk) {
     if (s->apk_identity.package.empty()) {
       s->Log("unity: APK manifest has no readable package identity");
@@ -1247,7 +1314,10 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                    std::to_string(quiet_windows * 5) + " s; " +
                    std::to_string(activity - last_host_activity) + " host calls in the last 5 s");
           }
-          if ((quiet_windows == 2 || quiet_windows % 6 == 0) && activity == last_host_activity) {
+          // Background work can keep the host busy while Unity waits forever.
+          // In profiling sessions also capture one snapshot per minute of stalled rendering.
+          if (((quiet_windows == 2 || quiet_windows % 6 == 0) && activity == last_host_activity) ||
+              (s->profile_pc && quiet_windows % 12 == 0)) {
             for (const auto& line : process->StallReport()) s->Log("stall: " + line);
           }
           last_host_activity = activity;
@@ -1275,6 +1345,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
     const auto start_time = std::chrono::steady_clock::now();
     rb::platform::ios::EglShim& egl = rb::platform::ios::EglShim::Instance();
     std::string why;
+    std::thread timing;
     try {
       static std::atomic<bool> probed{false};
       if (!probed.exchange(true)) ProbeWindowMemory(s);
@@ -1302,6 +1373,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                            : s->pikpok    ? s->pikpok->Start(s->apk, s->width, s->height, &why)
                            : s->halfbrick ? s->halfbrick->Start(s->apk, s->width, s->height, &why)
                            : s->unity     ? s->unity->Start(s->apk, &why)
+                           : s->walaber   ? s->walaber->Start(s->apk, egl.width(), egl.height(), &why)
                            : s->gumball   ? s->gumball->Start(s->apk, egl.width(), egl.height(), &why)
                                           : s->game->Start(s->apk, s->width, s->height, &why);
       if (!started) {
@@ -1309,6 +1381,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                             : s->pikpok    ? "initApplication"
                             : s->halfbrick ? "SystemInit"
                             : s->unity     ? "Unity startup"
+                            : s->walaber   ? "rendererInit"
                                            : "nativeInit"} +
                 ": " + why);
         egl.ReleaseThread();
@@ -1316,6 +1389,27 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
         return;
       }
       s->Log("started: " + std::to_string(s->width) + "x" + std::to_string(s->height));
+      // Unity can wait on a HandlerThread from inside its first nativeRender.
+      // Use the runtime's host-thread adoption path for that looper only.
+      if (s->unity && s->unity_tasks && s->java) {
+        timing = std::thread([s] {
+          try {
+            while (s->running.load()) {
+              std::string error;
+              if (s->want_run.load() &&
+                  !rb::platform::ios::UnityBootstrap::RunJavaTasks(*s->java, s->unity_tasks, &error, true)) {
+                s->Fail(error);
+                s->running.store(false);
+                break;
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+          } catch (...) {
+            s->Fail("Unity timing callback failed");
+            s->running.store(false);
+          }
+        });
+      }
       bool app_paused = false;
       std::vector<RbIosSession::Touch> queued;
       while (s->running.load()) {
@@ -1327,6 +1421,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
             else if (s->pikpok) s->pikpok->Resume(&e);
             else if (s->halfbrick) s->halfbrick->Resume(&e);
             else if (s->unity) s->unity->Resume(&e);
+            else if (s->walaber) s->walaber->Resume();
             else if (s->gumball) s->gumball->Resume();
             else s->game->Resume(&e);
             s->Log("resume");
@@ -1335,6 +1430,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
             else if (s->pikpok) s->pikpok->Pause(&e);
             else if (s->halfbrick) s->halfbrick->Pause(&e);
             else if (s->unity) s->unity->Pause(&e);
+            else if (s->walaber) s->walaber->Pause();
             else if (s->game) s->game->Pause(&e);
             s->Log("pause");
           }
@@ -1363,12 +1459,13 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
           if (s->gumball) {
             continue;
           }
-          if (s->dlgl || s->pikpok || s->halfbrick) {
+          if (s->dlgl || s->pikpok || s->halfbrick || s->walaber) {
             // Android's MotionEvent action: down 0, up 1, move 2, cancel 3.
             const int action = t.kind == 0 ? 0 : t.kind == 1 ? 2 : t.kind == 2 ? 1 : 3;
             if (s->dlgl) s->dlgl->Touch(action, t.x, t.y);
             else if (s->pikpok) s->pikpok->Touch(t.id, action, t.x, t.y);
-            else s->halfbrick->Touch(t.id, action, t.x, t.y);
+            else if (s->walaber) s->walaber->Touch(t.id, action, t.x, t.y);
+            else s->halfbrick->Touch(t.id, action, t.x, t.y, t.received);
             continue;
           }
           switch (t.kind) {
@@ -1384,6 +1481,7 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
                               : s->pikpok    ? s->pikpok->Render(&why)
                               : s->halfbrick ? s->halfbrick->Render(&why)
                               : s->unity     ? s->unity->Render(&why)
+                              : s->walaber   ? s->walaber->Render(&why)
                               : s->gumball   ? s->gumball->Render(&why)
                                              : s->game->Render(&why);
         const auto render_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1442,6 +1540,8 @@ extern "C" int rb_ios_start(RbIosSession* s, void* layer, int width, int height,
     } catch (...) {
       s->Fail("host exception of an unknown type");
     }
+    s->running.store(false);
+    if (timing.joinable()) timing.join();
     // Clean exits and reported guest errors are distinguishable from a host crash or kill.
     if (s->engine == 1) ::remove((s->session_dir + "/aot-attempt").c_str());
     if (s->engine == 2) ::remove((s->session_dir + "/jit-attempt").c_str());

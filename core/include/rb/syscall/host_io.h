@@ -27,7 +27,7 @@ class HostIo {
   static bool TakesPath(std::uint32_t number, unsigned* index);
   /// Serves the call. Every answer is `Verdict::kBlocking`: the host call itself runs in `block`, with the GGL
   /// released, because any descriptor may be a socket or a pipe that waits.
-  static Outcome Serve(const Frame& f, mem::GuestMemory& mem);
+  static Outcome Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryAlias alias = {});
 };
 
 }  // namespace rb::syscall

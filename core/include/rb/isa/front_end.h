@@ -52,7 +52,8 @@ enum class Mode { Arm, Thumb };
  */
 class CodeReader : public Dynarmic::A32::TranslateCallbacks {
  public:
-  CodeReader(const mem::GuestMemory& memory, Mode mode) : memory_{memory}, mode_{mode} {}
+  CodeReader(const mem::GuestMemory& memory, Mode mode, bool record_words = true)
+      : memory_{memory}, mode_{mode}, record_words_{record_words} {}
 
   std::optional<std::uint32_t> MemoryReadCode(std::uint32_t vaddr) override;
   bool PreCodeReadHook(bool is_thumb, std::uint32_t pc, Dynarmic::A32::IREmitter& ir) override {
@@ -83,6 +84,7 @@ class CodeReader : public Dynarmic::A32::TranslateCallbacks {
   const mem::GuestMemory& memory_;
   Mode mode_;
   std::vector<std::uint32_t> code_words_;
+  bool record_words_;
   bool unmapped_ = false;
 };
 
@@ -140,7 +142,11 @@ TranslationSite LastTranslationSite() noexcept;
 /// continuing would turn a guest spin loop into a host spin loop, and a refusal at least names itself.
 bool HintIsNoOp(Dynarmic::A32::Exception exception);
 
+enum class BlockUse { Inspect, Interpret };
+
 /// Translate the block starting at exactly this location.
+/// Interpret skips diagnostic names and fetch lists in the result. It uses
+/// 32-instruction allocation slabs for the interpreter's bounded cache.
 ///
 /// The descriptor carries pc, mode **and** IT state, and all three change what the same bytes decode
 /// to: an ARMv7 IT block predicates the instructions that follow it, so translating one of them with
@@ -148,7 +154,7 @@ bool HintIsNoOp(Dynarmic::A32::Exception exception);
 /// graph therefore has to propagate the successor descriptor the front end named, not just its pc.
 std::optional<TranslatedBlock> TranslateOne(const mem::GuestMemory& memory,
                                             const Dynarmic::A32::LocationDescriptor& location,
-                                            std::string* err);
+                                            std::string* err, BlockUse use = BlockUse::Inspect);
 
 /// The (pc, mode) form, with IT state clear — the right entry for a *function entry point*, which is
 /// where execution starts with no predicate in flight.

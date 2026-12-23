@@ -44,7 +44,7 @@ class HalfbrickBootstrap {
   bool Pause(std::string* err);
   bool Resume(std::string* err);
   /// `id` is the pointer id, `action` Android's MotionEvent action (down 0, up 1, move 2, cancel 3).
-  void Touch(int id, int action, float x, float y);
+  void Touch(int id, int action, float x, float y, std::chrono::steady_clock::time_point received);
   bool Back(std::string*) { return true; }
 
   [[nodiscard]] bool started() const { return started_; }

@@ -16,6 +16,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <string>
@@ -30,7 +31,7 @@ namespace a32 {
 constexpr std::uint32_t kRead = 3, kWrite = 4, kOpen = 5, kClose = 6, kCreat = 8, kLink = 9, kUnlink = 10,
                         kChdir = 12, kChmod = 15, kLseek = 19, kAccess = 33, kRename = 38, kMkdir = 39, kRmdir = 40,
                         kDup = 41, kPipe = 42, kIoctl = 54, kFcntl = 55, kDup2 = 63, kSymlink = 83, kReadlink = 85,
-                        kFtruncate = 93, kFchmod = 94, kFsync = 118, kLlseek = 140, kNewselect = 142, kFlock = 143,
+                        kTruncate = 92, kFtruncate = 93, kFchmod = 94, kFsync = 118, kLlseek = 140, kNewselect = 142, kFlock = 143,
                         kReadv = 145, kWritev = 146, kFdatasync = 148, kPoll = 168, kPread64 = 180, kPwrite64 = 181,
                         kGetcwd = 183, kFtruncate64 = 194, kStat64 = 195, kLstat64 = 196, kFstat64 = 197,
                         kGetdents64 = 217, kFcntl64 = 221, kEpollCreate = 250, kEpollCtl = 251, kEpollWait = 252,
@@ -40,7 +41,9 @@ constexpr std::uint32_t kRead = 3, kWrite = 4, kOpen = 5, kClose = 6, kCreat = 8
                         kGetsockopt = 295, kSendmsg = 296, kRecvmsg = 297, kOpenat = 322, kMkdirat = 323,
                         kFstatat64 = 327, kUnlinkat = 328, kRenameat = 329, kLinkat = 330, kSymlinkat = 331,
                         kReadlinkat = 332, kFchmodat = 333, kFaccessat = 334, kPselect6 = 335, kPpoll = 336,
+                        kInotifyInit = 316, kInotifyAddWatch = 317, kInotifyRmWatch = 318,
                         kUtimensat = 348, kEventfd2 = 356, kEpollCreate1 = 357, kDup3 = 358, kPipe2 = 359,
+                        kInotifyInit1 = 360,
                         kAccept4 = 366, kStatx = 397, kRenameat2 = 382, kGettimeofday = 78, kSigaltstack = 186,
                         kUgetrlimit = 191, kGetuid32 = 199, kGetgid32 = 200, kGeteuid32 = 201, kGetegid32 = 202;
 }  // namespace a32
@@ -54,6 +57,29 @@ long R(long r) { return r < 0 ? -errno : r; }
 /// Out-of-line pages are served from their backing block — `write(fd, rodata, n)` and `read(fd, buf, n)`
 /// are byte transfers, not fastmem queries.
 void* H(mem::GuestMemory& m, std::uint32_t at) { return at == 0 ? nullptr : m.HostForAccess(at); }
+
+/// Whether one host pointer covers [at, at + len): a page served out of line does not follow its neighbour.
+bool Contiguous(mem::GuestMemory& m, std::uint32_t at, std::size_t len) {
+  const auto* first = static_cast<const char*>(m.HostForAccess(at));
+  if (first == nullptr) return false;
+  for (std::uint64_t next = (std::uint64_t{at} | 0xfff) + 1; next < std::uint64_t{at} + len; next += 0x1000) {
+    if (m.HostForAccess(static_cast<std::uint32_t>(next)) != first + (next - at)) return false;
+  }
+  return true;
+}
+
+/// A read or write of a guest buffer. A buffer that no single host pointer covers goes through a copy, so the
+/// bytes land in (or come from) the pages the guest sees. `io` is the host call on a host buffer.
+template <class Io>
+long Transfer(mem::GuestMemory& m, std::uint32_t at, std::size_t len, bool into_guest, std::string* note, Io io) {
+  if (at == 0 || len == 0 || len > (64u << 20) || Contiguous(m, at, len)) return R(io(H(m, at), len));
+  *note = " [split guest buffer]";
+  std::vector<char> copy(len);
+  if (!into_guest) return m.Read(at, copy.data(), len) ? R(io(copy.data(), len)) : -EFAULT;
+  const long got = R(io(copy.data(), len));
+  if (got > 0 && !m.Write(at, copy.data(), static_cast<std::size_t>(got))) return -EFAULT;
+  return got;
+}
 
 /// A guest NUL-terminated path, or false (EFAULT / ENAMETOOLONG in `*err`).
 bool Path(mem::GuestMemory& m, std::uint32_t at, std::string* out, long* err) {
@@ -142,13 +168,24 @@ bool GetTimespec(mem::GuestMemory& m, std::uint32_t at, struct timespec* ts) {
 /// The guest's `struct iovec[n]` (two 32-bit words each) as host iovecs.
 bool GetIovecs(mem::GuestMemory& m, std::uint32_t at, std::uint32_t n, std::vector<struct iovec>* out) {
   if (n > 1024) return false;
-  out->resize(n);
+  out->clear();
   for (std::uint32_t i = 0; i < n; ++i) {
     std::uint32_t w[2];
     if (!m.Read(at + 8 * i, w, 8)) return false;
-    (*out)[i].iov_base = w[1] == 0 ? nullptr : H(m, w[0]);
-    (*out)[i].iov_len = w[1];
-    if (w[1] != 0 && (*out)[i].iov_base == nullptr) return false;
+    if (w[1] == 0 || Contiguous(m, w[0], w[1])) {
+      if (w[1] != 0 && H(m, w[0]) == nullptr) return false;
+      out->push_back({w[1] == 0 ? nullptr : H(m, w[0]), w[1]});
+      continue;
+    }
+    // A buffer split across host blocks becomes one entry per page, in order, which gathers the same bytes.
+    for (std::uint32_t done = 0; done < w[1];) {
+      const std::uint32_t here = w[0] + done;
+      const std::uint32_t take = std::min(w[1] - done, 0x1000u - (here & 0xfffu));
+      void* host = H(m, here);
+      if (host == nullptr || out->size() >= 1024) return false;
+      out->push_back({host, take});
+      done += take;
+    }
   }
   return true;
 }
@@ -225,7 +262,7 @@ bool HostIo::Handles(std::uint32_t n) {
     case a32::kRead: case a32::kWrite: case a32::kOpen: case a32::kClose: case a32::kCreat: case a32::kLink:
     case a32::kUnlink: case a32::kChdir: case a32::kChmod: case a32::kLseek: case a32::kAccess: case a32::kRename:
     case a32::kMkdir: case a32::kRmdir: case a32::kDup: case a32::kPipe: case a32::kIoctl: case a32::kFcntl:
-    case a32::kDup2: case a32::kSymlink: case a32::kReadlink: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync:
+    case a32::kDup2: case a32::kSymlink: case a32::kReadlink: case a32::kTruncate: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync:
     case a32::kLlseek: case a32::kNewselect: case a32::kFlock: case a32::kReadv: case a32::kWritev:
     case a32::kFdatasync: case a32::kPoll: case a32::kPread64: case a32::kPwrite64: case a32::kGetcwd:
     case a32::kFtruncate64: case a32::kStat64: case a32::kLstat64: case a32::kFstat64: case a32::kGetdents64:
@@ -237,6 +274,7 @@ bool HostIo::Handles(std::uint32_t n) {
     case a32::kUnlinkat: case a32::kRenameat: case a32::kLinkat: case a32::kSymlinkat: case a32::kReadlinkat:
     case a32::kFchmodat: case a32::kFaccessat: case a32::kPselect6: case a32::kPpoll: case a32::kUtimensat:
     case a32::kEventfd2: case a32::kEpollCreate1: case a32::kDup3: case a32::kPipe2: case a32::kAccept4:
+    case a32::kInotifyInit: case a32::kInotifyInit1: case a32::kInotifyAddWatch: case a32::kInotifyRmWatch:
     case a32::kStatx:
     case a32::kRenameat2: case a32::kGettimeofday: case a32::kSigaltstack: case a32::kUgetrlimit:
     case a32::kGetuid32: case a32::kGetgid32: case a32::kGeteuid32: case a32::kGetegid32:
@@ -251,7 +289,7 @@ bool HostIo::TakesFd(std::uint32_t n) {
     case a32::kFcntl: case a32::kDup2: case a32::kFtruncate: case a32::kFchmod: case a32::kFsync: case a32::kLlseek:
     case a32::kFlock: case a32::kReadv: case a32::kWritev: case a32::kFdatasync: case a32::kPread64:
     case a32::kPwrite64: case a32::kFtruncate64: case a32::kFstat64: case a32::kGetdents64: case a32::kFcntl64:
-    case a32::kFstatfs64: case a32::kDup3:
+    case a32::kFstatfs64: case a32::kDup3: case a32::kInotifyAddWatch: case a32::kInotifyRmWatch:
       return true;
     default: return false;
   }
@@ -261,36 +299,54 @@ bool HostIo::TakesPath(std::uint32_t n, unsigned* index) {
   switch (n) {
     case a32::kOpen: case a32::kCreat: case a32::kUnlink: case a32::kChdir: case a32::kChmod: case a32::kAccess:
     case a32::kRename: case a32::kMkdir: case a32::kRmdir: case a32::kReadlink: case a32::kStat64:
-    case a32::kLstat64: case a32::kStatfs64:
+    case a32::kLstat64: case a32::kStatfs64: case a32::kTruncate:
       *index = 0;
       return true;
     case a32::kOpenat: case a32::kMkdirat: case a32::kFstatat64: case a32::kUnlinkat: case a32::kRenameat:
     case a32::kRenameat2:
     case a32::kReadlinkat: case a32::kFchmodat: case a32::kFaccessat: case a32::kUtimensat: case a32::kStatx:
+    case a32::kInotifyAddWatch:
       *index = 1;
       return true;
     default: return false;
   }
 }
 
-Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
+Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem, Monitor::DirectoryAlias alias) {
   const Frame fr = f;
   mem::GuestMemory* const mp = &mem;
   Outcome o{Verdict::kBlocking, 0, "host: " + Describe(f.number), {}};
-  o.block = [fr, mp]() -> Outcome {
+  o.block = [fr, mp, alias = std::move(alias)]() -> Outcome {
     mem::GuestMemory& m = *mp;
     const std::uint32_t* a = fr.arg;
     const int fd = static_cast<int>(a[0]);
     long r = -ENOSYS;
-    std::string p1, p2;
+    std::string p1, p2, split;
     long perr = 0;
-    const auto path = [&](unsigned i, std::string* out) { return Path(m, a[i], out, &perr); };
+    const auto path = [&](unsigned i, std::string* out) {
+      if (!Path(m, a[i], out, &perr)) return false;
+      if (alias && out->starts_with(alias->first)) {
+        const auto n = alias->first.size();
+        if (out->size() == n || (*out)[n] == '/') {
+          if (out->find("/../", n) != std::string::npos || out->ends_with("/..")) {
+            perr = -EACCES;
+            return false;
+          }
+          out->replace(0, n, alias->second);
+        }
+      }
+      return true;
+    };
     // A guest dirfd argument: AT_FDCWD is -100 to Linux and -2 to Darwin, and a real fd passes through.
     const auto dirfd = [&](unsigned i) { return platform::DirFd(static_cast<std::int32_t>(a[i])); };
     switch (fr.number) {
-      case a32::kRead: r = R(::read(fd, H(m, a[1]), a[2])); break;
-      case a32::kWrite: r = R(::write(fd, H(m, a[1]), a[2])); break;
-      case a32::kClose: r = R(::close(fd)); break;
+      case a32::kRead:
+        r = Transfer(m, a[1], a[2], true, &split, [fd](void* p, std::size_t n) { return ::read(fd, p, n); });
+        break;
+      case a32::kWrite:
+        r = Transfer(m, a[1], a[2], false, &split, [fd](void* p, std::size_t n) { return ::write(fd, p, n); });
+        break;
+      case a32::kClose: r = R(platform::CloseFd(fd)); break;
       case a32::kOpen:
         r = path(0, &p1) ? R(::openat(platform::DirFd(kAtFdcwd), p1.c_str(), platform::OpenFlags(a[1]), a[2])) : perr;
         break;
@@ -355,13 +411,13 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
         break;
       }
       case a32::kLseek: {
-        const off_t at = ::lseek(fd, static_cast<std::int32_t>(a[1]), static_cast<int>(a[2]));
+        const off_t at = platform::SeekFd(fd, static_cast<std::int32_t>(a[1]), static_cast<int>(a[2]));
         r = at < 0 ? -errno : (at > 0x7fffffff ? -EOVERFLOW : at);
         break;
       }
       case a32::kLlseek: {  // (fd, offset_high, offset_low, loff_t* result, whence)
         const off_t want = static_cast<off_t>((static_cast<std::uint64_t>(a[1]) << 32) | a[2]);
-        const off_t at = ::lseek(fd, want, static_cast<int>(a[4]));
+        const off_t at = platform::SeekFd(fd, want, static_cast<int>(a[4]));
         if (at < 0) {
           r = -errno;
         } else {
@@ -372,9 +428,14 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
       }
       case a32::kPread64: case a32::kPwrite64: {  // (fd, buf, count, pad, off_lo, off_hi)
         const off_t off = static_cast<off_t>((static_cast<std::uint64_t>(a[5]) << 32) | a[4]);
-        r = fr.number == a32::kPread64 ? R(::pread(fd, H(m, a[1]), a[2], off)) : R(::pwrite(fd, H(m, a[1]), a[2], off));
+        r = fr.number == a32::kPread64
+                ? Transfer(m, a[1], a[2], true, &split, [fd, off](void* p, std::size_t n) { return ::pread(fd, p, n, off); })
+                : Transfer(m, a[1], a[2], false, &split, [fd, off](void* p, std::size_t n) { return ::pwrite(fd, p, n, off); });
         break;
       }
+      case a32::kTruncate:
+        r = path(0, &p1) ? R(::truncate(p1.c_str(), static_cast<std::int32_t>(a[1]))) : perr;
+        break;
       case a32::kFtruncate: r = R(::ftruncate(fd, static_cast<std::int32_t>(a[1]))); break;
       case a32::kFtruncate64:  // (fd, pad, lo, hi)
         r = R(::ftruncate(fd, static_cast<off_t>((static_cast<std::uint64_t>(a[3]) << 32) | a[2])));
@@ -382,7 +443,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
       case a32::kFsync: r = R(::fsync(fd)); break;
       case a32::kFdatasync: r = R(platform::FdatasyncFd(fd)); break;
       case a32::kFlock: r = R(::flock(fd, static_cast<int>(a[1]))); break;
-      case a32::kDup: r = R(::dup(fd)); break;
+      case a32::kDup: r = R(platform::DuplicateFd(fd, 0, false)); break;
       case a32::kDup2: r = static_cast<int>(a[1]) == fd ? R(::fcntl(fd, F_GETFD)) >= 0 ? fd : -EBADF
                                                         : R(platform::Dup3(fd, static_cast<int>(a[1]), 0));
         break;
@@ -394,6 +455,15 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
         break;
       }
       case a32::kEventfd2: r = R(platform::EventFd(a[0], a[1])); break;
+      case a32::kInotifyInit: case a32::kInotifyInit1:
+        r = R(platform::InotifyInit(fr.number == a32::kInotifyInit1 ? a[0] : 0));
+        break;
+      case a32::kInotifyAddWatch:
+        r = path(1, &p1) ? R(platform::InotifyAddWatch(fd, p1.c_str(), a[2])) : perr;
+        break;
+      case a32::kInotifyRmWatch:
+        r = R(platform::InotifyRemoveWatch(fd, static_cast<int>(a[1])));
+        break;
       case a32::kIoctl: {
         // Only the integer-pointer requests a game uses on sockets and pipes; the rest would need per-request structs.
         const std::uint32_t req = a[1];
@@ -406,11 +476,34 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
       }
       case a32::kFcntl: case a32::kFcntl64: {
         int cmd = static_cast<int>(a[1]);
-        if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
+        if (cmd == 0 || cmd == 1030) {  // Linux F_DUPFD and F_DUPFD_CLOEXEC
+          r = R(platform::DuplicateFd(fd, static_cast<int>(a[2]), cmd == 1030));
+        } else if (cmd == 12 || cmd == 13 || cmd == 14) {  // F_GETLK64/F_SETLK64/F_SETLKW64: struct flock64 is byte-identical
           cmd = cmd == 12 ? F_GETLK : cmd == 13 ? F_SETLK : F_SETLKW;
           r = R(::fcntl(fd, cmd, H(m, a[2])));
-        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // the 32-bit-offset struct flock
-          r = -EINVAL;
+        } else if (cmd == 5 || cmd == 6 || cmd == 7) {  // F_GETLK/F_SETLK/F_SETLKW with 32-bit offsets
+          struct Flock32 { std::int16_t type, whence; std::int32_t start, len, pid; };
+          Flock32 g{};
+          if (!m.Read(a[2], &g, sizeof g)) {
+            r = -EFAULT;
+            break;
+          }
+          struct flock host {};
+          host.l_type = g.type;
+          host.l_whence = g.whence;
+          host.l_start = g.start;
+          host.l_len = g.len;
+          r = R(::fcntl(fd, cmd == 5 ? F_GETLK : cmd == 6 ? F_SETLK : F_SETLKW, &host));
+          if (r == 0 && cmd == 5) {
+            const auto fits = [](std::int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; };
+            if (host.l_type != F_UNLCK && (!fits(host.l_start) || !fits(host.l_len))) {
+              r = -EOVERFLOW;  // as the kernel answers a 32-bit caller
+              break;
+            }
+            g = {host.l_type, host.l_whence, static_cast<std::int32_t>(host.l_start),
+                 static_cast<std::int32_t>(host.l_len), host.l_pid};
+            if (!m.Write(a[2], &g, sizeof g)) r = -EFAULT;
+          }
         } else {
           r = R(::fcntl(fd, cmd, static_cast<long>(static_cast<std::int32_t>(a[2]))));
         }
@@ -502,7 +595,15 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
         if (r == 0 && !PutStatfs64(m, a[2], a[1], sf)) r = -EFAULT;
         break;
       }
-      case a32::kGetdents64: r = R(platform::GetDents(fd, H(m, a[1]), a[2])); break;
+      case a32::kGetdents64: {
+        // Darwin packs records in userspace. Keep writes inside a bounded
+        // host buffer and use the normal checked copy into guest memory.
+        if (!a[1]) { r = -EFAULT; break; }
+        std::vector<char> records(a[2] > 65536 ? 65536 : a[2]);
+        r = R(platform::GetDents(fd, records.data(), records.size()));
+        if (r > 0 && !m.Write(a[1], records.data(), r)) r = -EFAULT;
+        break;
+      }
       case a32::kPoll: r = R(::poll(static_cast<struct pollfd*>(H(m, a[0])), a[1], static_cast<int>(a[2]))); break;
       case a32::kPpoll: {  // (fds, n, timespec*, sigmask*, sigsetsize)
         std::int64_t ms = -1;
@@ -673,7 +774,7 @@ Outcome HostIo::Serve(const Frame& f, mem::GuestMemory& mem) {
         extra = " [" + text + "]";
       }
     }
-    const std::string why = "host " + Describe(fr.number) + (p1.empty() ? (TakesFd(fr.number) || fr.number == a32::kSend || fr.number == a32::kRecv || fr.number == a32::kSendto || fr.number == a32::kRecvfrom ? "(fd " + std::to_string(fd) + ")" : std::string{}) : "('" + p1 + "')") + " = " + std::to_string(r) + extra;
+    const std::string why = "host " + Describe(fr.number) + (p1.empty() ? (TakesFd(fr.number) || fr.number == a32::kSend || fr.number == a32::kRecv || fr.number == a32::kSendto || fr.number == a32::kRecvfrom ? "(fd " + std::to_string(fd) + ")" : std::string{}) : "('" + p1 + "')") + " = " + std::to_string(r) + extra + split;
     return r < 0 && r >= -4095 ? Outcome::Answered(static_cast<std::uint32_t>(-r), why)
                                : Outcome::Emulated(static_cast<std::int32_t>(r), why);
   };

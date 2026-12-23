@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "rb/abi/host_java.h"
+#include "rb/java/pikpok.h"
+#include "rb/java/halfbrick.h"
 #include "rb/java/android_base.h"
 #include "rb/java/blockyroads.h"
 #include "rb/java/cocos2dx.h"
@@ -119,6 +121,25 @@ void clocks_come_from_the_supplied_functions() {
 
 void strings_behave() {
   Rig r;
+  rb::java::InstallPikPok(r.java, rb::java::AndroidEnv{}, 320);
+  const auto mab = r.java.NewInstance("com/pikpok/MabActivity");
+  CHECK(r.CallVirtual(mab, "GetScreenDPI", "()I") == 320);
+  const auto renderer = r.java.NewInstance("com/pikpok/MabRenderer");
+  CHECK(r.CallVirtual(renderer, "getContentScale", "()F") == 0x40000000u);
+  CHECK(r.CallStatic("com/pikpok/MabRenderer", "getContentScale", "()F") == 0x40000000u);
+  const auto carrier = r.CallStatic("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;");
+  CHECK(carrier != 0 && r.StringArg(static_cast<TableJava::Ref>(carrier)).empty());
+  const auto uri = r.java.NewString(u"x /+~\u00e9\U0001f41e");
+  const auto escaped = r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {uri});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(escaped)) == "x%20%2F%2B~%C3%A9%F0%9F%90%9E", "Uri.encode");
+  CHECK(r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {0}) == 0);
+  const auto decoded = r.CallStatic("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", {escaped});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(decoded)) == r.StringArg(uri), "Uri.decode undoes Uri.encode");
+  const auto odd = r.CallStatic("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;",
+                                {r.java.NewString(u"2026-12-23%2013%3a46+1%zz%4")});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(odd)) == "2026-12-23 13:46+1%zz%4", "Uri.decode");
+  const auto locale = static_cast<TableJava::Ref>(r.CallStatic("java/util/Locale", "getDefault", "()Ljava/util/Locale;"));
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(r.CallVirtual(locale, "getISO3Language", "()Ljava/lang/String;"))) == "eng");
   const TableJava::Ref s = r.java.NewString(u"retrobug");
   CHECK_CTX(static_cast<std::int32_t>(r.CallVirtual(s, "length", "()I")) == 8, "length");
   CHECK_CTX(r.CallVirtual(s, "charAt", "(I)C", {2}) == static_cast<std::uint64_t>('t'), "charAt(2)");
@@ -137,6 +158,24 @@ void context_and_activity_answer() {
   Rig r;
   const TableJava::Ref activity = r.java.NewInstance("android/app/Activity");
   CHECK(activity != 0);
+  const auto window = static_cast<TableJava::Ref>(r.CallVirtual(activity, "getWindow", "()Landroid/view/Window;"));
+  const auto decor = static_cast<TableJava::Ref>(r.CallVirtual(window, "getDecorView", "()Landroid/view/View;"));
+  CHECK(window && decor);
+  r.CallVirtual(decor, "setSystemUiVisibility", "(I)V", {4102});
+  r.java.DeleteLocalRef(decor);
+  const auto again = static_cast<TableJava::Ref>(r.CallVirtual(window, "getDecorView", "()Landroid/view/View;"));
+  CHECK(r.CallVirtual(again, "getSystemUiVisibility", "()I") == 4102);
+  r.CallVirtual(window, "addFlags", "(I)V", {128});
+  r.CallVirtual(window, "setFlags", "(II)V", {1024, 1024});
+  r.CallVirtual(window, "clearFlags", "(I)V", {128});
+  CHECK(r.java.FieldOf(r.java.ObjectOf(window), "flags") == 1024);
+  const auto layout = r.java.FindClass("android/view/WindowManager$LayoutParams");
+  CHECK(r.java.GetField('I', true, layout, r.java.GetFieldID(layout, "FLAG_KEEP_SCREEN_ON", "I", true)) == 128);
+  const auto view = r.java.FindClass("android/view/View");
+  CHECK(r.java.GetField('I', true, view, r.java.GetFieldID(view, "SYSTEM_UI_FLAG_IMMERSIVE_STICKY", "I", true)) == 4096);
+  const auto devices = static_cast<TableJava::Ref>(r.CallStatic("android/view/InputDevice", "getDeviceIds", "()[I"));
+  CHECK(devices && r.java.GetArrayLength(devices) == 0);
+  CHECK(!r.java.ExceptionCheck());
   const auto pkg = static_cast<TableJava::Ref>(r.CallVirtual(activity, "getPackageName", "()Ljava/lang/String;"));
   CHECK_CTX(r.StringArg(pkg) == "com.test.game", r.StringArg(pkg));
   const auto files = static_cast<TableJava::Ref>(r.CallVirtual(activity, "getFilesDir", "()Ljava/io/File;"));
@@ -149,6 +188,14 @@ void context_and_activity_answer() {
   CHECK_CTX(r.StringArg(parent) == "/data/com.test.game", r.StringArg(parent));
   const auto app = static_cast<TableJava::Ref>(r.CallVirtual(activity, "getApplicationContext", "()Landroid/content/Context;"));
   CHECK_CTX(app != 0 && r.java.IsSameObject(app, activity), "getApplicationContext is not the activity");
+  CHECK(r.CallVirtual(activity, "getContentResolver", "()Landroid/content/ContentResolver;") != 0);
+  const auto storage = r.CallStatic("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;");
+  const auto mounted = r.StaticStringField("android/os/Environment", "MEDIA_MOUNTED");
+  const auto unmounted = r.StaticStringField("android/os/Environment", "MEDIA_UNMOUNTED");
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(mounted)) == "mounted");
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(unmounted)) == "unmounted");
+  CHECK(!r.java.ExceptionCheck());
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(storage)) == "mounted");
   CHECK(r.CallVirtual(activity, "getAssets", "()Landroid/content/res/AssetManager;") != 0);
 }
 
@@ -527,6 +574,15 @@ void native_callbacks_reach_the_registration() {
     if (err != nullptr) err->clear();
     return static_cast<std::uint64_t>(7);
   });
+  rb::java::InstallHalfbrick(r.java);
+  CHECK(r.CallStatic("com/halfbrick/mortar/Reachability", "isOnline", "()Z") == 0);
+  CHECK(!r.java.ExceptionCheck());
+  const char* mortar = "com/halfbrick/mortar/NativeGameLib";
+  CHECK(r.java.RegisterNatives(r.Cls(mortar), {{"native_threadEntry", "(I)V", reinterpret_cast<void*>(2)}}) == 0);
+  r.CallStatic(mortar, "native_threadEntry", "(I)V", {0xdeadbeefu});
+  CHECK(seen_name == "native_threadEntry(I)V" && seen_class != 0);
+  CHECK(seen_args.size() == 1 && seen_args.front() == 0xdeadbeefu);
+  CHECK(!r.java.ExceptionCheck());
   const TableJava::Ref games = r.Cls("com/utils/GPlayService");
   CHECK(games != 0);
   CHECK(r.java.RegisterNatives(games, {{"onCloudDataLoadedCallback", "(IZ[BILjava/lang/String;)V",

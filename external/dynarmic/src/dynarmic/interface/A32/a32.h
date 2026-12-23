@@ -53,6 +53,10 @@ public:
      */
     void Reset();
 
+    /// RetroBug (patches/dynarmic/0016): emits the block at `descriptor` without running it, if it is not
+    /// cached already. Cannot be called from a callback.
+    void Precompile(std::uint64_t descriptor);
+
     /**
      * Stops execution in Jit::Run.
      */

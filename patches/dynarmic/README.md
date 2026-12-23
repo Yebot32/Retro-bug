@@ -223,3 +223,22 @@ assertion still ends the process exactly as before.
 
 **Retire when:** the tool never follows a computed or fall-through path into data (a full trace-driven
 map), or Dynarmic's offline emission gains a per-block "unsupported" answer instead of an assertion.
+
+## 0013-compact-interpreter-blocks.patch
+
+Tier I requests 32 instruction slots per slab when translating A32 and Thumb code.
+The default remains 64 slots for JIT translation, inspection and offline emission.
+This is an allocation change only. The interpreter accounts for additional slabs
+and decoded operands when admitting a block. The repeated streams in
+`rb_interp_bench` cover working sets on either side of the cache capacity.
+
+### 0015 — A32 supervisor call tick accounting
+
+Based on [dima-xd/dynarmic 0957e8b](https://github.com/dima-xd/dynarmic/commit/0957e8b460febe592c9cdc2ed02cc9e93b2658f3).
+RetroBug halts on SVC and handles it after the run exits. Leave tick accounting to the
+exit path and avoid two host callbacks. Revisit if a future SVC callback resumes inline.
+
+## 0016-a32-precompile.patch
+
+**Why:** `rb::exec::BlockHistory` translates blocks a game used in earlier launches before it asks for them.
+Adds `UserCallbacks::BlockTranslated` (called as a block is registered) and `Jit::Precompile` (emit, do not run).

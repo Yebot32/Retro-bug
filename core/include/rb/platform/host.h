@@ -88,8 +88,13 @@ bool StatFsAt(std::int32_t dirfd, const char* path, StatFsInfo* out);
 
 /// Directory entries in the guest's `linux_dirent64` layout, written straight into `buf` (host memory over
 /// the guest window). Returns the byte count, or -1 with errno set. Darwin has no `getdents64`: it packs
-/// the same records from `getdirentries`.
+/// the same records from a buffered directory stream.
 long GetDents(int fd, void* buf, std::size_t bytes);
+
+/// Keep buffered directory reads coherent across descriptor operations.
+int CloseFd(int fd);
+int DuplicateFd(int fd, int minimum, bool cloexec);
+std::int64_t SeekFd(int fd, std::int64_t offset, int whence);
 
 /// `pipe2` and `dup3`. Darwin has neither; it has `pipe` + `fcntl` and `dup2` + `fcntl`.
 int Pipe(int fds[2], std::uint32_t guest_flags);
@@ -99,6 +104,9 @@ int Dup3(int old_fd, int new_fd, std::uint32_t guest_flags);
 /// equivalent and refuses with ENOSYS — named, not stubbed, because a stub that returns a pipe would give
 /// the guest different semantics under the same fd.
 int EventFd(std::uint32_t init, std::uint32_t guest_flags);
+int InotifyInit(std::uint32_t guest_flags);
+int InotifyAddWatch(int fd, const char* path, std::uint32_t mask);
+int InotifyRemoveWatch(int fd, int watch);
 
 /// epoll. Linux's kernel implementation; Darwin refuses with ENOSYS (kqueue is not a drop-in: it has no
 /// per-fd "modify" and needs a registration table to emulate EPOLL_CTL_DEL) until a title needs it.
@@ -135,6 +143,7 @@ struct Uts {
   char release[65]{};
   char version[65]{};
   char machine[65]{};
+  char domainname[65]{};  ///< Linux new_utsname includes a sixth field, left empty.
 };
 Uts LinuxUts();
 

@@ -1,0 +1,72 @@
+Subject: [PATCH] RetroBug: report emitted A32 blocks and allow emitting one ahead of use
+
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index 9d5be9b..677198d 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -444,6 +444,7 @@ void A32AddressSpace::RegisterNewBasicBlock(const IR::Block& block, const Emitte
+     const A32::LocationDescriptor end_location{block.EndLocation()};
+     const auto range = boost::icl::discrete_interval<u32>::closed(descriptor.PC(), end_location.PC() - 1);
+     block_ranges.AddRange(range, descriptor);
++    conf.callbacks->BlockTranslated(block.Location().Value(), descriptor.PC(), end_location.PC());
+ }
+ 
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/arm64/a32_interface.cpp b/src/dynarmic/backend/arm64/a32_interface.cpp
+index 6b38c41..5f75d00 100644
+--- a/src/dynarmic/backend/arm64/a32_interface.cpp
++++ b/src/dynarmic/backend/arm64/a32_interface.cpp
+@@ -72,6 +72,12 @@ struct Jit::Impl final {
+         HaltExecution(HaltReason::CacheInvalidation);
+     }
+ 
++    void Precompile(std::uint64_t descriptor) {
++        ASSERT(!jit_interface->is_executing);
++        PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&halt_reason)));
++        current_address_space.GetOrEmit(IR::LocationDescriptor{descriptor});
++    }
++
+     void Reset() {
+         current_state = {};
+     }
+@@ -184,6 +190,10 @@ void Jit::InvalidateCacheRange(std::uint32_t start_address, std::size_t length)
+     impl->InvalidateCacheRange(start_address, length);
+ }
+ 
++void Jit::Precompile(std::uint64_t descriptor) {
++    impl->Precompile(descriptor);
++}
++
+ void Jit::Reset() {
+     impl->Reset();
+ }
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index e1c5b40..9362bc7 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -53,6 +53,10 @@ public:
+      */
+     void Reset();
+ 
++    /// RetroBug (patches/dynarmic/0016): emits the block at `descriptor` without running it, if it is not
++    /// cached already. Cannot be called from a callback.
++    void Precompile(std::uint64_t descriptor);
++
+     /**
+      * Stops execution in Jit::Run.
+      */
+diff --git a/src/dynarmic/interface/A32/config.h b/src/dynarmic/interface/A32/config.h
+index 3bfdfe2..f1171d5 100644
+--- a/src/dynarmic/interface/A32/config.h
++++ b/src/dynarmic/interface/A32/config.h
+@@ -100,6 +100,10 @@ struct UserCallbacks : public TranslateCallbacks {
+     // A conservative implementation that always returns false is safe.
+     virtual bool IsReadOnlyMemory(VAddr /*vaddr*/) { return false; }
+ 
++    /// RetroBug (patches/dynarmic/0016): a block covering [start, end) was just emitted. `descriptor` can be
++    /// handed to Jit::Precompile in a later process to emit the same block ahead of its first use.
++    virtual void BlockTranslated(std::uint64_t /*descriptor*/, VAddr /*start*/, VAddr /*end*/) {}
++
+     /// The interpreter must execute exactly num_instructions starting from PC.
+     virtual void InterpreterFallback(VAddr pc, size_t num_instructions) = 0;
+ 

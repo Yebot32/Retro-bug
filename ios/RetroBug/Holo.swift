@@ -1,12 +1,9 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The look, ported from the Android launcher's HoloTheme: the same near-black surfaces, the same four
-// Holo accents, Roboto, the 56 dp action bar with its 3 dp accent underline, flat 2 dp buttons, the
-// 40 %-accent pressed state, and the 128 dp app-drawer grid. The constants are the Android ones, because
-// "looks like the Android app" means the same values, not a palette that resembles them.
-
+// Shared Pixel Dusk colors and controls.
 import SwiftUI
 import UIKit
+import ImageIO
 
 extension Color {
     init(rgb: UInt32) {
@@ -16,21 +13,51 @@ extension Color {
     }
 }
 
-enum Holo {
-    static let bg = Color(rgb: 0x101010)
-    static let panel = Color(rgb: 0x1B1B1B)
-    static let panelRaised = Color(rgb: 0x262626)
-    static let divider = Color(rgb: 0x2A2A2A)
-    static let text = Color.white
-    static let text2 = Color(rgb: 0xB3B3B3)
-    static let text3 = Color(rgb: 0x7A7A7A)
-    static let danger = Color(rgb: 0xFF4444)
+/// Android's LauncherTheme: the same three skins and colours.
+enum LauncherTheme: Int, CaseIterable {
+    case dusk, kitkat, oreo
 
-    static let accentNames = ["Holo blue", "Holo green", "Holo orange", "Holo purple"]
-    static let accents = [Color(rgb: 0x33B5E5), Color(rgb: 0x99CC00), Color(rgb: 0xFFBB33), Color(rgb: 0xAA66CC)]
+    var label: String { ["Pixel Dusk", "KitKat 4.4", "Oreo 8.0"][rawValue] }
+    var accentName: String { ["Mint", "Wafer", "Milk chocolate"][rawValue] }
+    var accent: UInt32 { [0xB9E98A, 0xFFDC9C, 0xEDBD94][rawValue] }
+    var bg: UInt32 { [0x141528, 0x8A2435, 0x204D88][rawValue] }
+    var middle: UInt32 { [0x141528, 0x501B29, 0x162B50][rawValue] }
+    var bottom: UInt32 { [0x141528, 0x321723, 0x101B35][rawValue] }
+    var panel: UInt32 { [0x20223B, 0x592D2A, 0x242638][rawValue] }
+    var raised: UInt32 { [0x303251, 0x692739, 0x253E68][rawValue] }
+    var divider: UInt32 { [0x414462, 0x984851, 0x466791][rawValue] }
+    var text: UInt32 { [0xFFF5DD, 0xFFF8EA, 0xFFF9EA][rawValue] }
+    var secondary: UInt32 { [0xCBCBE2, 0xFFDFCC, 0xD6ECFF][rawValue] }
+    var hint: UInt32 { [0xA8AAC8, 0xFFD4BC, 0xC6DDF9][rawValue] }
+    var accentKey: String { self == .dusk ? "accent" : "accent_\(rawValue)" }
+}
+
+enum Holo {
+    /// Set by HoloState; the screens that show these colours are rebuilt when it changes.
+    static var theme = LauncherTheme(rawValue: UserDefaults.standard.integer(forKey: "theme")) ?? .dusk
+
+    static var bg: Color { Color(rgb: theme.bg) }
+    static var panel: Color { Color(rgb: theme.panel) }
+    static var panelRaised: Color { Color(rgb: theme.raised) }
+    static var divider: Color { Color(rgb: theme.divider) }
+    static var text: Color { Color(rgb: theme.text) }
+    static var text2: Color { Color(rgb: theme.secondary) }
+    static var text3: Color { Color(rgb: theme.hint) }
+    static let danger = Color(rgb: 0xFFAAA3)
+
+    static var background: LinearGradient {
+        LinearGradient(colors: [Color(rgb: theme.bg), Color(rgb: theme.middle), Color(rgb: theme.bottom)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    /// The first choice is always the theme's own accent.
+    static var accentNames: [String] { [theme.accentName, "Sky", "Peach", "Lilac"] }
+    static var accents: [Color] {
+        [Color(rgb: theme.accent), Color(rgb: 0x8AD9FF), Color(rgb: 0xFFC58F), Color(rgb: 0xD0B3FF)]
+    }
 
     /// Text that reads on any of the light Holo accents, as the Android theme uses.
-    static let darkOnAccent = Color(rgb: 0x101010)
+    static let darkOnAccent = Color(rgb: 0x141528)
 
     /// Roboto, the platform family the Android launcher asks for by name. Registered through UIAppFonts;
     /// a build that misses them falls back to the system font instead of failing.
@@ -40,19 +67,30 @@ enum Holo {
     static func condensed(_ size: CGFloat) -> Font { .custom("RobotoCondensed-Regular", size: size) }
 }
 
-/// The accent and the developer flag moved from the Android app's "ui" preferences: the same colours,
-/// the same seven-tap developer switch, so the two apps read the same way.
+/// The theme, its accent and the developer flag, as the Android app's "ui" preferences.
 final class HoloState: ObservableObject {
+    @Published var theme: LauncherTheme {
+        didSet {
+            Holo.theme = theme
+            UserDefaults.standard.set(theme.rawValue, forKey: "theme")
+            accentIndex = Self.savedAccent(theme)
+        }
+    }
     @Published var accentIndex: Int {
-        didSet { UserDefaults.standard.set(accentIndex, forKey: "accent") }
+        didSet { UserDefaults.standard.set(accentIndex, forKey: theme.accentKey) }
     }
     @Published var developer: Bool {
         didSet { UserDefaults.standard.set(developer, forKey: "developer") }
     }
 
+    private static func savedAccent(_ theme: LauncherTheme) -> Int {
+        let saved = UserDefaults.standard.integer(forKey: theme.accentKey)
+        return (0..<4).contains(saved) ? saved : 0
+    }
+
     init() {
-        let saved = UserDefaults.standard.object(forKey: "accent") as? Int ?? 0
-        accentIndex = (saved >= 0 && saved < Holo.accents.count) ? saved : 0
+        theme = Holo.theme
+        accentIndex = Self.savedAccent(Holo.theme)
         developer = UserDefaults.standard.bool(forKey: "developer")
     }
 
@@ -60,6 +98,31 @@ final class HoloState: ObservableObject {
     var accentName: String { Holo.accentNames[accentIndex] }
 
     func nextAccent() { accentIndex = (accentIndex + 1) % Holo.accents.count }
+}
+
+/// A raised card. The candy themes add the filling that shows under the top layer.
+struct HoloCard: View {
+    let accent: Color
+    let active: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        ZStack {
+            if active {
+                shape.fill(Holo.panelRaised)
+                shape.strokeBorder(accent, lineWidth: 2)
+            } else if Holo.theme == .dusk {
+                shape.fill(Holo.panel)
+            } else {
+                let kit = Holo.theme == .kitkat
+                shape.fill(Color(rgb: kit ? 0xDC9E5C : 0xEEE6D6)).padding(.vertical, 1)
+                shape.fill(LinearGradient(colors: [Color(rgb: kit ? 0x783E35 : 0x36384C),
+                                                   Color(rgb: kit ? 0x51282A : 0x202338)],
+                                          startPoint: .top, endPoint: .bottom))
+                    .padding(.bottom, 4)
+            }
+        }
+    }
 }
 
 // MARK: - Action bar
@@ -87,10 +150,7 @@ struct HoloActionBar<Actions: View>: View {
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .frame(height: 56)
-        .background(Holo.panel)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(accent).frame(height: 3)
-        }
+        .background(Holo.bg)
     }
 }
 
@@ -101,7 +161,7 @@ struct HoloBarAction: View {
 
     var body: some View {
         Button(action: action) {
-            Text(label.uppercased())
+            Text(label)
                 .font(Holo.medium(14))
                 .kerning(0.5)
                 .foregroundColor(accent)
@@ -132,11 +192,11 @@ struct HoloSlabButtonStyle: ButtonStyle {
         configuration.label
             .font(Holo.medium(16))
             .foregroundColor(primary ? Holo.darkOnAccent : Holo.text)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
             .frame(maxWidth: primary ? .infinity : nil)
             .background(
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: 12)
                     .fill(configuration.isPressed
                           ? (primary ? accent.opacity(0.75) : accent.opacity(0.4))
                           : (primary ? accent : Holo.panelRaised)))
@@ -224,8 +284,8 @@ struct HoloSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title.uppercased())
-                .font(Holo.medium(14))
+            Text(title)
+                .font(Holo.medium(16))
                 .kerning(0.6)
                 .foregroundColor(accent)
                 .padding(.leading, 20)
@@ -239,44 +299,13 @@ struct HoloSection: View {
     }
 }
 
-// MARK: - Boot animation
-
-/// The launcher's intro, ported from the Android app's BootScreen: the wordmark in Roboto Light, dim, with a
-/// band of the accent sweeping across it — Ice Cream Sandwich's logo sweep — about 1.5 s, a tap skips it.
-struct HoloBootScreen: View {
-    let accent: Color
-    let onFinished: () -> Void
-
-    @State private var band: CGFloat = -150
-    @State private var finished = false
-
+/// Use a template symbol so iOS never substitutes a blue emoji for the play triangle.
+struct PlayLabel: View {
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            ZStack {
-                Text("RetroBug")
-                    .font(Holo.light(56))
-                    .foregroundColor(Color(rgb: 0x4A4A4A))
-                LinearGradient(colors: [accent.opacity(0), accent, .white, accent, accent.opacity(0)],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 150, height: 72)
-                    .offset(x: band)
-                    .frame(width: 340, height: 80)
-                    .mask(Text("RetroBug").font(Holo.light(56)).foregroundColor(.black))
-            }
+        HStack(spacing: 6) {
+            Image(systemName: "play.fill").imageScale(.small).accessibilityHidden(true)
+            Text("Play")
         }
-        .contentShape(Rectangle())
-        .onTapGesture { finish() }
-        .onAppear {
-            withAnimation(.linear(duration: 1.5)) { band = 360 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { finish() }
-        }
-    }
-
-    private func finish() {
-        guard !finished else { return }
-        finished = true
-        onFinished()
     }
 }
 
@@ -291,7 +320,7 @@ struct HoloToast: View {
             .foregroundColor(Holo.text)
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 2).fill(Holo.panelRaised))
+            .background(RoundedRectangle(cornerRadius: 12).fill(Holo.panelRaised))
             .shadow(color: .black.opacity(0.6), radius: 6, y: 3)
             .padding(.bottom, 28)
     }
@@ -377,7 +406,20 @@ final class IconStore: ObservableObject {
             var image: UIImage?
             if let bytes = bytes {
                 defer { rb_ios_free_bytes(UnsafeMutableRawPointer(bytes)) }
-                if length > 0 { image = UIImage(data: Data(bytes: bytes, count: Int(length))) }
+                if length > 0 {
+                    let data = Data(bytes: bytes, count: Int(length))
+                    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+                       let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                           kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceThumbnailMaxPixelSize: 256,
+                           kCGImageSourceShouldCacheImmediately: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true
+                       ] as CFDictionary) {
+                        image = UIImage(cgImage: thumb)
+                    } else {
+                        image = UIImage(data: data)
+                    }
+                }
             }
             DispatchQueue.main.async {
                 guard let self = self, self.requests[key] == request else { return }

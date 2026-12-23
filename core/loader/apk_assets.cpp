@@ -28,7 +28,7 @@ std::unique_ptr<ApkArchive> ApkArchive::OpenMemory(std::vector<std::uint8_t> byt
 std::unique_ptr<ApkFile> ApkArchive::OpenFile(const std::string& name, std::string* why) {
   auto bytes = zip_->Read(name, why);
   if (!bytes) return nullptr;
-  return std::unique_ptr<ApkFile>(new ApkFile(std::move(*bytes)));
+  return std::unique_ptr<ApkFile>(new ApkFile(std::move(*bytes), zip_->StoredOffset(name)));
 }
 
 std::int64_t ApkFile::Read(void* dst, std::int64_t n) {
@@ -58,6 +58,7 @@ std::int64_t ApkFile::Seek(std::int64_t off, int whence) {
     case 2: base = static_cast<std::int64_t>(bytes_.size()); break; // SEEK_END
     default: return -1;
   }
+  if (off > INT64_MAX - base) return -1;
   const std::int64_t next = base + off;
   if (next < 0) return -1;
   pos_ = next;

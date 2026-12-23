@@ -64,6 +64,8 @@ final class ShimPlan {
     static final String STRICT_NETWORK = "strict-network";
     static final String FILE_URI = "file-uri";
     static final String PERMISSIONS = "permissions";
+    static final String RECEIVERS = "receivers";
+    static final String DEVICE_IDS = "device-ids";
 
     final int originalTarget;
     final int newTarget;
@@ -88,6 +90,8 @@ final class ShimPlan {
             if (originalTarget < 11 && newTarget >= 11) s.add(STRICT_NETWORK);
             if (originalTarget < 24 && newTarget >= 24) s.add(FILE_URI);
             if (originalTarget < 23 && newTarget >= 23) s.add(PERMISSIONS);
+            if (originalTarget < 34 && newTarget >= 34) s.add(RECEIVERS);
+            if (originalTarget < 29 && newTarget >= 29) s.add(DEVICE_IDS);
         }
         return new ShimPlan(originalTarget, newTarget, s);
     }

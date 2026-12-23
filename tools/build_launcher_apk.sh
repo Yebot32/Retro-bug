@@ -218,12 +218,11 @@ if [ -d "$SRC/res" ]; then
 else
   echo "note: no $SRC/res, building without an icon" >&2
 fi
-# Version: one place, and a monotonic default. `RB_VERSION_CODE` / `RB_VERSION_NAME` override both (CI does), else the
-# commit count is the code and `0.1.<count>` the name. Before this, every build was versionCode 1 / versionName 1, so
-# Android could not tell two builds apart and the launcher's own "Update available" logic had nothing to compare.
-VERSION_CODE="${RB_VERSION_CODE:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
-DEFAULT_VERSION="0.1.$VERSION_CODE"
-if [ "${RB_RELEASE:-0}" = "1" ]; then DEFAULT_VERSION="0.1.2"; fi
+# Keep the public version separate from the install counter, even for local builds.
+# The default must upgrade existing compatibility builds (including code 622).
+VERSION_CODE=717
+VERSION_CODE="${RB_VERSION_CODE:-$VERSION_CODE}"
+DEFAULT_VERSION="0.1.4"
 VERSION_NAME="${RB_VERSION_NAME:-$DEFAULT_VERSION}"
 # Dev builds are debuggable, which is what lets the `-e` diagnostic paths run (LauncherActivity gates them on
 # FLAG_DEBUGGABLE). `RB_RELEASE=1` drops both the flag and the diagnostics: that is the build to hand to someone.

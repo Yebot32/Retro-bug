@@ -20,7 +20,11 @@ namespace rb::loader {
 
 class ApkFile {
  public:
+  // The archive bytes are immutable for the lifetime of this handle, independent of its cursor.
+  [[nodiscard]] std::span<const std::uint8_t> Bytes() const { return bytes_; }
   [[nodiscard]] std::int64_t Length() const { return static_cast<std::int64_t>(bytes_.size()); }
+  /// Where the entry lies in the APK when it is stored there uncompressed: what a descriptor to it needs.
+  [[nodiscard]] std::optional<std::uint64_t> StoredOffset() const { return stored_offset_; }
   [[nodiscard]] std::int64_t Position() const {
     std::lock_guard<std::mutex> lk(mu_);
     return pos_;
@@ -35,8 +39,10 @@ class ApkFile {
 
  private:
   friend class ApkArchive;
-  explicit ApkFile(std::vector<std::uint8_t> bytes) : bytes_(std::move(bytes)) {}
+  ApkFile(std::vector<std::uint8_t> bytes, std::optional<std::uint64_t> stored_offset)
+      : bytes_(std::move(bytes)), stored_offset_(stored_offset) {}
   std::vector<std::uint8_t> bytes_;
+  std::optional<std::uint64_t> stored_offset_;
   /// The cursor is per handle in bionic, and a title that shares one handle across loader threads still
   /// expects each Read/Seek to be a whole operation: Blocky reads its 31 MB archive from several guest
   /// threads, and an unsynchronised cursor let one thread read at another s position.

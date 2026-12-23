@@ -275,6 +275,28 @@ void mprotect_inside_the_window_is_granted_and_recorded_as_not_enforced() {
             "a grant that had really applied PROT_READ would refuse this write");
 }
 
+/// A cheat menu or hooking library patches the game's code in place: it asks for write on an r-x page, stores,
+/// and flushes the cache. Saying yes without granting the write turns its first store into a fault.
+void mprotect_adding_write_to_a_code_page_really_makes_it_writable() {
+  auto window = Window();
+  if (!window) return;
+  std::string err;
+  CHECK_CTX(window->Map(0x2000, mem::kGuestPage, mem::kRead | mem::kExec, &err), err);
+  const std::uint32_t patch = 0xe12fff1eu;
+  CHECK_CTX(!window->Write(0x2000, &patch, sizeof patch), "an r-x page takes no write before the call");
+
+  sc::Monitor m;
+  m.set_memory(window.get());
+  exec::MachineState s = State(sc::nr::kMprotect);
+  s.r[0] = 0x2000;
+  s.r[1] = mem::kGuestPage;
+  s.r[2] = mem::kRead | mem::kWrite | mem::kExec;
+  const sc::Outcome o = m.Handle(s, 0);
+  CHECK_CTX(o.r0 == 0, std::to_string(o.r0));
+  CHECK_CTX(window->Write(0x2000, &patch, sizeof patch), o.detail);
+  CHECK_CTX((window->ProtAt(0x2000) & mem::kExec) != 0, "the page stays executable");
+}
+
 void mprotect_outside_the_window_is_refused_with_the_range_and_enomem() {
   auto window = Window();
   if (!window) return;
@@ -455,6 +477,20 @@ void mmap2_serves_real_anonymous_pages() {
   CHECK_CTX(at != 0 && (at & 0xfffu) == 0, "returned " + std::to_string(at));
   CHECK_CTX(window->IsMapped(at) && window->IsMapped(at + 0x1000),
             "the mapping is not in the model's page table");
+  {
+    // Keep a guard immediately after the Android uname buffer, even on Darwin.
+    auto query = State(sc::nr::kUname);
+    query.r[0] = at + 0x400;
+    char bytes[391]{};
+    bytes[389] = bytes[390] = 'X';
+    CHECK(window->Write(query.r[0], bytes, sizeof bytes));
+    const auto result = m.Handle(query, 0);
+    CHECK(result.verdict == sc::Verdict::kEmulated && result.r0 == 0);
+    CHECK(window->Read(at + 0x400, bytes, sizeof bytes));
+    CHECK(std::string(bytes, 5) == "Linux");
+    CHECK(std::string(bytes + 4 * 65, 6) == "armv7l");
+    CHECK(bytes[389] == 0 && bytes[390] == 'X');
+  }
   const std::uint32_t magic = 0x51ab'1e00u;
   CHECK_CTX(window->Write(at + 0x40, &magic, 4), "the served mapping is not writable");
   std::uint32_t back = 0;
@@ -1092,6 +1128,7 @@ int main() {
   tls_travels_on_the_state_field();
   cacheflush_reaches_the_tier_that_owns_the_cache();
   mprotect_inside_the_window_is_granted_and_recorded_as_not_enforced();
+  mprotect_adding_write_to_a_code_page_really_makes_it_writable();
   mprotect_outside_the_window_is_refused_with_the_range_and_enomem();
   mprotect_over_a_hole_in_the_window_names_the_unmapped_page();
   guest_numbers_are_not_host_numbers();

@@ -22,7 +22,7 @@ namespace Dynarmic::A32 {
 IR::Block TranslateArm(LocationDescriptor descriptor, TranslateCallbacks* tcb, const TranslationOptions& options) {
     const bool single_step = descriptor.SingleStepping();
 
-    IR::Block block{descriptor};
+    IR::Block block{descriptor, options.compact_blocks};
     TranslatorVisitor visitor{block, descriptor, options};
 
     bool should_continue = true;

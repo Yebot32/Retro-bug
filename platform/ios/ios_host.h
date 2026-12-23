@@ -125,6 +125,7 @@ class IosHost {
   void EmitLog(int priority, const std::string& tag, const std::string& text);
   bool FirstRefusal(const std::string& name);
   std::unique_ptr<rb::loader::ApkArchive> archive_;
+  std::string apk_path_;
   int asset_manager_marker_ = 0;
   std::array<int, 2> unity_window_size_{};
   /// Assets are opened and closed by several guest threads at once. Ownership is shared so that a close
@@ -133,6 +134,8 @@ class IosHost {
   /// the map, not the reads: an in-flight read holds its own reference.
   mutable std::mutex assets_mu_;
   std::map<const rb::loader::ApkFile*, std::shared_ptr<rb::loader::ApkFile>> assets_;
+  struct AssetBuffer { std::uint32_t address, size; };
+  std::map<const rb::loader::ApkFile*, AssetBuffer> asset_buffers_;  // guarded by assets_mu_
   std::shared_ptr<rb::loader::ApkFile> FindAsset(void* host) const;
   /// Data imports (the OpenSL ES interface IDs): their guest address is a cell holding a value, not a
   /// host slot — the guest loads the value rather than calling it.
@@ -140,6 +143,7 @@ class IosHost {
   bool manager_logged_ = false;
   int asset_logs_ = 0;
   struct DirState;
+  std::mutex dirs_mu_;
   std::map<std::uint32_t, std::unique_ptr<DirState>> dirs_;
 };
 

@@ -18,6 +18,8 @@ struct ApkIdentity {
   std::uint32_t round_icon = 0;
   std::uint32_t target_sdk = 0;
   std::uint32_t gl_es_version = 0;
+  /// android:screenOrientation of the launcher activity, -1 when it names none.
+  std::int32_t screen_orientation = -1;
   std::map<std::u16string, std::variant<bool, std::int32_t, std::u16string>> metadata;
 };
 

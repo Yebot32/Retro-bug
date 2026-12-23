@@ -36,6 +36,14 @@ on:
       - '*.txt'
   workflow_dispatch:
     inputs:
+      intel_checks:
+        description: Use Intel macOS for host tests and iOS cross-compilation when ARM runners are busy
+        type: boolean
+        default: false
+      skip_ipa:
+        description: Run host tests and the iOS compile check without packaging an IPA
+        type: boolean
+        default: false
       aot_profile_ref:
         description: >-
           Optional git ref (branch/tag) carrying a per-game AOT profile directory. The IPA job checks it
@@ -48,7 +56,7 @@ on:
         default: "aot/kitkat"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.skip_ipa && 'checks' || 'build' }}
   cancel-in-progress: true
 
 jobs:
@@ -67,7 +75,7 @@ jobs:
       - name: Build and run the host lanes
         run: |
           set -euo pipefail
-          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_guest_memory_tests rb_thunk_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
+          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_guest_memory_tests rb_thunk_tests rb_gles_compat_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
           ./build/host/core/tests/rb_platform_tests
           ./build/host/core/tests/rb_zip_tests
           ./build/host/core/tests/rb_apk_assets_tests
@@ -76,6 +84,7 @@ jobs:
           ./build/host/core/tests/rb_dlgl_bootstrap_tests
           ./build/host/core/tests/rb_guest_memory_tests
           ./build/host/core/tests/rb_thunk_tests
+          ./build/host/core/tests/rb_gles_compat_tests
           ./build/host/core/tests/rb_interp_neon_tests
           # The code-map reader: the corpus half skips on a runner that has no game bytes, but the
           # synthetic refusals and the trace merge still run, so a regression fails the lane.
@@ -88,9 +97,9 @@ jobs:
         run: bash tools/check_layering.sh
 
   darwin-host:
-    name: macOS host — platform seam + boot compile + layering
+    name: macOS host — platform seam + layering
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,7 +111,7 @@ jobs:
       - name: Build and run the platform seam test
         run: |
           set -euo pipefail
-          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_host_boot_tests rb_guest_memory_tests rb_thunk_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
+          cmake --build build/host --target rb_platform_tests rb_zip_tests rb_apk_assets_tests rb_table_java_tests rb_silent_sles_tests rb_dlgl_bootstrap_tests rb_guest_memory_tests rb_thunk_tests rb_gles_compat_tests rb_interp_neon_tests rb_interp_bench rb_aotgen_tests rb_sha256_tests -j 4
           ./build/host/core/tests/rb_platform_tests
           ./build/host/core/tests/rb_zip_tests
           ./build/host/core/tests/rb_apk_assets_tests
@@ -111,6 +120,7 @@ jobs:
           ./build/host/core/tests/rb_dlgl_bootstrap_tests
           ./build/host/core/tests/rb_guest_memory_tests
           ./build/host/core/tests/rb_thunk_tests
+          ./build/host/core/tests/rb_gles_compat_tests
           ./build/host/core/tests/rb_interp_neon_tests
           # The code-map reader: the corpus half skips on a runner that has no game bytes, but the
           # synthetic refusals and the trace merge still run, so a regression fails the lane.
@@ -118,10 +128,13 @@ jobs:
           # Informational: prints the Tier I rate and always exits 0 on a correct result.
           ./build/host/core/tests/rb_sha256_tests
           ./build/host/core/tests/rb_interp_bench
-          # The boot lane needs the tablet's libc and the gate's fixtures, which a CI runner does not have:
-          # it reports "skipped" and exits 0. Building it here is the point — the shared boot compiles for
-          # Darwin and links the same core the Android app does.
-          ./build/host/core/tests/rb_host_boot_tests
+          # CMake only defines the guest boot test when the arm64 inbound trampolines exist.
+          if [[ "$(uname -m)" == arm64 ]]; then
+            cmake --build build/host --target rb_host_boot_tests -j 4
+            ./build/host/core/tests/rb_host_boot_tests
+          else
+            echo "Skipping ARM-only guest boot test on Intel. The iOS job cross-compiles rb_host."
+          fi
 
       - name: Layering gate
         run: bash tools/check_layering.sh
@@ -129,7 +142,7 @@ jobs:
   ios-compile:
     name: iOS — the same core compiles for arm64
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_checks && 'macos-26-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -150,7 +163,7 @@ jobs:
 
   ios-ipa:
     name: iOS — unsigned IPA
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.skip_ipa
     # Use the runner that produced the v0.1.1 IPA.
     runs-on: macos-26-intel
     steps:
@@ -159,7 +172,14 @@ jobs:
           submodules: recursive
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          # Homebrew builds from source on Intel runners. Use the universal release.
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          test -x ./xcodegen/bin/xcodegen
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       # Configures and builds the engine archive, generates the Xcode project and packages Payload/*.app.
       # Signing is off: the artifact is for AltStore/SideStore/a personal team to sign.

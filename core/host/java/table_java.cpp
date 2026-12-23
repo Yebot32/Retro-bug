@@ -352,6 +352,27 @@ void TableJava::DeleteGlobalRef(Ref r) { DeleteLocalRef(r); }
 TableJava::Ref TableJava::NewWeakGlobalRef(Ref r) { return NewGlobalRef(r); }
 void TableJava::DeleteWeakGlobalRef(Ref r) { DeleteLocalRef(r); }
 
+TableJava::Id TableJava::ResolveReflectedMethod(Ref cls, const std::string& name, const std::string& sig,
+                                                bool is_static) {
+  if (sig.ends_with(")Ljava/lang/Object;")) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const int start = Obj(cls);
+    if (const auto exact = FindMethodLocked(start, name, sig, is_static)) return exact;
+    const auto params = sig.substr(0, sig.find(')') + 1);
+    for (int c = start; c != 0;) {
+      for (std::size_t i = 1; i < methods_.size(); ++i) {
+        const Method& m = methods_[i];
+        if (m.cls != c || m.name != name || m.is_static != is_static || !m.sig.starts_with(params)) continue;
+        const char result = m.sig[params.size()];
+        if (result == 'L' || result == '[') return static_cast<Id>(i);
+      }
+      const Class* k = ClassOfObj(c);
+      c = k ? k->super : 0;
+    }
+  }
+  return GetMethodID(cls, name, sig, is_static);
+}
+
 TableJava::Id TableJava::GetMethodID(Ref cls, const std::string& name, const std::string& sig, bool is_static) {
   std::lock_guard<std::mutex> lk(mu_);
   const int c = Obj(cls);
@@ -365,6 +386,27 @@ TableJava::Id TableJava::GetMethodID(Ref cls, const std::string& name, const std
     ThrowLocked("java/lang/NoSuchMethodError", name + sig);
   }
   return static_cast<Id>(m);
+}
+
+TableJava::Id TableJava::ResolveReflectedField(Ref cls, const std::string& name, const std::string& sig,
+                                               bool is_static) {
+  // Unity asks by name first, then reads the descriptor from the reflected field.
+  if (sig.empty() || sig == "Ljava/lang/Object;") {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (int c = Obj(cls); c != 0;) {
+      Id match = 0;
+      for (std::size_t i = 1; i < fields_.size(); ++i) {
+        const Field& f = fields_[i];
+        if (f.cls != c || f.name != name || f.is_static != is_static) continue;
+        if (sig.empty() || f.sig == sig) return kFieldIdBase + i;
+        if (f.sig.starts_with('L') || f.sig.starts_with('[')) match = kFieldIdBase + i;
+      }
+      if (match) return match;
+      const Class* k = ClassOfObj(c);
+      c = k ? k->super : 0;
+    }
+  }
+  return GetFieldID(cls, name, sig, is_static);
 }
 
 TableJava::Id TableJava::GetFieldID(Ref cls, const std::string& name, const std::string& sig, bool is_static) {
@@ -644,7 +686,12 @@ std::int32_t TableJava::UnregisterNatives(Ref cls) {
 
 TableJava::Ref TableJava::ToReflected(Ref /*cls*/, Id id, bool is_field, bool /*is_static*/) {
   std::lock_guard<std::mutex> lk(mu_);
-  const int o = NewObjectLocked(ClassNamed(is_field ? "java/lang/reflect/Field" : "java/lang/reflect/Method"));
+  const bool ctor = !is_field && id < methods_.size() && methods_[id].name == "<init>";
+  const int o = NewObjectLocked(ClassNamed(is_field ? "java/lang/reflect/Field" :
+                                          ctor ? "java/lang/reflect/Constructor" : "java/lang/reflect/Method"));
+  if (is_field && id > kFieldIdBase && id - kFieldIdBase < fields_.size()) {
+    objects_[o].fields["declaringClass"] = fields_[id - kFieldIdBase].cls;
+  }
   objects_[o].member = id;
   objects_[o].member_is_field = is_field;
   return MakeRefLocked(o);

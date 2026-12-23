@@ -71,7 +71,7 @@ endif()
 
 # rb::exec: the tier seam. Its census walks the graph rb::isa produces, and its Tier I interpreter runs
 # on that same IR, so it depends on C01 either way.
-add_library(rb_exec STATIC exec/census.cpp exec/interp.cpp exec/jit.cpp exec/aot.cpp exec/trace.cpp)
+add_library(rb_exec STATIC exec/block_history.cpp exec/census.cpp exec/interp.cpp exec/jit.cpp exec/aot.cpp exec/trace.cpp)
 target_compile_features(rb_exec PUBLIC cxx_std_20)
 target_link_libraries(rb_exec PUBLIC rb_isa rb_mem)
 
@@ -144,7 +144,7 @@ target_link_libraries(rb_profile PUBLIC rb_diag)
 # rb::gfx (S1): the import→signature table for GLES/EGL/libandroid entry points. It is data — which host
 # answers a name (a device driver on Android, the EAGL adapter on iOS) is the platform's — and both platforms'
 # host-slot layers resolve through it, so a title's imports are the same list on both.
-add_library(rb_gfx STATIC gfx/thunk_table.cpp)
+add_library(rb_gfx STATIC gfx/thunk_table.cpp gfx/pvrtc.cpp)
 target_compile_features(rb_gfx PUBLIC cxx_std_20)
 target_include_directories(rb_gfx PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"

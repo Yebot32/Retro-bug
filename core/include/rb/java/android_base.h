@@ -13,10 +13,13 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "rb/java/table_java.h"
 
 namespace rb::java {
+
+std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes);
 
 /// What the base profile needs to know about the device the app is running on.
 struct AndroidEnv {

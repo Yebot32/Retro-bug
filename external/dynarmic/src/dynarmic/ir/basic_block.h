@@ -42,7 +42,7 @@ public:
     using reverse_iterator = InstructionList::reverse_iterator;
     using const_reverse_iterator = InstructionList::const_reverse_iterator;
 
-    explicit Block(const LocationDescriptor& location);
+    explicit Block(const LocationDescriptor& location, bool compact = false);
     ~Block();
 
     Block(const Block&) = delete;

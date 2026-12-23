@@ -21,8 +21,10 @@ struct GameView: View {
             let width = geometry.size.width
             let height = geometry.size.height
             let gameWidth = portrait && width > height ? height * height / width : width
+            let overrideScale = UserDefaults.standard.double(forKey: "scale." + apk.lastPathComponent)
             GameSurface(apk: apk, lib: lib, performanceOverlay: performanceOverlay,
-                        renderScale: renderScale, runtimeJit: runtimeJit)
+                        renderScale: overrideScale > 0 ? overrideScale : renderScale, runtimeJit: runtimeJit,
+                        portrait: portrait)
                 .frame(width: gameWidth, height: height)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
@@ -41,6 +43,8 @@ struct GameView: View {
         .ignoresSafeArea()
         .accessibilityAction(.escape) { dismiss() }
         .statusBarHidden(true)
+        .onAppear { if portrait { Orientation.use(portrait: true) } }
+        .onDisappear { if portrait { Orientation.use(portrait: false) } }
     }
 }
 
@@ -50,10 +54,11 @@ private struct GameSurface: UIViewRepresentable {
     let performanceOverlay: Bool
     let renderScale: Double
     let runtimeJit: Bool
+    let portrait: Bool
 
     func makeUIView(context: Context) -> GameUIView {
         GameUIView(apk: apk, lib: lib, performanceOverlay: performanceOverlay,
-                   renderScale: renderScale, runtimeJit: runtimeJit)
+                   renderScale: renderScale, runtimeJit: runtimeJit, portrait: portrait)
     }
 
     func updateUIView(_ uiView: GameUIView, context: Context) {}
@@ -68,22 +73,29 @@ final class GameUIView: UIView {
     private let lib: String
     private let performanceOverlay: Bool
     private let runtimeJit: Bool
+    private let portrait: Bool
+    private let openedAt = CACurrentMediaTime()
+    private var turnRequests = 0
     private var session: OpaquePointer?
     private var started = false
     private var lastSize = CGSize.zero
 
     private let errorLabel = UILabel()
     private let bootLabel = UILabel()
+    private var beganLoading = CACurrentMediaTime()
     private let performanceLabel = UILabel()
     private var timer: Timer?
     private var lastFrameSample: (frames: Int32, time: TimeInterval)?
 
     private var touchIds: [ObjectIdentifier: Int32] = [:]
     private var nextTouch: Int32 = 0
+    private var pad: PadControls?
+    private var padIds: [PadControls.Finger: Int32] = [:]
 
     override class var layerClass: AnyClass { CAEAGLLayer.self }
 
-    init(apk: URL, lib: String, performanceOverlay: Bool, renderScale: Double, runtimeJit: Bool) {
+    init(apk: URL, lib: String, performanceOverlay: Bool, renderScale: Double, runtimeJit: Bool, portrait: Bool) {
+        self.portrait = portrait
         self.apk = apk
         self.lib = lib
         self.performanceOverlay = performanceOverlay
@@ -109,11 +121,17 @@ final class GameUIView: UIView {
             label.layer.shadowRadius = 3
             addSubview(label)
         }
-        bootLabel.text = "STARTING…"
+        bootLabel.text = "Opening " + apk.deletingPathExtension().lastPathComponent + "…"
+        bootLabel.textAlignment = .center
+        errorLabel.font = UIFont(name: "Roboto-Regular", size: 16) ?? .systemFont(ofSize: 16)
+        errorLabel.textAlignment = .center
         bootLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        bootLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        bootLabel.textColor = UIColor(red: 1, green: 0.96, blue: 0.87, alpha: 1)
         NSLayoutConstraint.activate([
-            errorLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            bootLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.9),
+            errorLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            errorLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            errorLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
             errorLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
             errorLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             bootLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -131,6 +149,7 @@ final class GameUIView: UIView {
             ])
         }
         boot()
+        pad = PadControls(view: self) { [weak self] kind, finger, point in self?.padTouch(kind, finger, point) }
         // The render thread stops drawing and calls the game's nativeOnPause/Resume itself; this only
         // flips a flag, so a backgrounding app never blocks on the guest.
         NotificationCenter.default.addObserver(
@@ -187,7 +206,8 @@ final class GameUIView: UIView {
         guard let created else {
             let text = String(cString: err)
             AppLog.write("game: create FAILED: \(text)")
-            errorLabel.text = text
+            bootLabel.isHidden = true
+            errorLabel.text = failureMessage(text)
             return
         }
         AppLog.write("game: session created")
@@ -196,6 +216,27 @@ final class GameUIView: UIView {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.refreshStatus()
         }
+    }
+
+    // Keep raw diagnostics in the log. The overlay has room for a reason and a way back.
+    private func failureMessage(_ text: String) -> String {
+        let reason: String
+        if text.contains("no bootstrap for") {
+            reason = "RetroBug for iOS doesn’t support this game’s engine yet."
+        } else if text.contains("no Tier I semantics") {
+            reason = "This game uses an ARM instruction the interpreter doesn’t support yet."
+        } else if text.contains("did not register UnityPlayer") {
+            reason = "This version of Unity uses a graphics interface RetroBug doesn’t support yet."
+        } else if text.contains("not a method or field ID") || text.contains("GetObjectClass: null") {
+            reason = "An Android service this game needs is missing on iOS."
+        } else if text.contains("guest memory") {
+            reason = "The game stopped after a memory access error."
+        } else if text.contains("exit_group") {
+            reason = "The game exited unexpectedly."
+        } else {
+            reason = String(text.prefix(190))
+        }
+        return reason + "\n\nReturn to the library and hold the game to share its log."
     }
 
     private var lastError = ""
@@ -208,11 +249,20 @@ final class GameUIView: UIView {
         if !text.isEmpty && text != lastError {
             lastError = text
             AppLog.write("game: error: \(text)")
-            errorLabel.text = text
             bootLabel.isHidden = true
+            errorLabel.text = failureMessage(text)
         }
         let frames = rb_ios_frame_count(s)
         bootLabel.isHidden = frames > 0 || !(errorLabel.text ?? "").isEmpty
+        if !bootLabel.isHidden {
+            let elapsed = Int(CACurrentMediaTime() - beganLoading)
+            let mode = rb_ios_session_engine(s)
+            let label = mode == 2 ? "JIT" : mode == 1 ? "AOT" : "Loading"
+            let time = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+            let name = apk.deletingPathExtension().lastPathComponent
+            bootLabel.text = "\(name)\n\n\(label)  ·  \(time)\nWaiting for the first frame" +
+                (elapsed >= 8 ? "\n\nSwipe from the left edge to return to your library." : "")
+        }
         if performanceOverlay && frames > 0 {
             let time = CACurrentMediaTime()
             if let previous = lastFrameSample, frames >= previous.frames, time > previous.time {
@@ -228,13 +278,25 @@ final class GameUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let s = session, bounds.width > 1, bounds.height > 1 else { return }
-        if started && lastSize == bounds.size { return }
-        lastSize = bounds.size
-        lastFrameSample = nil
-        if started {
-            rb_ios_stop(s)
-            started = false
+        // The engine cannot be restarted inside a running app, so a later size change only rescales the picture.
+        if started { return }
+        // A portrait game starts once the screen has finished turning. If the system refuses to turn, it
+        // starts anyway, narrowed, after five seconds.
+        if portrait && CACurrentMediaTime() - openedAt < 5 {
+            let full = window?.bounds.size ?? .zero
+            if full.width > full.height || abs(bounds.width - full.width) > 1 {
+                // The first request can arrive before this screen is allowed to turn, so it is asked again.
+                // A request made while the screen is still opening can be accepted and then dropped, and
+                // repeating it changes nothing. Asking for landscape in between makes the next one count.
+                turnRequests += 1
+                Orientation.use(portrait: turnRequests % 5 != 0)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
+                return
+            }
         }
+        lastSize = bounds.size
+        beganLoading = CACurrentMediaTime()
+        lastFrameSample = nil
         let scale = contentScaleFactor
         let w = Int32(bounds.width * scale)
         let h = Int32(bounds.height * scale)
@@ -258,7 +320,8 @@ final class GameUIView: UIView {
         } else {
             let text = String(cString: err)
             AppLog.write("game: start FAILED: \(text)")
-            errorLabel.text = text
+            bootLabel.isHidden = true
+            errorLabel.text = failureMessage(text)
         }
     }
 
@@ -268,6 +331,8 @@ final class GameUIView: UIView {
     }
 
     func endSession() {
+        pad?.stop()
+        pad = nil
         guard let s = session else { return }
         session = nil
         timer?.invalidate()
@@ -307,11 +372,27 @@ final class GameUIView: UIView {
     }
 
     private func send(_ kind: Int32, _ touch: UITouch) {
-        guard let s = session, let id = touchIds[ObjectIdentifier(touch)] else { return }
-        let point = touch.location(in: self)
+        guard let id = touchIds[ObjectIdentifier(touch)] else { return }
+        send(kind, id, touch.location(in: self))
+    }
+
+    // A controller's fingers share the touch ids with real ones.
+    private func padTouch(_ kind: Int32, _ finger: PadControls.Finger, _ point: CGPoint) {
+        if kind == 0 {
+            padIds[finger] = nextTouch
+            nextTouch += 1
+        }
+        guard let id = padIds[finger] else { return }
+        send(kind, id, point)
+    }
+
+    private func send(_ kind: Int32, _ id: Int32, _ point: CGPoint) {
+        guard let s = session else { return }
         let scale = Float(contentScaleFactor)
-        let x = Float(point.x) * scale
-        let y = Float(point.y) * scale
+        // Touches are in the size the game started at, which a later turn of the screen does not change.
+        let fit = started && bounds.width > 0 ? Float(lastSize.width / bounds.width) : 1
+        let x = Float(point.x) * fit * scale
+        let y = Float(point.y) * fit * scale
         switch kind {
         case 0: rb_ios_touch_begin(s, id, x, y)
         case 1: rb_ios_touch_move(s, id, x, y)

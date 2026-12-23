@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -524,6 +525,29 @@ constexpr std::size_t kPatchWindow = 22;  ///< both probes are this long, and th
 constexpr std::int32_t kPatchA_want = 1008;
 constexpr std::int32_t kPatchB_want = 42;
 constexpr std::int32_t kPatchBoth_want = 42;  ///< (7,3) takes the *other* leg, so the two agree
+
+void indirect_dispatch_observes_invalidation() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  constexpr exec::GuestAddr base = 0x00700000;
+  std::string err;
+  CHECK_CTX(rig.mem->Map(base, mem::kGuestPage, kRead | kWrite | kExec, &err), err);
+  // Thumb bx r2, nop, movs r0, #5, bx lr. Enter through the indirect branch on every run.
+  constexpr std::uint16_t code[] = {0x4710, 0xbf00, 0x2005, 0x4770};
+  CHECK_CTX(rig.mem->Write(base, code, sizeof(code)), "write indirect jump");
+  const auto run = [&](std::uint32_t want) {
+    auto state = EntryState(base, base + 5, 0, true);
+    const auto result = rig.jit->Run(state, 1000);
+    CHECK_CTX(result.reason == exec::StopReason::Returned && state.r[0] == want, Describe("jump", result, state));
+  };
+  run(5);
+  run(5);
+  constexpr std::uint16_t replacement = 0x2009;
+  CHECK_CTX(rig.mem->Write(base + 4, &replacement, 2), "replace target");
+  rig.jit->Invalidate(base + 4, base + 6);
+  run(9);
+  run(9);
+}
 
 void invalidation_reaches_the_compiled_code() {
   Rig rig = build();
@@ -3062,6 +3086,71 @@ void the_dsp_multiplies_publish_q_on_both_tiers() {
                oi.r[0], oi.cpsr, oj.r[0], oj.cpsr, ei.r[0], ej.r[0]);
 }
 
+// Optional device timing probe. Keep timings out of the correctness assertions.
+int neon_benchmark() {
+  Rig rig = build();
+  if (!rig.ok) return 1;
+  constexpr exec::GuestAddr page = 0x00706000u;
+  std::string err;
+  // Two independent vectors each add 1, multiply by 1 and subtract 1. Loop on r0.
+  constexpr std::uint16_t sequence[] = {
+      0xef00, 0x0d42, 0xff00, 0x0d54, 0xef06, 0x6d42, 0xff06, 0x6d54,
+      0xef20, 0x0d42, 0xef26, 0x6d42, 0x3801, 0xd1f1, 0x4770};
+  if (!rig.mem->Map(page, mem::kGuestPage, kRead | kWrite | kExec, &err) ||
+      !rig.mem->Write(page, sequence, sizeof(sequence))) return 2;
+  for (int i = 0; i < 13; ++i) {
+    auto state = EntryState(page, 0, 0, true);
+    state.r[0] = 500000;
+    state.d[2] = state.d[4] = 0x3f800000;
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = rig.jit->Run(state, 5000000);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    if (result.reason != exec::StopReason::Returned || state.r[0] || state.d[0] || state.d[6]) return 3;
+    if (i >= 2) std::printf("NEON loop %.3f ms\n", std::chrono::duration<double, std::milli>(elapsed).count());
+  }
+  return 0;
+}
+
+// Standard NEON rounding must not leak into a following scalar VFP operation or linked block.
+void neon_restores_scalar_rounding() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  constexpr exec::GuestAddr page = 0x00706000u;
+  std::string err;
+  CHECK_CTX(rig.mem->Map(page, mem::kGuestPage, kRead | kWrite | kExec, &err), err);
+  // vadd.f32 q0,q0,q1 ; vmul.f32 q0,q0,q1 ; vadd.f32 s8,s10,s12 ; bx lr
+  constexpr std::uint16_t code[] = {0xef00, 0x0d42, 0xff00, 0x0d52, 0xee35, 0x4a06, 0x4770};
+  CHECK_CTX(rig.mem->Write(page, code, sizeof(code)), "write mixed NEON and VFP");
+  for (const auto rounding : {0u, 0x00400000u, 0x00800000u}) {
+    auto state = EntryState(page, 0, 0, true);
+    state.fpscr = rounding;
+    state.d[0] = state.d[6] = 0x33800000; // half an ulp at 1.0f
+    state.d[2] = state.d[5] = 0x3f800000;
+    const auto result = rig.jit->Run(state, 1000);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK_CTX(state.d[0] == 0x3f800000, "NEON always rounds to nearest");
+    CHECK_CTX(state.d[4] == (rounding == 0x00400000u ? 0x3f800001u : 0x3f800000u),
+              "scalar rounding after NEON: " + Hex(state.d[4]));
+  }
+}
+
+void audio_checkpoints_expire_after_warm_execution() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  constexpr exec::GuestAddr page = 0x00706000u;
+  std::string err;
+  CHECK_CTX(rig.mem->Map(page, mem::kGuestPage, kRead | kWrite | kExec, &err), err);
+  constexpr std::uint16_t code[] = {0x3801, 0xd1fd, 0x4770}; // subs r0, #1 ; bne start ; bx lr
+  CHECK_CTX(rig.mem->Write(page, code, sizeof(code)), "write countdown loop");
+  for (unsigned n : {4u, 600000u}) {
+    auto state = EntryState(page, 0, 0, true);
+    state.r[0] = n;
+    auto result = rig.jit->Run(state, 1500000);
+    CHECK_CTX(result.reason == exec::StopReason::Returned && state.r[0] == 0, result.detail);
+    CHECK_CTX(rig.jit->recently_compiled() == (n == 4), "short audio checks only during cold execution");
+  }
+}
+
 /// The ASIMD long/wide ops (`vaddl` and family), whose translator is the arranged-widen IR Tier I had
 /// none of — the wall inside KA3D's init after 324,979 guest steps (SM-X710, 2026-10-10). Each op
 /// widens BOTH operands and adds; the two rows differ only in sign handling, because a
@@ -3183,6 +3272,7 @@ int main(int argc, char** argv) {
    * lane that lost a debugging cycle to it is the one this line is for.
    */
   setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc == 2 && std::string_view{argv[1]} == "--neon-bench") return neon_benchmark();
   if (argc > 2 && std::string_view{argv[1]} == "--interpret-probe") return interpret_probe(argv[2]);
 
   both_tiers_agree_and_match_hardware();
@@ -3190,6 +3280,7 @@ int main(int argc, char** argv) {
   declined_instructions_refuse_by_name();
   exclusive_access_rows_match_hardware_rule_and_each_other();
   packed_media_rows_agree_with_the_arm64_recipes();
+  indirect_dispatch_observes_invalidation();
   invalidation_reaches_the_compiled_code();
   the_page_table_follows_every_mapping_change();
   both_tiers_stop_at_the_same_svc();
@@ -3204,6 +3295,8 @@ int main(int argc, char** argv) {
   an_unmodelled_coprocessor_number_stops_both_tiers();
   the_thumb_acquire_byte_and_half_rows_execute_on_both_tiers();
   the_dsp_multiplies_publish_q_on_both_tiers();
+  audio_checkpoints_expire_after_warm_execution();
+  neon_restores_scalar_rounding();
   the_wide_vector_adds_widen_like_hardware();
   the_high_narrowing_vector_ops_narrow_like_hardware();
 

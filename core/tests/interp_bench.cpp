@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <vector>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -153,5 +154,41 @@ int main() {
   // steps / ms / 1000 == steps / seconds / 1e6, i.e. millions of IR steps per second.
   const double rate = ms > 0.0 ? static_cast<double>(rr.instructions_executed) / ms / 1000.0 : 0.0;
   std::printf("tier1: %u IR steps in %.1f ms (%.2f M IR-steps/s)\n", rr.instructions_executed, ms, rate);
+  // A long path through thousands of short basic blocks, repeated with
+  // live input. Exercise both a near-capacity and an over-capacity cache.
+  for (const unsigned blocks : {3600u, 6144u, 8192u}) {
+    constexpr std::uint32_t code = kCode + 0x10000;
+    constexpr unsigned passes = 16;
+    std::vector<std::uint16_t> stream;
+    for (unsigned i = 0; i < blocks; ++i) {
+      stream.push_back(0x3001);  // adds r0, #1
+      stream.push_back(i + 1 == blocks ? 0x4770 : 0xe7ff);  // bx lr or branch to next halfword
+    }
+    const auto len = mem::kGuestPage * 8;
+    if (!mem->Map(code, len, mem::kRead | mem::kWrite, &err) ||
+        !mem->Write(code, stream.data(), stream.size() * sizeof(stream[0])) ||
+        !mem->Protect(code, len, mem::kRead, &err)) return fail("stream setup", err);
+    exec::InterpExecutor runner(*mem, kReturn);
+    const auto begin = std::chrono::steady_clock::now();
+    for (unsigned pass = 0; pass < passes; ++pass) {
+      exec::MachineState input{};
+      input.mode = isa::Mode::Thumb;
+      input.pc = input.r[15] = code;
+      input.r[13] = kStackTop;
+      input.r[14] = kReturn;
+      input.r[0] = pass;
+      const auto result = runner.Run(input, kBudget);
+      if (result.reason != exec::StopReason::Returned || input.r[0] != blocks + pass)
+        return fail("stream result", result.detail);
+    }
+    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin);
+    std::printf("tier1: %u blocks x %u in %.1f ms, %zu translations, %zu cached\n",
+                blocks, passes, elapsed.count(), runner.translations(), runner.cached_blocks());
+    if (blocks == 3600 && runner.translations() != blocks) return fail("small loop evicted hot code");
+    if (runner.translations() >= passes * blocks) return fail("repeated stream had no cache hits");
+    runner.Invalidate(code, code + len);
+    if (runner.cached_blocks() != 0) return fail("stream invalidation left cached blocks");
+    if (!mem->Unmap(code, len, &err)) return fail("stream teardown", err);
+  }
   return 0;
 }

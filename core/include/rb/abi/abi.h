@@ -416,6 +416,25 @@ class AbiContext : public exec::HostDispatch {
   [[nodiscard]] std::uint64_t host_activity() const { return host_activity_.load(std::memory_order_relaxed); }
   void note_host_activity() { host_activity_.fetch_add(1, std::memory_order_relaxed); }
 
+  /// Diagnostics (v0.1.4 perf): where wall time goes. Summed over every thread, so a value can exceed the window
+  /// length when released host slots overlap. `guest_run_ns` is time inside `Executor::Run` (JIT/interpreter under
+  /// the GGL), `host_slot_ns` is time inside bound host-slot handlers (GGL held or released), `syscall_ns` is time
+  /// in syscall handling including blocking waits (GGL released for those).
+  [[nodiscard]] std::uint64_t guest_run_ns() const { return guest_run_ns_.load(std::memory_order_relaxed); }
+  void note_guest_run(std::uint64_t ns) { guest_run_ns_.fetch_add(ns, std::memory_order_relaxed); }
+  [[nodiscard]] std::uint64_t host_slot_ns() const { return host_slot_ns_.load(std::memory_order_relaxed); }
+  [[nodiscard]] std::uint64_t host_slot_calls() const { return host_slot_calls_.load(std::memory_order_relaxed); }
+  void note_host_slot(std::uint64_t ns) {
+    host_slot_ns_.fetch_add(ns, std::memory_order_relaxed);
+    host_slot_calls_.fetch_add(1, std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t syscall_ns() const { return syscall_ns_.load(std::memory_order_relaxed); }
+  [[nodiscard]] std::uint64_t syscall_calls() const { return syscall_calls_.load(std::memory_order_relaxed); }
+  void note_syscall(std::uint64_t ns) {
+    syscall_ns_.fetch_add(ns, std::memory_order_relaxed);
+    syscall_calls_.fetch_add(1, std::memory_order_relaxed);
+  }
+
  private:
   struct Slot {
     HostFn fn;
@@ -450,6 +469,11 @@ class AbiContext : public exec::HostDispatch {
   std::atomic<std::uint64_t> slices_{0};
   std::atomic<std::uint64_t> contended_slices_{0};
   std::atomic<std::uint64_t> host_activity_{0};
+  std::atomic<std::uint64_t> guest_run_ns_{0};
+  std::atomic<std::uint64_t> host_slot_ns_{0};
+  std::atomic<std::uint64_t> host_slot_calls_{0};
+  std::atomic<std::uint64_t> syscall_ns_{0};
+  std::atomic<std::uint64_t> syscall_calls_{0};
   GuestAddr slot_base_;
   GuestAddr return_address_;
   unsigned stack_bytes_;

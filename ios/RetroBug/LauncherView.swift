@@ -1,11 +1,6 @@
 // RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The launcher, as the Android app draws it: a Holo action bar (RetroBug, ADD APK, SETTINGS over the
-// accent underline), the app-drawer grid of game tiles at 128 dp, a long press opening the game's page,
-// a tap playing it. Imports go through UIKit's document picker (`asCopy`), and every step is written to
-// Documents/retrobug.log — a failure the user can send us, not a silent no-op. The folder is also visible
-// in Files (UIFileSharingEnabled): drop an APK into RetroBug › Games.
-
+// The library, in one of the three themes. Imported APKs are stored in Documents/Games for Files and USB access.
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -20,14 +15,29 @@ struct ImportedGame: Identifiable {
 struct LauncherView: View {
     private static let fileQueue = DispatchQueue(label: "com.retrobug.library", qos: .userInitiated)
     private enum ActiveSheet: String, Identifiable {
-        case importer, importerFolder, share, update
+        case importer, importerFolder, expansion, share, update
         var id: String { rawValue }
+    }
+
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var music = LibraryMusic()
+    @AppStorage("menuMusic") private var menuMusic = true
+    @State private var query = ""
+    private var audible: Bool { menuMusic && phase == .active && playing == nil && !booting }
+    private var bannerActive: Bool {
+        phase == .active && playing == nil && !booting && !showSettings && sheet == nil &&
+            !addSource && menuGame == nil && pendingDelete == nil
+    }
+    private var matches: [ImportedGame] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? games : games.filter { $0.name.localizedCaseInsensitiveContains(term) }
     }
 
     @StateObject private var holo = HoloState()
     @StateObject private var icons = IconStore()
     @State private var games: [ImportedGame] = []
     @State private var sheet: ActiveSheet?
+    @State private var expansionPackage = ""
     @State private var addSource = false
     @State private var showSettings = false
     @State private var menuGame: ImportedGame?
@@ -40,6 +50,33 @@ struct LauncherView: View {
     @State private var handledQALaunch = false
     @State private var update: ReleaseUpdate?
 
+    @State private var showingUpdate = false
+    @State private var checking = false
+    @State private var updateStatus = "Check GitHub for the latest stable release."
+    @State private var nextCheck = Date.distantPast
+
+    @MainActor private func checkUpdates(manual: Bool) async {
+        guard !checking, manual || Date() >= nextCheck else { return }
+        checking = true
+        defer { checking = false }
+        let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        do {
+            let release = try await ReleaseUpdate.check()
+            try Task.checkCancellation()
+            let newer = try release.available(for: installed)
+            nextCheck = Date().addingTimeInterval(6 * 3600)
+            updateStatus = newer ? "Available on GitHub · " + release.tagName :
+                "Up to date · Latest on GitHub " + release.tagName
+            update = newer ? release : nil
+            if newer && (bannerActive || (manual && showSettings && sheet == nil)) { sheet = .update }
+        } catch {
+            if Task.isCancelled { return }
+            nextCheck = Date().addingTimeInterval(300)
+            updateStatus = error.localizedDescription
+        }
+        AppLog.write("updates: installed " + installed + " · " + updateStatus)
+    }
+
     private var gamesDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("Games", isDirectory: true)
@@ -47,44 +84,33 @@ struct LauncherView: View {
 
     var body: some View {
         ZStack {
-            Holo.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                HoloActionBar(title: "RetroBug", accent: holo.accent) {
-                    HoloBarAction(label: importsInFlight == 0 ? "Add games" : "Importing…", accent: holo.accent) {
-                        AppLog.write("picker: source asked for")
-                        addSource = true
-                    }
-                    .disabled(importsInFlight != 0)
-                    HoloBarAction(label: "Settings", accent: holo.accent) {
-                        showSettings = true
-                    }
+            Holo.background.ignoresSafeArea()
+            let visible = matches
+            LibraryHeader(query: $query, accent: holo.accent, count: visible.count,
+                          importing: importsInFlight != 0, active: bannerActive, music: music,
+                          add: { addSource = true }, settings: { showSettings = true }) {
+                if booting {
+                    Text("Looking for your games…").font(Holo.regular(16)).foregroundColor(Holo.text2)
                 }
-                if games.isEmpty {
-                    empty
-                } else if !booting {
-                    // The tiles enter after the wordmark sweep, as the Android library does when its scan
-                    // finishes: their fade-rise runs where it can be seen, not behind the boot screen.
-                    grid
-                } else {
-                    Color.clear
-                }
+                else if games.isEmpty { empty }
+                else { grid(visible) }
             }
-            if booting {
-                HoloBootScreen(accent: holo.accent) {
-                    withAnimation(.easeOut(duration: 0.2)) { booting = false }
-                }
-                .transition(.opacity)
-                .zIndex(1)
-            }
+            .padding(.horizontal, 12).padding(.top, 12)
+            .id(holo.theme)
+            .accessibilityHidden(showSettings || menuGame != nil || pendingDelete != nil)
             if showSettings {
                 SettingsView(holo: holo, libName: $libName,
                              onBack: { showSettings = false },
-                             onShareLog: { sheet = .share })
+                             onShareLog: { sheet = .share },
+                             updateStatus: checking ? "Checking GitHub…" : updateStatus,
+                             checkUpdates: { Task { await checkUpdates(manual: true) } })
+                    .id(holo.theme)
                     .transition(.opacity)
             }
             if let game = menuGame {
                 GameMenuView(game: game, icon: icons.icon(for: game.url), holo: holo,
                              onPlay: { menuGame = nil; play(game) },
+                             onImport: { expansionPackage = $0; menuGame = nil; sheet = .expansion },
                              onShareLog: { menuGame = nil; sheet = .share },
                              onDelete: { menuGame = nil; pendingDelete = game },
                              onClose: { menuGame = nil })
@@ -98,6 +124,8 @@ struct LauncherView: View {
                             onCancel: { pendingDelete = nil })
             }
         }
+        .onChange(of: audible) { music.update($0) }
+        .onDisappear { music.update(false) }
         .preferredColorScheme(.dark)
         .overlay(alignment: .bottom) {
             if let toast = toast {
@@ -117,16 +145,23 @@ struct LauncherView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $sheet) { which in
+        .sheet(item: $sheet, onDismiss: { if showingUpdate { update = nil; showingUpdate = false } }) { which in
             switch which {
             case .importer:
                 DocumentPicker(onPick: importURL, onDone: { sheet = nil })
+            case .expansion:
+                DocumentPicker(onPick: { url in
+                    guard url.pathExtension.lowercased() == "obb",
+                          url.deletingPathExtension().lastPathComponent.split(separator: ".", maxSplits: 2).last.map(String.init) == expansionPackage
+                    else { show("Choose an OBB for " + expansionPackage); return }
+                    importURL(url)
+                }, onDone: { sheet = nil })
             case .importerFolder:
                 DocumentPicker(mode: .folder, onPick: importFolder, onDone: { sheet = nil })
             case .share:
                 ShareSheet(items: [AppLog.url])
             case .update:
-                if let update { ReleaseUpdateSheet(release: update) }
+                if let update { ReleaseUpdateSheet(release: update).onAppear { showingUpdate = true } }
             }
         }
         .fullScreenCover(item: $playing) { game in
@@ -134,16 +169,16 @@ struct LauncherView: View {
                      portrait: game.url.path.withCString { rb_ios_apk_prefers_portrait($0) != 0 })
         }
         .onAppear {
+            music.update(audible)
             prepare()
         }
-        .task(id: booting) {
-            guard !booting, update == nil,
-                  ProcessInfo.processInfo.environment["RETROBUG_QA_GAME"] == nil,
-                  let release = await ReleaseUpdate.check(), !Task.isCancelled else { return }
-            guard sheet == nil, playing == nil, !showSettings, !addSource, menuGame == nil,
-                  pendingDelete == nil else { return }
-            update = release
-            sheet = .update
+        .task(id: !booting && phase == .active) {
+            guard !booting, phase == .active,
+                  ProcessInfo.processInfo.environment["RETROBUG_QA_GAME"] == nil else { return }
+            await checkUpdates(manual: false)
+        }
+        .onChange(of: bannerActive) { ready in
+            if ready && !showingUpdate && update != nil { sheet = .update }
         }
         .onOpenURL { url in
             AppLog.write("openURL: \(url.path)")
@@ -164,11 +199,11 @@ struct LauncherView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var grid: some View {
+    private func grid(_ matches: [ImportedGame]) -> some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 4, alignment: .top)],
-                      spacing: 4) {
-                ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12, alignment: .top)],
+                      spacing: 12) {
+                ForEach(Array(matches.enumerated()), id: \.element.id) { index, game in
                     GameTileView(game: game, icon: icons.icon(for: game.url),
                                  accent: holo.accent, index: index,
                                  onTap: { play(game) },
@@ -176,7 +211,10 @@ struct LauncherView: View {
                         .onAppear { if game.readable { icons.load(game.url) } }
                 }
             }
-            .padding(8)
+            .padding(.bottom, 8)
+            if matches.isEmpty {
+                Text("No matches. Try another title.").foregroundColor(Holo.text2).padding()
+            }
         }
     }
 
@@ -202,6 +240,7 @@ struct LauncherView: View {
             let found = Self.apkFiles(in: directory).map { ImportedGame(url: $0, readable: Self.hasZipHeader($0)) }
             DispatchQueue.main.async {
                 games = found
+                booting = false
                 AppLog.write("library: \(found.count) game(s)")
                 runRequestedGame(in: found)
             }
@@ -405,16 +444,8 @@ struct GameTileView: View {
     let onTap: () -> Void
     let onLongPress: () -> Void
 
-    /// A tile is not a Button: the button's own press handling wins arbitration and swallowed the long
-    /// press (build 29's game page was unreachable). A plain view with the two gestures, plus this flag,
-    /// keeps a long press from also playing the game whichever recognizer reports first.
     @State private var pressed = false
-    @State private var suppressTap = false
     @State private var shown = false
-
-    private var badge: (String, Color) {
-        game.readable ? ("IMPORTED", accent) : ("CAN'T READ THIS FILE", Holo.danger)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -434,19 +465,18 @@ struct GameTileView: View {
                 .lineLimit(2)
                 .padding(.top, 8)
 
-            Text(badge.0)
-                .font(Holo.condensed(11))
-                .kerning(0.3)
-                .foregroundColor(badge.1)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.top, 2)
+                .frame(height: 46, alignment: .top)
+            if game.readable {
+                PlayLabel().font(Holo.medium(13)).foregroundColor(accent)
+            } else {
+                Text("Unreadable APK").font(Holo.medium(13)).foregroundColor(Holo.danger)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 8)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .background(pressed ? accent.opacity(0.4) : Color.clear)
+        .background(HoloCard(accent: accent, active: pressed))
         .contentShape(Rectangle())
         .opacity(shown ? 1 : 0)
         .offset(y: shown ? 0 : 24)
@@ -460,25 +490,48 @@ struct GameTileView: View {
                 shown = true
             }
         }
-        .onTapGesture {
-            if suppressTap {
-                suppressTap = false
-            } else {
-                onTap()
-            }
+        .overlay {
+            TileTouchSurface(pressed: $pressed, tap: onTap, hold: onLongPress)
+                .accessibilityHidden(true)
         }
-        .onLongPressGesture(minimumDuration: 0.45,
-                            pressing: { down in
-                                pressed = down
-                                if down { suppressTap = false }
-                            },
-                            perform: {
-                                suppressTap = true
-                                onLongPress()
-                            })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onTap() }
         .accessibilityAction(named: Text("Game options")) { onLongPress() }
+    }
+}
+
+/// UIKit lets the ancestor scroll view cancel touches as soon as a pan wins.
+/// A successful hold cancels the tap recognizer even if the menu disappears.
+private struct TileTouchSurface: UIViewRepresentable {
+    @Binding var pressed: Bool
+    let tap: () -> Void
+    let hold: () -> Void
+
+    func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
+    func updateUIView(_ view: Surface, context: Context) { view.actions = self }
+
+    final class Surface: UIView {
+        var actions: TileTouchSurface?
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let longPress = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+            longPress.minimumPressDuration = 0.42
+            longPress.allowableMovement = 12
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.require(toFail: longPress)
+            addGestureRecognizer(longPress)
+            addGestureRecognizer(tap)
+        }
+        required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+        @objc private func tapped() { actions?.tap() }
+        @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began else { return }
+            actions?.pressed = false
+            actions?.hold()
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = true }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = false }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { actions?.pressed = false }
     }
 }

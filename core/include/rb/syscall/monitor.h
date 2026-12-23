@@ -396,6 +396,11 @@ class Monitor {
   /// M4: file and socket syscalls on real paths and host descriptors go to the host kernel (host_io.h), with the
   /// app's own permissions; the provider still answers its own paths first, and its descriptors keep their handlers.
   void set_host_io(bool on) { host_io_ = on; }
+  // A short guest directory may point at a much longer sandbox path.
+  using DirectoryAlias = std::shared_ptr<const std::pair<std::string, std::string>>;
+  void set_directory_alias(std::string guest, std::string host) {
+    directory_alias_ = std::make_shared<const std::pair<std::string, std::string>>(std::move(guest), std::move(host));
+  }
   [[nodiscard]] bool host_io() const { return host_io_; }
   /// Receives the answer line of every host-I/O call as it completes (diagnostics; unset = nothing is formatted twice).
   void set_host_io_trace(std::function<void(const std::string&)> trace) { host_io_trace_ = std::move(trace); }
@@ -661,6 +666,7 @@ class Monitor {
   RandomSource random_;
   std::vector<ServedFile> served_;
   bool host_io_ = false;
+  DirectoryAlias directory_alias_;
   std::function<void(const std::string&)> host_io_trace_;
   std::set<std::pair<std::uint32_t, std::string>> traced_refusals_;
   std::function<void(const std::string&)> signal_trace_;

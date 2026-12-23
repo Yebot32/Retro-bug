@@ -36,12 +36,17 @@
  *      rather than a crash.
  */
 #include "rb/exec/interp.h"
+#include <algorithm>
 #include "rb/exec/trace.h"
 
+#include "dynarmic/common/crypto/aes.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
+#include "dynarmic/common/fp/op/FPConvert.h"
 #include "dynarmic/common/fp/op/FPRecipEstimate.h"
 #include "dynarmic/common/fp/op/FPRecipStepFused.h"
+#include "dynarmic/common/fp/op/FPRSqrtEstimate.h"
+#include "dynarmic/common/fp/op/FPRSqrtStepFused.h"
 #include "dynarmic/common/variant_util.h"
 #include "dynarmic/frontend/A32/FPSCR.h"
 #include "dynarmic/frontend/A32/PSR.h"
@@ -67,6 +72,29 @@
 #include <utility>
 
 namespace rb::exec {
+
+// Metadata belongs to the executor's block cache. Eviction and code invalidation
+// discard it with the IR. Never retain register values or guest addresses here.
+struct InterpBlock : isa::TranslatedBlock {
+  explicit InterpBlock(isa::TranslatedBlock&& block) : isa::TranslatedBlock(std::move(block)) {}
+  struct Operands {
+    std::uint32_t word[3]{};
+    std::uint8_t immediates = 0;
+    std::uint8_t slots = 0;
+    std::uint8_t count = 0;
+    std::uint8_t reg = 0;
+  };
+  std::size_t CacheBytes() const {
+    const auto count = ir.size();
+    const auto slabs = std::max<std::size_t>(1, (count + 31) / 32);
+    // Charge for decoded operands even before the second visit, plus a
+    // conservative allowance for keys, the owner and allocation overhead.
+    return slabs * 32 * sizeof(Dynarmic::IR::Inst) + count * sizeof(Operands) + sizeof(InterpBlock) + 192;
+  }
+  mutable bool visited = false;
+  mutable std::vector<Operands> operands;
+};
+
 namespace {
 
 using Dynarmic::A32::ExtReg;
@@ -690,21 +718,29 @@ std::uint64_t ToFixed(double rounded, bool is_signed, unsigned dst_bits, std::ui
 unsigned LaneBits(Dynarmic::IR::Opcode op) {
   using Dynarmic::IR::Opcode;
   switch (op) {
+    case Opcode::VectorMinS8: case Opcode::VectorMaxS8:
+    case Opcode::VectorMinU8: case Opcode::VectorMaxU8:
     case Opcode::VectorAdd8: case Opcode::VectorSub8: case Opcode::VectorMultiply8:
     case Opcode::VectorGreaterS8: case Opcode::VectorEqual8:
     case Opcode::VectorAbs8: case Opcode::VectorGetElement8: case Opcode::VectorSetElement8:
     case Opcode::VectorBroadcastElement8:
       return 8;
+    case Opcode::VectorMinS16: case Opcode::VectorMaxS16:
+    case Opcode::VectorMinU16: case Opcode::VectorMaxU16:
     case Opcode::VectorAdd16: case Opcode::VectorSub16: case Opcode::VectorMultiply16:
     case Opcode::VectorGreaterS16: case Opcode::VectorEqual16:
     case Opcode::VectorAbs16: case Opcode::VectorGetElement16: case Opcode::VectorSetElement16:
     case Opcode::VectorBroadcastElement16:
       return 16;
+    case Opcode::VectorMinS32: case Opcode::VectorMaxS32:
+    case Opcode::VectorMinU32: case Opcode::VectorMaxU32:
     case Opcode::VectorAdd32: case Opcode::VectorSub32: case Opcode::VectorMultiply32:
     case Opcode::VectorGreaterS32: case Opcode::VectorEqual32:
     case Opcode::VectorAbs32: case Opcode::VectorGetElement32: case Opcode::VectorSetElement32:
     case Opcode::VectorBroadcast32: case Opcode::VectorBroadcastElement32:
       return 32;
+    case Opcode::VectorMinS64: case Opcode::VectorMaxS64:
+    case Opcode::VectorMinU64: case Opcode::VectorMaxU64:
     case Opcode::VectorAdd64: case Opcode::VectorSub64: case Opcode::VectorMultiply64:
     case Opcode::VectorGreaterS64: case Opcode::VectorEqual64:
     case Opcode::VectorAbs64: case Opcode::VectorGetElement64: case Opcode::VectorSetElement64:
@@ -712,15 +748,19 @@ unsigned LaneBits(Dynarmic::IR::Opcode op) {
       return 64;
     case Opcode::VectorBroadcast8: return 8;
     case Opcode::VectorBroadcast16: return 16;
+    case Opcode::VectorArithmeticShiftRight8:
     case Opcode::VectorLogicalShiftRight8: case Opcode::VectorLogicalShiftLeft8:
     case Opcode::VectorLogicalVShift8: case Opcode::VectorArithmeticVShift8:
       return 8;
+    case Opcode::VectorArithmeticShiftRight16:
     case Opcode::VectorLogicalShiftRight16: case Opcode::VectorLogicalShiftLeft16:
     case Opcode::VectorLogicalVShift16: case Opcode::VectorArithmeticVShift16:
       return 16;
+    case Opcode::VectorArithmeticShiftRight32:
     case Opcode::VectorLogicalShiftRight32: case Opcode::VectorLogicalShiftLeft32:
     case Opcode::VectorLogicalVShift32: case Opcode::VectorArithmeticVShift32:
       return 32;
+    case Opcode::VectorArithmeticShiftRight64:
     case Opcode::VectorLogicalShiftRight64: case Opcode::VectorLogicalShiftLeft64:
     case Opcode::VectorLogicalVShift64: case Opcode::VectorArithmeticVShift64:
       return 64;
@@ -787,6 +827,42 @@ bool ImmediateAsU64(const Value& v, std::uint64_t& out) {
   return true;
 }
 
+// Decode only after a block is reused. Wide immediates, marker values and
+// uncommon argument positions continue through the full IR reader.
+const InterpBlock::Operands* PrepareOperands(const InterpBlock& block) {
+  if (!block.operands.empty()) return block.operands.data();
+  if (!block.visited) {
+    block.visited = true;
+    return nullptr;
+  }
+  block.operands.reserve(block.ir.size());
+  for (const auto& inst : block.ir) {
+    auto& entry = block.operands.emplace_back();
+    entry.count = static_cast<std::uint8_t>(inst.NumArgs());
+    for (unsigned i = 0; i < entry.count && i < 3; ++i) {
+      const auto v = inst.GetArg(i);
+      if (v.IsEmpty()) continue;
+      if (i == 0 && (inst.GetOpcode() == Opcode::A32GetRegister || inst.GetOpcode() == Opcode::A32SetRegister)) {
+        entry.reg = static_cast<std::uint8_t>(v.GetA32RegRef());
+      } else if (!v.IsImmediate()) {
+        entry.word[i] = v.GetInst()->GetName();
+        entry.slots |= 1u << i;
+        // The high bit distinguishes a 64-bit TST when a flag producer
+        // has no attached NZCV. Only operand zero feeds these operations.
+        if (i == 0 && (inst.GetOpcode() == Opcode::GetNZCVFromOp || inst.GetOpcode() == Opcode::GetNZFromOp) &&
+            v.GetType() == Type::U64) entry.slots |= 0x80;
+      } else {
+        std::uint64_t bits = 0;
+        if (ImmediateAsU64(v, bits) && bits <= UINT32_MAX) {
+          entry.word[i] = static_cast<std::uint32_t>(bits);
+          entry.immediates |= 1u << i;
+        }
+      }
+    }
+  }
+  return block.operands.data();
+}
+
 /// The ARM condition codes as the architecture defines them. AL and NV are both spelled out rather
 /// than left to a default, so a new enumerator in Dynarmic's list fails to compile here instead of
 /// quietly becoming "never taken".
@@ -821,17 +897,68 @@ std::uint64_t SignExtend(std::uint64_t value, unsigned from_bits, unsigned to_bi
 
 }  // namespace
 
+// Each return to a host function ends a run. Reuse the five allocations on re-entry.
+// A nested run borrows separate storage because the outer run owns its arrays until destruction.
+struct BlockScratch {
+  /// Value slots, indexed by the instruction's dense ordinal (`Inst::GetName`, assigned one per block in
+  /// `isa::TranslateOne`). These were `std::unordered_map<const Inst*, …>` — a hash per operand read and
+  /// per result write — which made operand access, not the operation itself, the interpreter's cost.
+  std::vector<V> temps_;
+  // Clear one byte per IR slot between blocks. Payloads are reused until the producer writes them.
+  std::vector<std::uint8_t> valid_;
+  std::vector<Flags> produced_;
+  /// Shifter carries, kept apart from `produced_` because their N/Z reach CPSR by a different route
+  /// (`TST`) than their C does (`GetCarryFromOp`), and merging them would make Tier I disagree with
+  /// the back end about what a `GetNZCVFromOp` on a shift means.
+  struct ShiftCarry { bool value; };
+  std::vector<ShiftCarry> carry_;
+  /// The GE word a packed add/subtract produced, in dynarmic's expanded one-lane-per-bit form, keyed by
+  /// the instruction that produced it — the same shape as `carry_` and for the same reason: the IR names
+  /// the *producer* in `GetGEFromOp`, so the value has to be recorded where a producer can leave it and
+  /// read where a consumer asks. Held apart from `produced_` because it is not a flag: it survives an
+  /// unrelated `ADDS` in between, and `MRS rD, CPSR` reads it out of CPSR's own bits.
+  std::vector<std::uint32_t> ge_;
+
+  /// This thread's spare buffers, or null once the thread has destroyed them. Guest code still runs after that:
+  /// an exiting adopted thread retires from a pthread key destructor, which comes after the thread_local ones.
+  static BlockScratch* Spare();
+
+  void Exchange(BlockScratch& other) {
+    temps_.swap(other.temps_);
+    valid_.swap(other.valid_);
+    produced_.swap(other.produced_);
+    carry_.swap(other.carry_);
+    ge_.swap(other.ge_);
+  }
+};
+
+BlockScratch* BlockScratch::Spare() {
+  static thread_local bool gone = false;  // trivially destructible, so it outlives the buffers below
+  if (gone) return nullptr;
+  struct Holder {
+    BlockScratch scratch;
+    ~Holder() { gone = true; }
+  };
+  static thread_local Holder holder;
+  return &holder.scratch;
+}
+
 /// Interprets successive blocks using the same operand buffers. Each block starts with empty SSA
 /// slots and reads any state it needs from CPSR or the guest registers.
-class BlockRunner {
+class BlockRunner : private BlockScratch {
  public:
   BlockRunner(mem::GuestMemory& memory, MachineState& state, LocationDescriptor& location,
               ExclusiveState& excl)
-      : memory_{memory}, state_{state}, location_{location}, excl_{excl} {}
+      : memory_{memory}, state_{state}, location_{location}, excl_{excl} {
+    if (BlockScratch* spare = Spare()) Exchange(*spare);
+  }
+  ~BlockRunner() {
+    if (BlockScratch* spare = Spare()) Exchange(*spare);
+  }
 
   /// Returns false when execution must stop, with `stop` filled in. On true, `successor` is where to
   /// go next — already reflected in the location reference handed to the constructor.
-  bool Run(const isa::TranslatedBlock& block, LocationDescriptor& successor) {
+  bool Run(const InterpBlock& block, LocationDescriptor& successor) {
     steps = 0;
     check_bit = false;
     svc_pending_ = false;
@@ -856,8 +983,10 @@ class BlockRunner {
       ge_.resize(slots);
     }
     valid_.assign(slots, std::uint8_t{0});
+    operands_ = PrepareOperands(block);
     for (const auto& inst : block.ir) {
       if (!Step(&inst)) return false;
+      if (operands_) ++operands_;
       ++steps;
     }
     return Take(block.ir.GetTerminal(), successor);
@@ -873,7 +1002,7 @@ class BlockRunner {
   std::uint8_t end_it_ = 0;
 
   [[nodiscard]] bool HasArgs(const Inst* inst, std::size_t n) {
-    if (inst->NumArgs() < n) {
+    if ((operands_ ? operands_->count : inst->NumArgs()) < n) {
       stop.reason = StopReason::Unimplemented;
       stop.detail = std::string{Dynarmic::IR::GetNameOf(inst->GetOpcode())} + ": expected " +
                     std::to_string(n) + " arguments, the IR gave " + std::to_string(inst->NumArgs());
@@ -941,7 +1070,25 @@ class BlockRunner {
     return true;
   }
 
+  const InterpBlock::Operands* operands_ = nullptr;
+
+  template<typename T>
+  bool CachedWord(std::size_t i, T& out) const {
+    if (!operands_ || i >= 3) return false;
+    const auto value = operands_->word[i];
+    if (operands_->immediates & (1u << i)) {
+      out = value;
+      return true;
+    }
+    if ((operands_->slots & (1u << i)) && HasValue(value, kTemp)) {
+      out = static_cast<T>(temps_[value].d());
+      return true;
+    }
+    return false;
+  }
+
   [[nodiscard]] bool W32(const Inst* inst, std::size_t i, std::uint32_t& out) {
+    if (CachedWord(i, out)) return true;
     if (!HasArgs(inst, i + 1)) return false;
     V t{};
     if (!Read(inst->GetArg(i), t)) return false;
@@ -960,6 +1107,7 @@ class BlockRunner {
   }
 
   [[nodiscard]] bool W64(const Inst* inst, std::size_t i, std::uint64_t& out) {
+    if (CachedWord(i, out)) return true;
     if (!HasArgs(inst, i + 1)) return false;
     V t{};
     if (!Read(inst->GetArg(i), t)) return false;
@@ -997,7 +1145,12 @@ class BlockRunner {
 
   /// The NZCV a `SetCpsr*` writer consumes. NZCV-typed values are stored in CPSR's own nibble layout
   /// (`STR Wnzcv, cpsr_nzcv`), so a producer this file did not record is decoded rather than dropped.
-  [[nodiscard]] bool NzcvOf(const Value& arg, Flags& out) {
+  [[nodiscard]] bool NzcvOf(const Inst* inst, Flags& out) {
+    if (operands_ && (operands_->slots & 1) && HasValue(operands_->word[0], kFlags)) {
+      out = produced_[operands_->word[0]];
+      return true;
+    }
+    const Value arg = inst->GetArg(0);
     if (arg.IsImmediate()) {
       std::uint64_t bits = 0;
       out = ImmediateAsU64(arg, bits) ? Flags::from_cpsr(static_cast<std::uint32_t>(bits)) : Flags{};
@@ -1114,28 +1267,10 @@ class BlockRunner {
   LocationDescriptor& location_;
   /// The exclusive reservation belongs to the executor and survives individual blocks.
   ExclusiveState& excl_;
-  /// Value slots, indexed by the instruction's dense ordinal (`Inst::GetName`, assigned one per block in
-  /// `isa::TranslateOne`). These were `std::unordered_map<const Inst*, …>` — a hash per operand read and
-  /// per result write — which made operand access, not the operation itself, the interpreter's cost.
-  std::vector<V> temps_;
   enum : std::uint8_t { kTemp = 1, kFlags = 2, kCarry = 4, kGe = 8 };
   bool HasValue(unsigned slot, std::uint8_t kind) const {
     return slot != 0 && slot < valid_.size() && (valid_[slot] & kind) != 0;
   }
-  // Clear one byte per IR slot between blocks. Payloads are reused until the producer writes them.
-  std::vector<std::uint8_t> valid_;
-  std::vector<Flags> produced_;
-  /// Shifter carries, kept apart from `produced_` because their N/Z reach CPSR by a different route
-  /// (`TST`) than their C does (`GetCarryFromOp`), and merging them would make Tier I disagree with
-  /// the back end about what a `GetNZCVFromOp` on a shift means.
-  struct ShiftCarry { bool value; };
-  std::vector<ShiftCarry> carry_;
-  /// The GE word a packed add/subtract produced, in dynarmic's expanded one-lane-per-bit form, keyed by
-  /// the instruction that produced it — the same shape as `carry_` and for the same reason: the IR names
-  /// the *producer* in `GetGEFromOp`, so the value has to be recorded where a producer can leave it and
-  /// read where a consumer asks. Held apart from `produced_` because it is not a flag: it survives an
-  /// unrelated `ADDS` in between, and `MRS rD, CPSR` reads it out of CPSR's own bits.
-  std::vector<std::uint32_t> ge_;
   bool check_bit = false;
   /// An SVC noted by `A32CallSupervisor`, waiting to be surfaced at the block's `CheckHalt` terminal —
   /// see the two places that read it. Pending rather than immediate so the PC is already past the
@@ -1355,7 +1490,7 @@ bool BlockRunner::Step(const Inst* inst) {
     // ---------------------------------------------------------------- register file
     case Opcode::A32GetRegister: {
       if (!HasArgs(inst, 1)) return false;
-      const int index = static_cast<int>(inst->GetArg(0).GetA32RegRef());
+      const int index = operands_ ? operands_->reg : static_cast<int>(inst->GetArg(0).GetA32RegRef());
       Put(inst, V{index == static_cast<int>(Reg::PC) ? location_.PC() : state_.r[index], 0});
       return true;
     }
@@ -1363,7 +1498,7 @@ bool BlockRunner::Step(const Inst* inst) {
       if (!HasArgs(inst, 2)) return false;
       std::uint32_t value = 0;
       if (!W32(inst, 1, value)) return false;
-      WriteReg(inst->GetArg(0).GetA32RegRef(), value);
+      WriteReg(operands_ ? static_cast<Reg>(operands_->reg) : inst->GetArg(0).GetA32RegRef(), value);
       return true;
     }
 
@@ -1494,7 +1629,7 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::A32SetCpsrNZ: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       if (op == Opcode::A32SetCpsrNZCV) {
         state_.cpsr = (state_.cpsr & ~0xf000'0000u) | f.in_cpsr();
       } else {  // NZ only: the guest's C and V stay as they were.
@@ -1509,7 +1644,7 @@ bool BlockRunner::Step(const Inst* inst) {
       // `GetCarryFromOp` on the shift, and only a two-operand writer can recombine them.
       if (!HasArgs(inst, 2)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       V c{};
       if (!Read(inst->GetArg(1), c)) return false;
       const Flags cur = Flags::from_cpsr(state_.cpsr);
@@ -1682,6 +1817,23 @@ bool BlockRunner::Step(const Inst* inst) {
       Put(inst, V{f.c ? 1u : 0u, 0});
       return true;
     }
+    case Opcode::SignedSaturation:
+    case Opcode::UnsignedSaturation: {
+      if (!HasArgs(inst, 2)) return false;
+      std::uint32_t raw = 0, width = 0;
+      if (!W32(inst, 0, raw) || !W32(inst, 1, width)) return false;
+      // Both instructions take a signed input. Use a wide bound for SSAT #32.
+      const bool sign = op == Opcode::SignedSaturation;
+      if (sign ? (width < 1 || width > 32) : width > 31) return false;
+      const auto limit = std::int64_t{1} << (width - unsigned(sign));
+      const std::int64_t input = static_cast<std::int32_t>(raw);
+      const auto value = std::clamp(input, sign ? -limit : 0, limit - 1);
+      Put(inst, V{static_cast<std::uint32_t>(value), 0});
+      Flags flags{};
+      flags.v = input != value;
+      NoteFlags(inst, flags);
+      return true;
+    }
     case Opcode::GetOverflowFromOp: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};
@@ -1692,10 +1844,17 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::GetNZCVFromOp:
     case Opcode::GetNZFromOp: {
       if (!HasArgs(inst, 1)) return false;
-      const Value arg = inst->GetArg(0);
       Flags f{};
-      if (!FlagsFromOp(arg, f)) return false;
+      const unsigned slot = operands_ && (operands_->slots & 1) ? operands_->word[0] : 0;
+      if (HasValue(slot, kFlags)) {
+        f = produced_[slot];
+      } else if (HasValue(slot, kTemp)) {
+        f = Tst(temps_[slot].d(), (operands_->slots & 0x80) ? 64 : 32);
+      } else if (!FlagsFromOp(inst->GetArg(0), f)) {
+        return false;
+      }
       if (Probe()) {
+        const Value arg = inst->GetArg(0);
         const bool attached = !arg.IsImmediate() && Produced(arg.GetInst()) != nullptr;
         std::fprintf(stderr, "  [%s] %s -> n%d z%d c%d v%d\n",
                      Dynarmic::IR::GetNameOf(op).c_str(),
@@ -1719,7 +1878,7 @@ bool BlockRunner::Step(const Inst* inst) {
     case Opcode::GetCFlagFromNZCV: {
       if (!HasArgs(inst, 1)) return false;
       Flags f{};
-      if (!NzcvOf(inst->GetArg(0), f)) return false;
+      if (!NzcvOf(inst, f)) return false;
       Put(inst, V{f.c ? 1u : 0u, 0});
       return true;
     }
@@ -2759,6 +2918,130 @@ bool BlockRunner::Step(const Inst* inst) {
       return true;
     }
 
+    case Opcode::VectorMinS8: case Opcode::VectorMaxS8:
+    case Opcode::VectorMinU8: case Opcode::VectorMaxU8:
+    case Opcode::VectorMinS16: case Opcode::VectorMaxS16:
+    case Opcode::VectorMinU16: case Opcode::VectorMaxU16:
+    case Opcode::VectorMinS32: case Opcode::VectorMaxS32:
+    case Opcode::VectorMinU32: case Opcode::VectorMaxU32:
+    case Opcode::VectorMinS64: case Opcode::VectorMaxS64:
+    case Opcode::VectorMinU64: case Opcode::VectorMaxU64: {
+      V a{}, b{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const unsigned bits = LaneBits(op);
+      const std::uint64_t mask = bits == 64 ? UINT64_MAX : (1ull << bits) - 1;
+      const bool sign = op == Opcode::VectorMinS8 || op == Opcode::VectorMinS16 ||
+                        op == Opcode::VectorMinS32 || op == Opcode::VectorMinS64 ||
+                        op == Opcode::VectorMaxS8 || op == Opcode::VectorMaxS16 ||
+                        op == Opcode::VectorMaxS32 || op == Opcode::VectorMaxS64;
+      const bool larger = op == Opcode::VectorMaxU8 || op == Opcode::VectorMaxU16 ||
+                          op == Opcode::VectorMaxU32 || op == Opcode::VectorMaxU64 ||
+                          op == Opcode::VectorMaxS8 || op == Opcode::VectorMaxS16 ||
+                          op == Opcode::VectorMaxS32 || op == Opcode::VectorMaxS64;
+      const auto select = [&](std::uint64_t left, std::uint64_t right) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += bits) {
+          const auto x = (left >> shift) & mask;
+          const auto y = (right >> shift) & mask;
+          const bool greater = sign ? SignedAt(x, bits) > SignedAt(y, bits) : x > y;
+          result |= (greater == larger ? x : y) << shift;
+        }
+        return result;
+      };
+      Put(inst, V{select(a.lo, b.lo), select(a.hi, b.hi)});
+      return true;
+    }
+
+    case Opcode::VectorReverseElementsInHalfGroups8:
+    case Opcode::VectorReverseElementsInWordGroups8:
+    case Opcode::VectorReverseElementsInWordGroups16:
+    case Opcode::VectorReverseElementsInLongGroups8:
+    case Opcode::VectorReverseElementsInLongGroups16:
+    case Opcode::VectorReverseElementsInLongGroups32: {
+      V a{};
+      if (!W128(inst, 0, a)) return false;
+      const unsigned bits = op == Opcode::VectorReverseElementsInLongGroups32 ? 32 :
+          (op == Opcode::VectorReverseElementsInWordGroups16 || op == Opcode::VectorReverseElementsInLongGroups16) ? 16 : 8;
+      const unsigned group = op == Opcode::VectorReverseElementsInHalfGroups8 ? 16 :
+          (op == Opcode::VectorReverseElementsInWordGroups8 || op == Opcode::VectorReverseElementsInWordGroups16) ? 32 : 64;
+      const auto reverse = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += bits) {
+          const auto lane = (word >> shift) & ((1ull << bits) - 1);
+          result |= lane << (shift ^ (group - bits));
+        }
+        return result;
+      };
+      Put(inst, V{reverse(a.lo), reverse(a.hi)});
+      return true;
+    }
+
+    case Opcode::VectorMultiplyUnsignedWiden8: case Opcode::VectorMultiplySignedWiden8:
+    case Opcode::VectorMultiplyUnsignedWiden16: case Opcode::VectorMultiplySignedWiden16:
+    case Opcode::VectorMultiplyUnsignedWiden32: case Opcode::VectorMultiplySignedWiden32: {
+      // VMULL and the product in VMLAL use two D inputs and one Q result.
+      V a{}, b{}, result{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const bool sign = op == Opcode::VectorMultiplySignedWiden8 ||
+                        op == Opcode::VectorMultiplySignedWiden16 || op == Opcode::VectorMultiplySignedWiden32;
+      const unsigned bits = (op == Opcode::VectorMultiplyUnsignedWiden8 || op == Opcode::VectorMultiplySignedWiden8) ? 8 :
+                            (op == Opcode::VectorMultiplyUnsignedWiden16 || op == Opcode::VectorMultiplySignedWiden16) ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const std::uint64_t wide = (mask << bits) | mask;
+      for (unsigned shift = 0; shift < 64; shift += bits) {
+        const auto x = (a.lo >> shift) & mask;
+        const auto y = (b.lo >> shift) & mask;
+        const auto product = sign ? static_cast<std::uint64_t>(SignedAt(x, bits) * SignedAt(y, bits)) : x * y;
+        (shift < 32 ? result.lo : result.hi) |= (product & wide) << ((2 * shift) & 63);
+      }
+      Put(inst, result);
+      return true;
+    }
+
+    case Opcode::VectorPairedAddLower8: case Opcode::VectorPairedAddLower16:
+    case Opcode::VectorPairedAddLower32: {
+      // VPADD packs adjacent sums from the first D register followed by those from the second.
+      V a{}, b{};
+      if (!W128(inst, 0, a) || !W128(inst, 1, b)) return false;
+      const unsigned bits = op == Opcode::VectorPairedAddLower8 ? 8 : op == Opcode::VectorPairedAddLower16 ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const auto pack = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += 2 * bits) {
+          result |= (((word >> shift) + (word >> (shift + bits))) & mask) << (shift / 2);
+        }
+        return result;
+      };
+      Put(inst, V{pack(a.lo) | (pack(b.lo) << 32), 0});
+      return true;
+    }
+
+    case Opcode::VectorPairedAddUnsignedWiden8: case Opcode::VectorPairedAddSignedWiden8:
+    case Opcode::VectorPairedAddUnsignedWiden16: case Opcode::VectorPairedAddSignedWiden16:
+    case Opcode::VectorPairedAddUnsignedWiden32: case Opcode::VectorPairedAddSignedWiden32: {
+      // VPADDL widens each neighbouring pair before summing. zlib uses this in Adler-32.
+      V a{};
+      if (!W128(inst, 0, a)) return false;
+      const bool sign = op == Opcode::VectorPairedAddSignedWiden8 ||
+                        op == Opcode::VectorPairedAddSignedWiden16 || op == Opcode::VectorPairedAddSignedWiden32;
+      const unsigned bits = (op == Opcode::VectorPairedAddUnsignedWiden8 || op == Opcode::VectorPairedAddSignedWiden8) ? 8 :
+                            (op == Opcode::VectorPairedAddUnsignedWiden16 || op == Opcode::VectorPairedAddSignedWiden16) ? 16 : 32;
+      const std::uint64_t mask = (1ull << bits) - 1;
+      const std::uint64_t wide = (mask << bits) | mask;
+      const auto paired = [&](std::uint64_t word) {
+        std::uint64_t result = 0;
+        for (unsigned shift = 0; shift < 64; shift += 2 * bits) {
+          const auto x = (word >> shift) & mask;
+          const auto y = (word >> (shift + bits)) & mask;
+          const auto sum = sign ? static_cast<std::uint64_t>(SignedAt(x, bits) + SignedAt(y, bits)) : x + y;
+          result |= (sum & wide) << shift;
+        }
+        return result;
+      };
+      Put(inst, V{paired(a.lo), paired(a.hi)});
+      return true;
+    }
+
     case Opcode::VectorZeroExtend8: case Opcode::VectorZeroExtend16:
     case Opcode::VectorZeroExtend32: case Opcode::VectorZeroExtend64:
     case Opcode::VectorSignExtend8: case Opcode::VectorSignExtend16:
@@ -2801,21 +3084,31 @@ bool BlockRunner::Step(const Inst* inst) {
       return true;
     }
 
+    case Opcode::VectorArithmeticShiftRight8: case Opcode::VectorArithmeticShiftRight16:
+    case Opcode::VectorArithmeticShiftRight32: case Opcode::VectorArithmeticShiftRight64:
     case Opcode::VectorLogicalShiftRight8: case Opcode::VectorLogicalShiftRight16:
     case Opcode::VectorLogicalShiftRight32: case Opcode::VectorLogicalShiftRight64: {
-      // Per-lane unsigned shift by a constant (USHR): what the high-narrowing ops (VADDHN and family)
-      // emit before VectorNarrow, and Tier I had none of the four when VADDHN was added.
+      // Immediate VSHR may shift by the full lane width, including 64.
+      const auto op = inst->GetOpcode();
+      const bool arithmetic = op == Opcode::VectorArithmeticShiftRight8 ||
+                              op == Opcode::VectorArithmeticShiftRight16 ||
+                              op == Opcode::VectorArithmeticShiftRight32 ||
+                              op == Opcode::VectorArithmeticShiftRight64;
       const unsigned bits = LaneBits(inst->GetOpcode());
       V a{};
       std::uint8_t shift = 0;
       if (!W128(inst, 0, a) || !ByteArg(inst, 1, shift)) return false;
-      if (bits == 0 || bits > 64) return Fail(inst, "unrecognised lane width in VectorLogicalShiftRight");
+      if (bits == 0 || bits > 64) return Fail(inst, "unrecognised lane width in VSHR");
       const std::uint64_t mask = bits == 64 ? ~0ull : ((1ull << bits) - 1ull);
       const unsigned s = shift >= bits ? bits : shift;
       const auto shr = [&](std::uint64_t w) {
         std::uint64_t r = 0;
         for (unsigned off = 0; off < 64; off += bits) {
-          r |= ((((w >> off) & mask) >> s) & mask) << off;
+          const auto lane = (w >> off) & mask;
+          const auto shifted = s == bits ? 0ull : lane >> s;
+          const auto fill = arithmetic && (lane & (1ull << (bits - 1)))
+                                ? (s == bits ? mask : mask ^ (mask >> s)) : 0ull;
+          r |= (shifted | fill) << off;
         }
         return r;
       };
@@ -3041,9 +3334,83 @@ bool BlockRunner::Step(const Inst* inst) {
     // (`emit_x64_vector_floating_point.cpp:949-1010`): an unordered pair takes the default NaN, and the
     // equal case is `a & b` for max and `a | b` for min — the signed-zero rule `FpMax`/`FpMin` already
     // encode, so the equal case needs no separate branch here.
+    case Opcode::AESEncryptSingleRound:
+    case Opcode::AESDecryptSingleRound:
+    case Opcode::AESMixColumns:
+    case Opcode::AESInverseMixColumns: {
+      // The ARM frontend already supplies the combined input. Reuse
+      // Dynarmic's portable instruction semantics on non-JIT hosts.
+      namespace aes = Dynarmic::Common::Crypto::AES;
+      V value{};
+      if (!W128(inst, 0, value)) return false;
+      const auto input = AsBits<aes::State>(value);
+      aes::State output{};
+      if (op == Opcode::AESEncryptSingleRound) aes::EncryptSingleRound(output, input);
+      else if (op == Opcode::AESDecryptSingleRound) aes::DecryptSingleRound(output, input);
+      else if (op == Opcode::AESMixColumns) aes::MixColumns(output, input);
+      else aes::InverseMixColumns(output, input);
+      Put(inst, AsBits<V>(output));
+      return true;
+    }
+    case Opcode::VectorTable:
+      // This IR value groups register snapshots. Its consumer reads them
+      // directly, since the full table can be wider than a single V.
+      return true;
+    case Opcode::VectorTableLookup64: {
+      std::uint64_t result = 0, indices = 0;
+      if (!W64(inst, 0, result) || !W64(inst, 2, indices)) return false;
+      const auto* table = inst->GetArg(1).GetInst();
+      if (!table || table->GetOpcode() != Opcode::VectorTable) return false;
+      V rows[4]{};
+      unsigned count = 0;
+      for (; count < 4 && !table->GetArg(count).IsEmpty(); ++count) {
+        if (!Read(table->GetArg(count), rows[count])) return false;
+      }
+      // VTBL defaults to zero. VTBX retains the destination byte on a miss.
+      for (unsigned lane = 0; lane < 8; ++lane) {
+        const auto index = static_cast<std::uint8_t>(indices >> (lane * 8));
+        if (index >= count * 8) continue;
+        const auto byte = (rows[index / 8].lo >> (8 * (index % 8))) & 0xffu;
+        result = (result & ~(0xffull << (8 * lane))) | (byte << (8 * lane));
+      }
+      Put(inst, V{result, 0});
+      return true;
+    }
+    case Opcode::FPVectorFromHalf32:
+    case Opcode::FPVectorToHalf32: {
+      // ARMv7 VCVT moves four lanes between one D and one Q register.
+      // Keep the guest FP flags and rounding rules even on hosts without FP16.
+      V input{};
+      std::uint8_t rounding = 0, controlled = 0;
+      if (!W128(inst, 0, input) || !ByteArg(inst, 1, rounding) || !ByteArg(inst, 2, controlled)) return false;
+      const Dynarmic::FP::FPCR fpcr{state_.fpscr};
+      const auto mode = controlled ? fpcr : fpcr.ASIMDStandardValue();
+      const auto rule = static_cast<Dynarmic::FP::RoundingMode>(rounding);
+      Dynarmic::FP::FPSR flags;
+      using Halves = std::array<std::uint16_t, 8>;
+      using Singles = std::array<std::uint32_t, 4>;
+      if (op == Opcode::FPVectorFromHalf32) {
+        const auto src = AsBits<Halves>(input);
+        Singles dst{};
+        for (unsigned n = 0; n < 4; ++n)
+          dst[n] = Dynarmic::FP::FPConvert<std::uint32_t>(src[n], mode, rule, flags);
+        Put(inst, AsBits<V>(dst));
+      } else {
+        const auto src = AsBits<Singles>(input);
+        Halves dst{};
+        for (unsigned n = 0; n < 4; ++n)
+          dst[n] = Dynarmic::FP::FPConvert<std::uint16_t>(src[n], mode, rule, flags);
+        Put(inst, AsBits<V>(dst));
+      }
+      state_.fpscr |= flags.Value() & kFpStickyMask;
+      return true;
+    }
+    case Opcode::FPVectorRSqrtEstimate32:
+    case Opcode::FPVectorRSqrtStepFused32:
     case Opcode::FPVectorRecipEstimate32:
     case Opcode::FPVectorRecipStepFused32: {
-      const bool estimate = inst->GetOpcode() == Opcode::FPVectorRecipEstimate32;
+      const bool estimate = op == Opcode::FPVectorRecipEstimate32 || op == Opcode::FPVectorRSqrtEstimate32;
+      const bool sqrt = op == Opcode::FPVectorRSqrtEstimate32 || op == Opcode::FPVectorRSqrtStepFused32;
       V a{}, b{};
       std::uint8_t controlled = 0;
       if (!W128(inst, 0, a) || (!estimate && !W128(inst, 1, b)) ||
@@ -3062,8 +3429,13 @@ bool BlockRunner::Step(const Inst* inst) {
                              Dynarmic::A32::IsDoubleExtReg(source->GetArg(0).GetA32ExtRegRef());
       const unsigned lanes = is_double ? 2 : 4;
       for (unsigned i = 0; i < lanes; ++i) {
-        result[i] = estimate ? Dynarmic::FP::FPRecipEstimate(left[i], mode, status)
-                             : Dynarmic::FP::FPRecipStepFused(left[i], right[i], mode, status);
+        if (sqrt) {
+          result[i] = estimate ? Dynarmic::FP::FPRSqrtEstimate(left[i], mode, status)
+                               : Dynarmic::FP::FPRSqrtStepFused(left[i], right[i], mode, status);
+        } else {
+          result[i] = estimate ? Dynarmic::FP::FPRecipEstimate(left[i], mode, status)
+                               : Dynarmic::FP::FPRecipStepFused(left[i], right[i], mode, status);
+        }
       }
       state_.fpscr |= status.Value() & kFpStickyMask;
       Put(inst, AsBits<V>(result));
@@ -3415,6 +3787,26 @@ bool BlockRunner::Step(const Inst* inst) {
       Put(inst, V{compare(a.lo, b.lo), compare(a.hi, b.hi)});
       return true;
     }
+    case Opcode::VectorTranspose8: case Opcode::VectorTranspose16:
+    case Opcode::VectorTranspose32: case Opcode::VectorTranspose64: {
+      V a{}, b{}, out{};
+      std::uint8_t odd = 0;
+      if (!W128(inst, 0, a) || !W128(inst, 1, b) || !ByteArg(inst, 2, odd)) return false;
+      const auto op = inst->GetOpcode();
+      const unsigned bytes = op == Opcode::VectorTranspose8 ? 1 : op == Opcode::VectorTranspose16 ? 2 :
+                             op == Opcode::VectorTranspose32 ? 4 : 8;
+      // VTRN selects the even lanes for the first destination and odd lanes for the second.
+      const auto* first = reinterpret_cast<const std::uint8_t*>(&a);
+      const auto* second = reinterpret_cast<const std::uint8_t*>(&b);
+      auto* result = reinterpret_cast<std::uint8_t*>(&out);
+      for (unsigned i = 0; i < 16; i += 2 * bytes) {
+        const unsigned src = i + (odd ? bytes : 0);
+        std::memcpy(result + i, first + src, bytes);
+        std::memcpy(result + i + bytes, second + src, bytes);
+      }
+      Put(inst, out);
+      return true;
+    }
     case Opcode::VectorDeinterleaveEven8: case Opcode::VectorDeinterleaveEven16:
     case Opcode::VectorDeinterleaveEven32: case Opcode::VectorDeinterleaveEven64:
     case Opcode::VectorDeinterleaveEvenLower8: case Opcode::VectorDeinterleaveEvenLower16:
@@ -3668,8 +4060,8 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
     // cache. See the class comment in interp.h.
     const BlockKey key = MakeKey(location);
     const bool cacheable = (memory_.ProtAt(location.PC()) & mem::kWrite) == 0;
-    const isa::TranslatedBlock* block = nullptr;
-    std::shared_ptr<isa::TranslatedBlock> uncached;
+    const InterpBlock* block = nullptr;
+    std::shared_ptr<InterpBlock> uncached;
     const std::size_t recent_index = ((key.pc >> 1) ^ (key.pc >> 9)) % recent_blocks_.size();
     auto& recent = recent_blocks_[recent_index];
     if (cacheable) {
@@ -3681,19 +4073,22 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
         // A hit in the previous generation: promote it, so a loop that was re-entered after a demotion
         // does not have to survive another one to stay cached.
         block = old->second.block.get();
-        blocks_.emplace(key, std::move(old->second));
-        blocks_old_.erase(old);
+        if (young_bytes_ + block->CacheBytes() <= kGenerationBytes) {
+          young_bytes_ += block->CacheBytes();
+          blocks_.emplace(key, std::move(old->second));
+          blocks_old_.erase(old);
+        }
       }
     }
     if (!block) {
       std::string err;
-      auto translated = isa::TranslateOne(memory_, location, &err);
+      auto translated = isa::TranslateOne(memory_, location, &err, isa::BlockUse::Interpret);
       if (!translated) {
         result.reason = StopReason::Fault;
         result.detail = std::move(err);
         break;
       }
-      uncached = std::make_shared<isa::TranslatedBlock>(std::move(*translated));
+      uncached = std::make_shared<InterpBlock>(std::move(*translated));
       block = uncached.get();
       // AOT task 4: a translate miss is a block start. That is true for the first execution of a
       // cacheable block and for every execution of one in a writable page (never cached), and it is the
@@ -3701,21 +4096,25 @@ RunResult InterpExecutor::Run(MachineState& state, unsigned max_instructions) {
       // the start was recorded when the block was first translated, and this loop's hot path must not
       // grow a dedupe lookup. `location` is still the block's entry descriptor here.
       rb::exec::trace::OnBlockEntry(location.PC(), location.TFlag());
-      ++translations_;
-      if (cacheable) {
-        if (blocks_.size() >= kBlockCacheLimit) {
+      translations_.store(++translation_count_, std::memory_order_relaxed);
+      if (cacheable && block->CacheBytes() <= kGenerationBytes && AdmitBlock()) {
+        if (young_bytes_ + block->CacheBytes() > kGenerationBytes) {
           // Generational, not a wholesale clear: the old code dropped every block the moment the cache
           // filled, so a working set slightly larger than the cap re-translated its hot code forever.
           // Demoting the young generation keeps everything the previous generation held for one more
           // pass, which is what an inner loop interleaved with a large working set needs.
           recent_blocks_.fill({});
+          if (!blocks_old_.empty() && !admission_) admission_ = 1;
           blocks_old_ = std::move(blocks_);
           blocks_.clear();
+          young_bytes_ = 0;
         }
+        young_bytes_ += block->CacheBytes();
         blocks_.emplace(key, CachedBlock{std::move(uncached)});
+        cached_count_.store(blocks_.size() + blocks_old_.size(), std::memory_order_relaxed);
       }
     }
-    if (cacheable) recent = {key, block};
+    if (cacheable && !uncached) recent = {key, block};
 
     // A predicated *block*, not merely a predicated terminal. Dynarmic's A32 translator splits an IT
     // sequence into one block per leg: the block carries `GetCondition()` and a
@@ -3822,6 +4221,18 @@ InterpExecutor::BlockKey InterpExecutor::MakeKey(const Dynarmic::A32::LocationDe
   return k;
 }
 
+// Once both generations overflow, admitting every miss lets a sequential
+// scan evict itself on every pass. Sample admissions with a per-executor
+// xorshift sequence so a power-of-two loop cannot starve a fixed set of PCs.
+// Hot blocks get repeated chances. First fills still admit every block.
+bool InterpExecutor::AdmitBlock() {
+  if (!admission_) return true;
+  admission_ ^= admission_ << 13;
+  admission_ ^= admission_ >> 17;
+  admission_ ^= admission_ << 5;
+  return (admission_ & 3u) == 0;
+}
+
 void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
   // The guest's own statement (arm_cacheflush) that executable bytes changed. Eviction is by *page
   // overlap*, not by start address: a flush names the bytes that were rewritten, and a block whose start
@@ -3836,6 +4247,7 @@ void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
     const GuestAddr bpage =
         static_cast<GuestAddr>(it->first.pc) & ~static_cast<GuestAddr>(mem::kGuestPage - 1);
     if (bpage >= from_page && bpage < to_page) {
+      young_bytes_ -= it->second.block->CacheBytes();
       it = blocks_.erase(it);
     } else {
       ++it;
@@ -3851,6 +4263,8 @@ void InterpExecutor::Invalidate(GuestAddr from, GuestAddr to) {
       ++it;
     }
   }
+  cached_count_.store(blocks_.size() + blocks_old_.size(), std::memory_order_relaxed);
+  if (blocks_old_.empty()) admission_ = 0;
 }
 
 }  // namespace rb::exec

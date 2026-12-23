@@ -8,6 +8,7 @@
 // Signature: "<ret>:<args>". Argument letters:
 //   i  int32 (sign-extended)        u  uint32 (zero-extended)       f  float        d  double (aligned pair)
 //   l  int64 (aligned pair)         p  guest pointer: 0 stays null, anything else must be guest memory
+//   b  as p, and the callee reads as many bytes as the integer argument before it says: passed as one block
 //   o  GL pointer-or-offset. If both interpretations are possible, consult the caller's buffer binding.
 //   h  a handle this table issued (0 = null) -> the host pointer
 // Return letters: v, i, u, f, d, l, and H (a host pointer, returned to the guest as a handle).

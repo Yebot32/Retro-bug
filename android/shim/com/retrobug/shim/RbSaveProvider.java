@@ -85,6 +85,7 @@ public final class RbSaveProvider extends ContentProvider {
                     // Created by this app, the folder is this app's: a file the launcher made there would not be readable.
                     File dir = c.getObbDir();
                     out.putBoolean("ok", dir != null && (dir.isDirectory() || dir.mkdirs()));
+                    if (!out.getBoolean("ok")) out.putString("message", "Android did not provide a writable expansion folder.");
                     if (dir != null) out.putString("dir", dir.getAbsolutePath());
                     return out;
                 }
@@ -92,12 +93,15 @@ public final class RbSaveProvider extends ContentProvider {
                     File dir = c.getObbDir();
                     if (dir == null || !SaveArchive.obbName(arg)) throw new IllegalArgumentException("not an OBB name: " + arg);
                     File part = new File(dir, arg + ".part"), to = new File(dir, arg);
-                    boolean ok = part.isFile() && (!to.exists() || to.delete()) && part.renameTo(to);
+                    boolean ok = part.length() > 0 && part.renameTo(to);
                     out.putBoolean("ok", ok);
+                    if (ok) out.putLong("bytes", to.length());
+                    else out.putString("message", "Could not replace " + arg + " in the game’s OBB folder.");
                     if (ok) Log.i(Shims.TAG, "obb: " + to + " (" + to.length() + " bytes) from the launcher");
                     return out;
                 }
                 case "status":
+                    out.putBoolean("validatedImport", true);
                     out.putBoolean("ok", true);
                     out.putBoolean("undo", new File(c.getNoBackupFilesDir(), UNDO).isFile());
                     return out;
@@ -109,8 +113,13 @@ public final class RbSaveProvider extends ContentProvider {
         } catch (Throwable t) {
             Log.i(Shims.TAG, "saves: " + method + " failed: " + t);
             out.putBoolean("ok", false);
-            out.putString("message", t instanceof java.io.IOException && t.getMessage() != null && t.getMessage().contains("ENOSPC")
-                    ? "The phone is out of storage space" : "Something went wrong in the game's copy (" + t.getClass().getSimpleName() + ")");
+            String detail = t.getMessage();
+            if (detail != null && detail.contains("ENOSPC")) detail = "The device is out of storage space.";
+            else if (t instanceof SecurityException || (detail != null && detail.contains("EACCES")))
+                detail = "Android denied access to the game's storage.";
+            else if (!(t instanceof java.io.IOException) || detail == null || detail.trim().isEmpty())
+                detail = "The game could not complete " + method + " (" + t.getClass().getSimpleName() + ").";
+            out.putString("message", detail);
             return out;
         }
     }

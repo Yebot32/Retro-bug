@@ -254,6 +254,78 @@ void vector_comparisons_produce_lane_masks() {
   CHECK(in.d[7] == 0);
 }
 
+void reciprocal_square_root() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VRSQRTE.F32 d1,d0; VRSQRTS.F32 d2,d0,d0; BX LR
+  const std::uint8_t program[] = {0xbb,0xff,0x80,0x15, 0x20,0xef,0x10,0x2f, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x400000003f800000ull;  // 1 and 2
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  const auto one = static_cast<std::uint32_t>(in.d[1]);
+  const auto two = in.d[1] >> 32;
+  CHECK(one >= 0x3f7f0000u && one <= 0x3f800000u);
+  CHECK(two >= 0x3f340000u && two <= 0x3f360000u);
+  CHECK(in.d[2] == 0xbf0000003f800000ull);  // (3 - x*x) / 2
+  CHECK((in.fpscr & 2u) == 0);  // padding must not raise divide-by-zero
+}
+
+void widening_products_and_pair_sums() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VMULL.{u16,s16,u32,s8} q1..q4,d0,d1; VPADD.I32 d10,d0,d1; BX LR.
+  const std::uint8_t program[] = {0x90,0xff,0x01,0x2c, 0x90,0xef,0x01,0x4c,
+                                  0xa0,0xff,0x01,0x6c, 0x80,0xef,0x01,0x8c, 0x20,0xef,0x11,0xab, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = UINT64_MAX;
+  in.d[1] = 0x0004000300020001ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x0001fffe0000ffffull && in.d[3] == 0x0003fffc0002fffdull);
+  CHECK(in.d[4] == 0xfffffffeffffffffull && in.d[5] == 0xfffffffcfffffffdull);
+  CHECK(in.d[6] == 0xffffffffull * 0x20001 && in.d[7] == 0xffffffffull * 0x40003);
+  CHECK(in.d[8] == 0x0000fffe0000ffffull && in.d[9] == 0x0000fffc0000fffdull);
+  CHECK(in.d[10] == 0x00060004fffffffeull);
+}
+
+void reverse_lane_groups() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VREV32.8 q1,q0; VREV64.16 q2,q0; VREV16.8 q3,q0; BX LR
+  const std::uint8_t program[] = {0xb0,0xff,0xc0,0x20, 0xb4,0xff,0x40,0x40, 0xb0,0xff,0x40,0x61, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x0706050403020100ull;
+  in.d[1] = 0x1716151413121110ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x0405060700010203ull && in.d[3] == 0x1415161710111213ull);
+  CHECK(in.d[4] == 0x0100030205040706ull);
+  CHECK(in.d[6] == 0x0607040502030001ull);
+}
+
+void paired_add_and_integer_extrema() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VPADDL.{u8,s8,u16,s16,u32,s32} q1..q6,q0; VMIN.S32 q7,q0,q1; VMAX.U8 q8,q0,q1; BX LR.
+  const std::uint8_t program[] = {0xb0,0xff,0xc0,0x22, 0xb0,0xff,0x40,0x42, 0xb4,0xff,0xc0,0x62,
+                                  0xb4,0xff,0x40,0x82, 0xb8,0xff,0xc0,0xa2, 0xb8,0xff,0x40,0xc2,
+                                  0x20,0xef,0x52,0xe6, 0x40,0xff,0x42,0x06, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[0] = UINT64_MAX;
+  in.d[1] = 0x0706050403020100ull;
+  const auto rr = Run(rig, program, sizeof program, in);
+  CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+  CHECK(in.d[2] == 0x01fe01fe01fe01feull && in.d[3] == 0x000d000900050001ull);
+  CHECK(in.d[4] == 0xfffefffefffefffeull);
+  CHECK(in.d[6] == 0x0001fffe0001fffeull);
+  CHECK(in.d[8] == 0xfffffffefffffffeull);
+  CHECK(in.d[10] == 0x1fffffffeull);
+  CHECK(in.d[12] == 0xfffffffffffffffeull);
+  CHECK(in.d[14] == UINT64_MAX && in.d[15] == in.d[3]);
+  CHECK(in.d[16] == UINT64_MAX && in.d[17] == 0x070d050903050101ull);
+}
+
 void zip_and_unzip_use_the_correct_vector_width() {
   Rig rig = build();
   if (!rig.ok) return;
@@ -289,9 +361,182 @@ void zip_and_unzip_use_the_correct_vector_width() {
   CHECK(in.d[11] == 0x0000001300000003ull);
 }
 
+// Reuse one read-only block with different data and flags. Writable test
+// pages normally skip the cache, so an ordinary one-shot test misses this path.
+void cached_operands_follow_live_state() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  std::string err;
+  // Thumb: adds r0, #1; eors r1, r0; bx lr.
+  const std::uint8_t program[] = {0x01, 0x30, 0x41, 0x40, 0x70, 0x47};
+  CHECK(rig.mem->Write(kCode, program, sizeof program));
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead, &err), err);
+  const auto run = [&](std::uint32_t initial, std::uint32_t increment) {
+    exec::MachineState state{};
+    state.mode = isa::Mode::Thumb;
+    state.pc = state.r[15] = kCode;
+    state.r[13] = kStackTop;
+    state.r[14] = kReturn;
+    state.r[0] = initial;
+    state.r[1] = 1;
+    const auto result = rig.exec->Run(state, 1000);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK(state.r[0] == initial + increment);
+    CHECK(state.r[1] == ((initial + increment) ^ 1u));
+    CHECK(((state.cpsr >> 30) & 1u) == (state.r[1] == 0));
+    CHECK(((state.cpsr >> 29) & 1u) == (state.r[0] < initial));
+  };
+  run(9, 1);
+  run(0, 1);
+  run(UINT32_MAX, 1);
+  run(0x7fffffffu, 1);
+  rig.exec->Invalidate(kCode, kCode + mem::kGuestPage);
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead | mem::kWrite, &err), err);
+  const std::uint8_t two = 2;
+  CHECK(rig.mem->Write(kCode, &two, 1));
+  CHECK_CTX(rig.mem->Protect(kCode, mem::kGuestPage, mem::kRead, &err), err);
+  run(1, 2);
+  run(UINT32_MAX, 2);
+}
+
+void transpose_lanes() {
+  const auto check = [](std::uint8_t opcode, std::uint8_t regs, std::uint64_t d0, std::uint64_t d1,
+                        std::uint64_t d2, std::uint64_t d3) {
+    Rig rig = build();
+    if (!rig.ok) return;
+    // Thumb VTRN q0, q1 or d0, d2 followed by bx lr.
+    const std::uint8_t program[] = {opcode, 0xff, regs, 0x00, 0x70, 0x47};
+    exec::MachineState in{};
+    in.d[0] = 0x0706050403020100ull;
+    in.d[1] = 0x0f0e0d0c0b0a0908ull;
+    in.d[2] = 0x1716151413121110ull;
+    in.d[3] = 0x1f1e1d1c1b1a1918ull;
+    const auto result = Run(rig, program, sizeof program, in);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK_CTX(in.d[0] == d0, Hex64(in.d[0]));
+    CHECK_CTX(in.d[1] == d1, Hex64(in.d[1]));
+    CHECK_CTX(in.d[2] == d2, Hex64(in.d[2]));
+    CHECK_CTX(in.d[3] == d3, Hex64(in.d[3]));
+  };
+  check(0xba, 0xc2, 0x1312111003020100ull, 0x1b1a19180b0a0908ull,
+        0x1716151407060504ull, 0x1f1e1d1c0f0e0d0cull);
+  check(0xb6, 0xc2, 0x1514050411100100ull, 0x1d1c0d0c19180908ull,
+        0x1716070613120302ull, 0x1f1e0f0e1b1a0b0aull);
+  check(0xb2, 0x82, 0x1606140412021000ull, 0x0f0e0d0c0b0a0908ull,
+        0x1707150513031101ull, 0x1f1e1d1c1b1a1918ull);
+}
+
+void arm_crypto_extension() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // AESE q0,q1 / AESMC q2,q0 / AESIMC q3,q2 / AESD q3,q1 / BX lr
+  const std::uint8_t code[] = {0xb0,0xff,0x02,0x03, 0xb0,0xff,0x80,0x43,
+                               0xb0,0xff,0xc4,0x63, 0xb0,0xff,0x42,0x63, 0x70,0x47};
+  exec::MachineState in{};
+  in.d[6] = in.d[7] = ~0ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK(in.d[0] == 0x6363636363636363ull && in.d[1] == in.d[0]);
+  CHECK(in.d[4] == in.d[0] && in.d[5] == in.d[1]);
+  CHECK(in.d[6] == 0 && in.d[7] == 0);
+}
+
+void table_lookup() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // VTBL.8 d0,{d2-d5},d1 / VTBX.8 d6,{d2},d1 / BX lr.
+  const std::uint8_t code[] = {0xb2, 0xff, 0x01, 0x0b, 0xb2, 0xff, 0x41, 0x68, 0x70, 0x47};
+  exec::MachineState in{};
+  in.d[1] = 0xff201f1810080700ull;
+  in.d[2] = 0x0807060504030201ull;
+  in.d[3] = 0x100f0e0d0c0b0a09ull;
+  in.d[4] = 0x1817161514131211ull;
+  in.d[5] = 0x201f1e1d1c1b1a19ull;
+  in.d[6] = 0x8877665544332211ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK_CTX(in.d[0] == 0x0000201911090801ull, Hex64(in.d[0]));
+  CHECK_CTX(in.d[6] == 0x8877665544330801ull, Hex64(in.d[6]));
+}
+
+void half_conversion() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // Thumb VCVT.F32.F16 q1,d0 / VCVT.F16.F32 d4,q1 / BX lr.
+  const std::uint8_t code[] = {0xb6, 0xff, 0x00, 0x27, 0xb6, 0xff, 0x02, 0x46, 0x70, 0x47};
+  exec::MachineState in{};
+  in.d[0] = 0x04008000c0003c00ull;  // 1, -2, -0, minimum normal half
+  in.d[5] = 0x1122334455667788ull;
+  const auto result = Run(rig, code, sizeof code, in);
+  CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+  CHECK_CTX(in.d[2] == 0xc00000003f800000ull, Hex64(in.d[2]));
+  CHECK_CTX(in.d[3] == 0x3880000080000000ull, Hex64(in.d[3]));
+  CHECK_CTX(in.d[4] == 0x04008000c0003c00ull, Hex64(in.d[4]));
+  CHECK(in.d[5] == 0x1122334455667788ull);
+}
+
+void immediate_right_shifts() {
+  const auto check = [](std::uint8_t op, std::uint8_t prefix, std::uint8_t src,
+                        std::uint64_t lo, std::uint64_t hi, std::uint64_t want_lo, std::uint64_t want_hi) {
+    Rig rig = build();
+    if (!rig.ok) return;
+    // VSHR q0, q1, #imm followed by bx lr (Thumb).
+    const std::uint8_t program[] = {op, prefix, src, 0x00, 0x70, 0x47};
+    exec::MachineState in{};
+    in.d[2] = lo;
+    in.d[3] = hi;
+    const auto result = Run(rig, program, sizeof program, in);
+    CHECK_CTX(result.reason == exec::StopReason::Returned, result.detail);
+    CHECK_CTX(in.d[0] == want_lo, Hex64(in.d[0]));
+    CHECK_CTX(in.d[1] == want_hi, Hex64(in.d[1]));
+  };
+  check(0x8f, 0xef, 0x52, 0x807fff01807fff01ull, 0x03, 0xc03fff00c03fff00ull, 1);
+  check(0x90, 0xef, 0x52, 0x80007fffffff0001ull, 0, 0xffff0000ffff0000ull, 0);
+  check(0xbc, 0xef, 0x52, 0x800000007fffffffull, 0xffffffff00000010ull,
+        0xf800000007ffffffull, 0xffffffff00000001ull);
+  check(0x80, 0xef, 0xd2, 1ull << 63, 1, ~0ull, 0);
+  check(0x80, 0xff, 0xd2, ~0ull, 1, 0, 0);
+}
+
 }  // namespace
 
+static void scalar_saturation_and_sticky_q() {
+  Rig rig = build();
+  if (!rig.ok) return;
+  // usat r0,#8,r0; ssat r1,#8,r1; usat r2,#0,r2; ssat r3,#32,r3; bx lr
+  const std::uint8_t program[] = {0x80,0xf3,0x08,0x00, 0x01,0xf3,0x07,0x01,
+                                  0x82,0xf3,0x00,0x02, 0x03,0xf3,0x1f,0x03, 0x70,0x47};
+  constexpr unsigned q = 1u << 27;
+  struct Case { unsigned a, b, c, initial, ra, rb, expected; };
+  for (auto t : {Case{255,127,0,0,255,127,0}, Case{0,0xffffff80,0,q,0,0xffffff80,q},
+                 Case{256,0,0,0,255,0,q}, Case{0xffffffff,0,0,0,0,0,q},
+                 Case{7,128,0,0,7,127,q}, Case{7,0xffffff7f,0,0,7,0xffffff80,q},
+                 Case{7,0,1,0,7,0,q}}) {
+    exec::MachineState in{};
+    in.cpsr |= t.initial;
+    in.r[0] = t.a;
+    in.r[1] = t.b;
+    in.r[2] = t.c;
+    in.r[3] = 0x80000000;
+    auto rr = Run(rig, program, sizeof program, in);
+    CHECK_CTX(rr.reason == exec::StopReason::Returned, rr.detail);
+    CHECK(in.r[0] == t.ra && in.r[1] == t.rb && in.r[2] == 0 && in.r[3] == 0x80000000);
+    CHECK((in.cpsr & q) == t.expected);
+  }
+}
+
 int main() {
+  scalar_saturation_and_sticky_q();
+  cached_operands_follow_live_state();
+  transpose_lanes();
+  arm_crypto_extension();
+  table_lookup();
+  half_conversion();
+  immediate_right_shifts();
+  reciprocal_square_root();
+  widening_products_and_pair_sums();
+  reverse_lane_groups();
+  paired_add_and_integer_extrema();
   vshl_i32_shifts_each_lane_left();
   vshl_i32_shift_amount_masks_the_lane();
   vshl_i16_shifts_both_halves_of_the_quad();

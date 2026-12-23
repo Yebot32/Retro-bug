@@ -11,6 +11,8 @@
 // assets/rbshim.dex, which the repackager adds to a game as an extra classesN.dex. Public API only, API <= 24.
 package com.retrobug.shim;
 
+import android.os.Parcel;
+import android.os.IBinder;
 import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentCallbacks;
@@ -24,12 +26,20 @@ import android.os.Bundle;
 import android.os.StrictMode;
 import android.util.Log;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.List;
 
 public final class Shims {
     public static final String TAG = "RBSHIM";
     public static final String TARGET_SDK = "target-sdk";
+    public static final String RECEIVERS = "receivers";
+    public static final String DEVICE_IDS = "device-ids";
     public static final String STRICT_NETWORK = "strict-network";
     public static final String FILE_URI = "file-uri";
     public static final String PERMISSIONS = "permissions";
@@ -55,6 +65,8 @@ public final class Shims {
                     case STRICT_NETWORK: strictNetwork(out); break;
                     case FILE_URI: fileUri(out); break;
                     case PERMISSIONS: permissions(ctx, out); break;
+                    case RECEIVERS: receivers(out); break;
+                    case DEVICE_IDS: deviceIds(out); break;
                     default: say(out, "shim " + id + " FAILED: unknown shim id (newer repackager than runtime?)");
                 }
             } catch (Throwable t) {
@@ -104,9 +116,17 @@ public final class Shims {
     // ---------------------------------------------------------------- strict-network / file-uri
 
     static void strictNetwork(List<String> out) {
+        permitMainThreadNetwork();
+        // handleBindApplication puts the saved policy back once providers are created: apply it again after that.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() { permitMainThreadNetwork(); }
+        });
+        say(out, "shim " + STRICT_NETWORK + ": main-thread network allowed (no NetworkOnMainThreadException)");
+    }
+
+    private static void permitMainThreadNetwork() {
         StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder(StrictMode.getThreadPolicy())
                 .permitNetwork().build());
-        say(out, "shim " + STRICT_NETWORK + ": main-thread network allowed (no NetworkOnMainThreadException)");
     }
 
     static void fileUri(List<String> out) {
@@ -114,6 +134,104 @@ public final class Shims {
         // detection the platform turns on for a release app at this target, so LAX loses nothing else.
         StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX);
         say(out, "shim " + FILE_URI + ": file:// Uris may leave the process (no FileUriExposedException)");
+    }
+
+    // ---------------------------------------------------------------- receivers
+
+    /**
+     * Android 14 checks the export flag in the system server against the copy's real target, so the in-process target
+     * does not help: the request itself is given the flag, by standing in front of this process's activity manager.
+     */
+    static void receivers(List<String> out) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 34) return;
+        Field holder = android.app.ActivityManager.class.getDeclaredField("IActivityManagerSingleton");
+        holder.setAccessible(true);
+        final Object singleton = holder.get(null);
+        Class<?> type = Class.forName("android.util.Singleton");
+        type.getMethod("get").invoke(singleton);  // creates the instance before it is replaced
+        Field instance = type.getDeclaredField("mInstance");
+        instance.setAccessible(true);
+        final Object real = instance.get(singleton);
+        Class<?> am = Class.forName("android.app.IActivityManager");
+        instance.set(singleton, Proxy.newProxyInstance(am.getClassLoader(), new Class<?>[]{am},
+                new InvocationHandler() {
+                    @Override public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                        // The flags are the last argument of registerReceiver and of registerReceiverWithFeature.
+                        if (m.getName().startsWith("registerReceiver") && args != null
+                                && args[args.length - 1] instanceof Integer) {
+                            args[args.length - 1] = ReceiverFlags.withExport((Integer) args[args.length - 1]);
+                        }
+                        try {
+                            return m.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    }
+                }));
+        say(out, "shim " + RECEIVERS + ": registerReceiver without RECEIVER_* is exported, as before Android 14");
+    }
+
+    // ---------------------------------------------------------------- device-ids
+
+    /**
+     * Stands in front of this process's two telephony binders and turns the identifier refusal into "no ID". The
+     * binder cache is filled before TelephonyManager first asks, so the game's Java and native calls both pass here.
+     */
+    @SuppressWarnings("unchecked")
+    static void deviceIds(List<String> out) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 29) return;
+        Class<?> manager = Class.forName("android.os.ServiceManager");
+        Method lookup = manager.getMethod("getService", String.class);
+        Field field = manager.getDeclaredField("sCache");
+        field.setAccessible(true);
+        Map<String, IBinder> cache = (Map<String, IBinder>) field.get(null);
+        for (String name : new String[]{"phone", "iphonesubinfo"}) {
+            IBinder real = (IBinder) lookup.invoke(null, name);
+            if (real != null) cache.put(name, refusalAsNone(real));  // a tablet without a radio has neither
+        }
+        say(out, "shim " + DEVICE_IDS + ": a refused device or subscriber ID reads as none");
+    }
+
+    private static IBinder refusalAsNone(final IBinder real) {
+        return (IBinder) Proxy.newProxyInstance(IBinder.class.getClassLoader(), new Class<?>[]{IBinder.class},
+                new InvocationHandler() {
+                    @Override public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                        // No local interface, so the framework's stub talks to this object's transact.
+                        if (m.getName().equals("queryLocalInterface")) return null;
+                        if (m.getName().equals("equals")) return proxy == args[0];
+                        Object result;
+                        try {
+                            result = m.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                        if (m.getName().equals("transact") && args[2] != null) {
+                            blankRefusal((Parcel) args[2]);
+                        }
+                        return result;
+                    }
+                });
+    }
+
+    private static void blankRefusal(Parcel reply) {
+        int at = reply.dataPosition();
+        try {
+            reply.readException();
+            reply.setDataPosition(at);
+        } catch (SecurityException e) {
+            if (!DeviceIds.isRefusal(e.getMessage())) {
+                reply.setDataPosition(at);
+                return;
+            }
+            // The refused calls all return a String: answer "no exception, null".
+            reply.setDataSize(0);
+            reply.setDataPosition(0);
+            reply.writeNoException();
+            reply.writeString(null);
+            reply.setDataPosition(0);
+        } catch (RuntimeException e) {
+            reply.setDataPosition(at);
+        }
     }
 
     // ---------------------------------------------------------------- permissions
@@ -163,7 +281,16 @@ public final class Shims {
                 asked = true;
                 try {
                     List<String> still = missingDangerous(a, missing.toArray(new String[0]));
+                    // Once per install: a refused permission is not asked again, since the dialog (even one the
+                    // platform closes unseen) counts as the player leaving, and some games quit on that.
+                    android.content.SharedPreferences asks = a.getSharedPreferences("rb-permissions", Context.MODE_PRIVATE);
+                    for (java.util.Iterator<String> i = still.iterator(); i.hasNext(); ) {
+                        if (asks.getBoolean(i.next(), false)) i.remove();
+                    }
                     if (still.isEmpty()) return;
+                    android.content.SharedPreferences.Editor edit = asks.edit();
+                    for (String p : still) edit.putBoolean(p, true);
+                    edit.commit();
                     a.requestPermissions(still.toArray(new String[0]), PERMISSION_REQUEST);
                     Log.i(TAG, "shim " + PERMISSIONS + ": asked " + still + " from " + a.getClass().getName());
                 } catch (Throwable t) {

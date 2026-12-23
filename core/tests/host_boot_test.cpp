@@ -18,10 +18,12 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <sstream>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -299,6 +301,8 @@ void boots_a_scope_and_the_sibling_first(const std::string& apk) {
   const std::uint32_t h = boot.DlOpen("librbleaf.so", &why);
   CHECK_CTX(h != 0, why);
   if (h != 0) {
+    CHECK(boot.DlOpen("rbleaf", &why) == h);
+    CHECK(boot.DlOpen("missing/rbleaf", &why) == 0);
     const auto add = boot.DlSym(h, "leaf_add");
     CHECK_CTX(add.has_value(), "leaf_add not found through the handle");
     CHECK(!boot.DlSym(h, "rb_no_such_symbol").has_value());
@@ -469,6 +473,21 @@ void unity_can_cache_its_player_callbacks_and_power_methods() {
   const auto activity = java.NewInstance("com/unity3d/player/UnityPlayerActivity");
   const auto system = java.GetMethodID(context_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", false);
   const auto manager = java.Call('L', false, activity, 0, system, {power});
+  {
+    const auto sys = java.FindClass("java/lang/System");
+    const auto hash = java.GetMethodID(sys, "identityHashCode", "(Ljava/lang/Object;)I", true);
+    CHECK(hash != 0);
+    const auto alias = java.NewGlobalRef(activity);
+    const auto id = java.Call('I', true, sys, 0, hash, {activity});
+    CHECK(id && id == java.Call('I', true, sys, 0, hash, {alias}));
+    CHECK(java.Call('I', true, sys, 0, hash, {0}) == 0);
+    java.DeleteGlobalRef(alias);
+    const auto field = java.GetFieldID(context_class, "VIBRATOR_SERVICE", "Ljava/lang/String;", true);
+    const auto key = java.GetField('L', true, context_class, field);
+    const auto vibrator = java.Call('L', false, activity, 0, system, {key});
+    const auto has = java.GetMethodID(java.GetObjectClass(vibrator), "hasVibrator", "()Z", false);
+    CHECK(vibrator && has && java.Call('Z', false, vibrator, 0, has, {}) == 0);
+  }
   const auto wake = java.GetMethodID(java.GetObjectClass(manager), "newWakeLock",
                                     "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;", false);
   const auto lock = java.Call('L', false, manager, 0, wake, {1, java.NewString(u"fixture")});
@@ -485,6 +504,9 @@ void unity_can_cache_its_player_callbacks_and_power_methods() {
 void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   test::ZipWriter zip;
   zip.AddStored("assets/bin/Data/boot.config", test::Bytes("xyz"));
+  zip.AddStored("assets/utf.config", test::Bytes("a=1\nb=\xc3\xa9\n"));
+  zip.AddStored("lib/armeabi-v7a/libil2cpp.so", test::Bytes("guest"));
+  zip.AddStored("lib/arm64-v8a/libother.so", test::Bytes("wrong ABI"));
   const auto path = WriteTempApk(zip.Finish());
   CHECK(!path.empty());
   if (path.empty()) return;
@@ -492,13 +514,37 @@ void unity_reads_apk_asset_streams_and_finds_its_obb_directory() {
   java::AndroidEnv env;
   env.obb_dir = "/games/test/obb";
   java::InstallAndroidBase(java, env);
-  platform::ios::UnityBootstrap::InstallJava(java, path, {env.package_name, u"1", 1});
+  platform::ios::UnityBootstrap::JavaServices services;
+  services.native_library_dir = path + "/lib/armeabi-v7a/";
+  platform::ios::UnityBootstrap::InstallJava(java, path, {env.package_name, u"1", 1}, services);
+  const auto loader_ref = java.NewInstance("java/lang/ClassLoader");
+  const auto find = java.GetMethodID(java.GetObjectClass(loader_ref), "findLibrary",
+                                     "(Ljava/lang/String;)Ljava/lang/String;", false);
+  const auto lookup = [&](const std::u16string& lib) {
+    return java.Call('L', false, loader_ref, 0, find, {java.NewString(lib)});
+  };
+  const auto expected_path = std::u16string(path.begin(), path.end()) + u"/lib/armeabi-v7a/libil2cpp.so";
+  CHECK(java.GetStringChars(lookup(u"il2cpp")) == expected_path);
+  CHECK(lookup(u"other") == 0);
+  CHECK(lookup(u"../other") == 0);
+  CHECK(lookup(u"missing") == 0);
   const auto manager = java.NewInstance("android/content/res/AssetManager");
   const auto cls = java.GetObjectClass(manager);
   const auto open = java.GetMethodID(cls, "open", "(Ljava/lang/String;)Ljava/io/InputStream;", false);
   const auto name = java.NewString(u"bin/Data/boot.config");
   const auto stream = java.Call('L', false, manager, 0, open, {name});
   const auto stream_class = java.GetObjectClass(stream);
+  const auto config = java.Call('L', false, manager, 0, open, {java.NewString(u"utf.config")});
+  const auto scanner = java.NewInstance("java/util/Scanner");
+  const auto scanner_cls = java.GetObjectClass(scanner);
+  const auto ctor = java.GetMethodID(scanner_cls, "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V", false);
+  const auto delimiter = java.GetMethodID(scanner_cls, "useDelimiter", "(Ljava/lang/String;)Ljava/util/Scanner;", false);
+  const auto next = java.GetMethodID(scanner_cls, "next", "()Ljava/lang/String;", false);
+  CHECK(ctor && delimiter && next);
+  java.Call('V', false, scanner, 0, ctor, {config, java.NewString(u"UTF-8")});
+  const auto whole = java.Call('L', false, scanner, 0, delimiter, {java.NewString(u"\\A")});
+  CHECK(java.ObjectOf(whole) == java.ObjectOf(scanner));
+  CHECK(java.GetStringChars(java.Call('L', false, whole, 0, next, {})) == u"a=1\nb=\u00e9\n");
   const auto read = java.GetMethodID(stream_class, "read", "()I", false);
   CHECK(java.Call('I', false, stream, 0, read, {}) == 'x');
   const auto read_bytes = java.GetMethodID(stream_class, "read", "([BII)I", false);
@@ -581,6 +627,48 @@ void unity_can_read_committed_preferences_and_probe_android_services() {
   CHECK(!java.ExceptionCheck());
 }
 
+void unity_preferences_outlive_the_game() {
+  const auto file = (std::filesystem::temp_directory_path() / "rb-shared-preferences").string();
+  std::error_code ignored;
+  std::filesystem::remove(file, ignored);
+  // Each pass is one launch; the second must find what the first saved. The last starts from a cut-short file.
+  for (int launch = 0; launch < 3; ++launch) {
+    if (launch == 2) std::filesystem::resize_file(file, std::filesystem::file_size(file) - 3, ignored);
+    java::TableJava java;
+    java::AndroidEnv env;
+    java::InstallAndroidBase(java, env);
+    java::InstallDlgl(java, env);
+    platform::ios::UnityBootstrap::JavaServices services;
+    services.preferences_file = file;
+    platform::ios::UnityBootstrap::InstallJava(java, "/games/test.apk", {env.package_name, u"1", 1}, services);
+    const auto activity = java.NewInstance("com/unity3d/player/UnityPlayerActivity");
+    const auto get_prefs = java.GetMethodID(java.GetObjectClass(activity), "getSharedPreferences",
+                                            "(Ljava/lang/String;I)Landroid/content/SharedPreferences;", false);
+    const auto prefs = java.Call('L', false, activity, 0, get_prefs, {java.NewString(u"game"), 0});
+    const auto prefs_class = java.GetObjectClass(prefs);
+    const auto get_int = java.GetMethodID(prefs_class, "getInt", "(Ljava/lang/String;I)I", false);
+    const auto level = java.NewString(u"level");
+    const auto old = java.NewInstance("com/unity3d/player/PlayerPrefs");
+    const auto old_class = java.GetObjectClass(old);
+    const auto get_text = java.GetMethodID(old_class, "GetString",
+                                           "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+    const auto name = java.Call('L', false, old, 0, get_text, {java.NewString(u"name"), java.NewString(u"none")});
+    CHECK(java.Call('I', false, prefs, 0, get_int, {level, 1}) == (launch == 0 ? 1u : 7u));
+    CHECK(java.GetStringChars(name) == (launch == 1 ? u"Bug \u00e9" : u"none"));
+    if (launch != 0) continue;
+    const auto edit = java.GetMethodID(prefs_class, "edit", "()Landroid/content/SharedPreferences$Editor;", false);
+    const auto editor = java.Call('L', false, prefs, 0, edit, {});
+    const auto editor_class = java.GetObjectClass(editor);
+    java.Call('L', false, editor, 0, java.GetMethodID(editor_class, "putInt",
+              "(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;", false), {level, 7});
+    java.Call('Z', false, editor, 0, java.GetMethodID(editor_class, "commit", "()Z", false), {});
+    java.Call('Z', false, old, 0, java.GetMethodID(old_class, "SetString", "(Ljava/lang/String;Ljava/lang/String;)Z",
+              false), {java.NewString(u"name"), java.NewString(u"Bug \u00e9")});
+    CHECK(!java.ExceptionCheck());
+  }
+  std::filesystem::remove(file, ignored);
+}
+
 void proc_maps_describes_guest_addresses_and_permissions() {
   runtime::GuestProcessOptions options;
   options.ctor_tier = 1;
@@ -594,7 +682,35 @@ void proc_maps_describes_guest_addresses_and_permissions() {
   CHECK_CTX(process->memory().Map(0x42000, 0x1000, mem::kNone, &error), error);
   CHECK(process->memory().ProtAt(0x40000) == mem::kRead);
   CHECK(process->memory().ProtAt(0x41000) == (mem::kRead | mem::kWrite));
+  auto& monitor = process->monitor();
+  monitor.set_host_io(true);
+  monitor.set_directory_alias("/obb", "/dev");
+  const auto open_guest = [&](const std::string& path) {
+    CHECK(process->memory().Write(0x41000, path.c_str(), path.size() + 1));
+    exec::MachineState s{};
+    s.r[7] = 322;  // openat
+    s.r[0] = static_cast<std::uint32_t>(-100);
+    s.r[1] = 0x41000;
+    return monitor.Handle(s, 0).r0;
+  };
+  const auto fd = open_guest("/obb/null");
+  CHECK(fd >= 0);
+  if (fd >= 0) ::close(fd);
+  CHECK(open_guest("/obb/../dev/null") < 0);
+  CHECK(open_guest("/obb2/null") < 0);
   const auto maps = process->ProcMaps();
+  const auto stat = process->ProcStat();
+  std::istringstream fields(stat);
+  std::string token;
+  unsigned count = 0;
+  while (fields >> token) {
+    ++count;
+    if (count == 1) CHECK(token == std::to_string(GuestProcess::kPid));
+    if (count == 28) CHECK(token == std::to_string(process->stack_top()));
+  }
+  CHECK(count == 52);
+  CHECK(stat.ends_with('\n'));
+  CHECK(process->memory().ProtAt(process->stack_top() - 1) & mem::kWrite);
   CHECK_CTX(maps.find("00040000-00041000 r--p 00000000 00:00 0\n") != std::string::npos, maps);
   CHECK_CTX(maps.find("00041000-00042000 rw-p 00000000 00:00 0\n") != std::string::npos, maps);
   CHECK_CTX(maps.find("00042000-00043000 ---p 00000000 00:00 0\n") != std::string::npos, maps);
@@ -646,6 +762,22 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   CHECK(j.FieldOf(j.ObjectOf(metrics), "densityDpi") == 320);
 
   const auto pm = invoke('L', activity, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+  const auto packs = j.FindClass("com/unity3d/player/AssetPackManagerWrapper");
+  const auto init = j.GetMethodID(packs, "init",
+      "(Landroid/content/Context;)Lcom/unity3d/player/AssetPackManagerWrapper;", true);
+  CHECK(init != 0);
+  const auto wrapper = j.Call('L', true, 0, packs, init, {activity});
+  CHECK(wrapper != 0);
+  CHECK(invoke('Z', wrapper, "playCoreApiMissing", "()Z") == 1);
+  const auto path = invoke('L', wrapper, "getAssetPackPath", "(Ljava/lang/String;)Ljava/lang/String;",
+                           {j.NewString(u"missing")});
+  CHECK(path != 0 && j.GetStringChars(path).empty());
+  const auto intent = j.NewInstance("android/content/Intent");
+  const auto flagged = invoke('L', intent, "addFlags", "(I)Landroid/content/Intent;", {4});
+  CHECK(j.ObjectOf(flagged) == j.ObjectOf(intent));
+  const auto results = invoke('L', pm, "queryIntentActivities", "(Landroid/content/Intent;I)Ljava/util/List;",
+                              {flagged, 0x20});
+  CHECK(invoke('Z', results, "isEmpty", "()Z") == 1);
   const auto application = invoke('L', pm, "getApplicationInfo",
       "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;", {j.NewString(u"fixture.unity"), 0x80});
   CHECK(j.FieldOf(j.ObjectOf(application), "targetSdkVersion") == 27);
@@ -666,6 +798,102 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   j.DefineMethod("fixture/Callback", "run", "()V", false, [&](auto&, int, const auto&) { ++runs; return 0u; });
   const auto runnable = j.NewInstance("fixture/Callback");
   const auto handler_class = j.FindClass("android/os/Handler");
+  const auto helper = j.FindClass("com/unity3d/player/ReflectionHelper");
+  const auto ctor_lookup = j.GetMethodID(helper, "getConstructorID",
+      "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;", true);
+  CHECK(ctor_lookup != 0);
+  const auto reflected = j.Call('L', true, helper, 0, ctor_lookup, {handler_class, j.NewString(u"()V")});
+  CHECK(j.ObjectClassName(j.ObjectOf(reflected)) == "java/lang/reflect/Constructor");
+  std::string member_name, descriptor;
+  bool static_member = true;
+  const auto recovered = j.FromReflected(reflected, false, &member_name, &descriptor, &static_member);
+  CHECK(recovered == j.GetMethodID(handler_class, "<init>", "()V", false));
+  CHECK(member_name == "<init>" && descriptor == "()V" && !static_member);
+  const auto method_lookup = j.GetMethodID(helper, "getMethodID",
+      "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;", true);
+  const auto method_ref = j.Call('L', true, helper, 0, method_lookup,
+      {handler_class, j.NewString(u"getLooper"), j.NewString(u"()Landroid/os/Looper;"), 0});
+  CHECK(j.FromReflected(method_ref, false, &member_name, &descriptor, &static_member) ==
+        j.GetMethodID(handler_class, "getLooper", "()Landroid/os/Looper;", false));
+  CHECK(member_name == "getLooper" && !static_member);
+  const auto class_cls = j.FindClass("java/lang/Class");
+  const auto class_ref = j.Call('L', true, helper, 0, method_lookup,
+      {class_cls, j.NewString(u"forName"), j.NewString(u"(Ljava/lang/String;)Ljava/lang/Object;"), 1});
+  const auto class_id = j.FromReflected(class_ref, false, &member_name, &descriptor, &static_member);
+  CHECK(class_id && static_member && descriptor == "(Ljava/lang/String;)Ljava/lang/Class;");
+  CHECK(j.IsSameObject(j.Call('L', true, class_cls, 0, class_id, {j.NewString(u"android.os.Handler")}), handler_class));
+  CHECK(j.GetMethodID(class_cls, "forName", "(Ljava/lang/String;)Ljava/lang/Object;", true) == 0);
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  CHECK(!j.ResolveReflectedMethod(j.GetObjectClass(display), "getRotation", "()Ljava/lang/Object;", false));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  const auto field_lookup = j.GetMethodID(helper, "getFieldID",
+      "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;", true);
+  const auto version_cls = j.FindClass("android/os/Build$VERSION");
+  const auto sdk = j.Call('L', true, helper, 0, field_lookup,
+      {version_cls, j.NewString(u"SDK_INT"), j.NewString(u""), 1});
+  CHECK(sdk != 0);
+  CHECK(j.IsSameObject(invoke('L', sdk, "getDeclaringClass", "()Ljava/lang/Class;"), version_cls));
+  const auto signature_id = j.GetMethodID(helper, "getFieldSignature",
+      "(Ljava/lang/reflect/Field;)Ljava/lang/String;", true);
+  CHECK(j.GetStringChars(j.Call('L', true, helper, 0, signature_id, {sdk})) == u"I");
+  CHECK(j.FromReflected(sdk, true, &member_name, &descriptor, &static_member) ==
+        j.GetFieldID(version_cls, "SDK_INT", "I", true));
+  CHECK(!j.GetFieldID(version_cls, "SDK_INT", "", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  const auto player_cls = j.FindClass("com/unity3d/player/UnityPlayer");
+  const auto field_ref = j.Call('L', true, helper, 0, field_lookup,
+      {player_cls, j.NewString(u"currentActivity"), j.NewString(u"Landroid/app/Activity;"), 1});
+  CHECK(j.FromReflected(field_ref, true, &member_name, &descriptor, &static_member) ==
+        j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true));
+  CHECK(member_name == "currentActivity" && static_member);
+  const auto loose_field = j.Call('L', true, helper, 0, field_lookup,
+      {player_cls, j.NewString(u"currentActivity"), j.NewString(u"Ljava/lang/Object;"), 1});
+  const auto activity_id = j.FromReflected(loose_field, true, &member_name, &descriptor, &static_member);
+  CHECK(activity_id && descriptor == "Landroid/app/Activity;" && static_member);
+  j.SetField('L', true, player_cls, activity_id, activity);
+  const auto exact_id = j.GetFieldID(player_cls, "currentActivity", "Landroid/app/Activity;", true);
+  CHECK(activity_id == exact_id && j.IsSameObject(j.GetField('L', true, player_cls, exact_id), activity));
+  CHECK(!j.GetFieldID(player_cls, "currentActivity", "Ljava/lang/Object;", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  CHECK(!j.ResolveReflectedField(j.FindClass("android/content/pm/ActivityInfo"),
+                                "SCREEN_ORIENTATION_SENSOR_LANDSCAPE", "Ljava/lang/Object;", true));
+  CHECK(j.ExceptionCheck());
+  j.ExceptionClear();
+  const auto run_cls = j.FindClass("java/lang/Runnable");
+  const auto one = j.GetMethodID(helper, "newProxyInstance", "(ILjava/lang/Class;)Ljava/lang/Object;", true);
+  const auto many = j.GetMethodID(helper, "newProxyInstance", "(I[Ljava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(one && many);
+  const auto interfaces = j.NewArray('L', 1, j.FindClass("java/lang/Class"), run_cls);
+  unsigned callbacks = 0;
+  j.set_native_invoker([&](const auto& method, auto, const auto& args, auto*) {
+    CHECK(method == "nativeProxyInvoke(ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;");
+    CHECK(args.size() == 3 && args[0] == 42 && j.GetStringChars(args[1]) == u"run" && args[2] == 0);
+    ++callbacks;
+    return 0u;
+  });
+  invoke('V', j.Call('L', true, helper, 0, one, {42, run_cls}), "run", "()V");
+  invoke('V', j.Call('L', true, helper, 0, many, {42, interfaces}), "run", "()V");
+  CHECK(callbacks == 2);
+  const auto wide = j.GetMethodID(helper, "newProxyInstance", "(JLjava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(wide != 0);
+  j.set_native_invoker([&](const auto& method, auto, const auto& args, auto*) {
+    CHECK(method == "nativeProxyInvoke(JLjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;");
+    CHECK(args.size() == 3 && j.GetStringChars(args[1]) == u"run" && args[2] == 0);
+    CHECK(args[0] == (callbacks == 2 ? 42ull : 0x10000002aull));
+    ++callbacks;
+    return 0u;
+  });
+  invoke('V', j.Call('L', true, helper, 0, wide, {42, run_cls}), "run", "()V");
+  invoke('V', j.Call('L', true, helper, 0, wide, {0x10000002aull, run_cls}), "run", "()V");
+  const auto wide_many = j.GetMethodID(helper, "newProxyInstance", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true);
+  CHECK(wide_many != 0);
+  invoke('V', j.Call('L', true, helper, 0, wide_many, {0x10000002aull, interfaces}), "run", "()V");
+  CHECK(callbacks == 5);
+  j.set_native_invoker({});
   const auto handler = j.NewObject(handler_class, j.GetMethodID(handler_class, "<init>", "()V", false), {});
   CHECK(invoke('Z', handler, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1 && runs == 0);
   std::string why;
@@ -675,6 +903,44 @@ void unity_android_contract_covers_display_library_loading_and_main_looper() {
   invoke('V', handler, "removeCallbacks", "(Ljava/lang/Runnable;)V", {runnable});
   CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why), why);
   CHECK(runs == 1);
+  const auto worker = j.FindClass("android/os/HandlerThread");
+  const auto thread = j.NewObject(worker, j.GetMethodID(worker, "<init>", "(Ljava/lang/String;)V", false),
+                                  {j.NewString(u"UnityChoreographer")});
+  invoke('V', thread, "start", "()V");
+  const auto queue = invoke('L', thread, "getLooper", "()Landroid/os/Looper;");
+  CHECK(queue != 0);
+  const auto worker_init = j.GetMethodID(handler_class, "<init>", "(Landroid/os/Looper;)V", false);
+  const auto background = j.NewObject(handler_class, worker_init, {queue});
+  CHECK(invoke('Z', background, "post", "(Ljava/lang/Runnable;)Z", {runnable}) == 1);
+  CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why), why);
+  CHECK(runs == 1);
+  CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why, true), why);
+  CHECK(runs == 2);
+  {
+    const auto proxy_class = j.FindClass("bitter/jnibridge/JNIBridge");
+    const auto create = j.GetMethodID(proxy_class, "newInterfaceProxy", "(J[Ljava/lang/Class;)Ljava/lang/Object;", true);
+    const auto classes = j.NewArray('L', 2, class_cls, j.FindClass("android/os/Handler$Callback"));
+    j.SetObjectArrayElement(classes, 1, j.FindClass("android/view/Choreographer$FrameCallback"));
+    const auto both = j.Call('L', true, proxy_class, 0, create, {71, classes});
+    CHECK(both && j.GetMethodID(j.GetObjectClass(both), "doFrame", "(J)V", false));
+    const auto make = j.GetMethodID(handler_class, "<init>", "(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", false);
+    const auto target = j.NewObject(handler_class, make, {queue, both});
+    const auto msg = invoke('L', target, "obtainMessage", "(I)Landroid/os/Message;", {9});
+    int delivered = 0;
+    j.set_native_invoker([&](const auto&, auto, const auto& args, auto*) {
+      CHECK(args.size() == 4 && args[0] == 71);
+      CHECK(j.IsSameObject(j.GetObjectArrayElement(args.at(3), 0), msg));
+      ++delivered;
+      return 0u;
+    });
+    invoke('V', msg, "sendToTarget", "()V");
+    CHECK(delivered == 0);
+    CHECK_CTX(platform::ios::UnityBootstrap::RunJavaTasks(j, tasks, &why, true), why);
+    CHECK(delivered == 1);
+    j.set_native_invoker({});
+  }
+  CHECK(invoke('Z', thread, "quitSafely", "()Z") == 1);
+  CHECK(invoke('L', thread, "getLooper", "()Landroid/os/Looper;") == 0);
 }
 
 void java_exceptions_are_isolated_by_thread() {
@@ -827,10 +1093,58 @@ void apk_icon_uses_the_manifest_and_density() {
 
 }  // namespace
 
+void unity_web_requests_read_the_apk_and_report_the_web_as_offline() {
+  rb::test::ZipWriter zip;
+  const std::string body = "streamed";
+  zip.AddStored("assets/data.txt", std::vector<std::uint8_t>(body.begin(), body.end()));
+  const auto apk = WriteTempApk(zip.Finish());
+  java::TableJava java;
+  java::InstallAndroidBase(java, {});
+  const auto tasks = platform::ios::UnityBootstrap::InstallJava(java, apk, {"com.example", u"1", 1});
+  std::vector<std::string> called;
+  std::string received;
+  java.set_native_invoker([&](const std::string& name, abi::HostRef, const std::vector<std::uint64_t>& args,
+                              std::string*) -> std::uint64_t {
+    called.push_back(name);
+    if (name == "readCallback(I[BI)Z") {
+      received.resize(args.at(2));
+      java.GetArrayRegion('B', args.at(1), 0, static_cast<std::int32_t>(args.at(2)), received.data());
+    }
+    return 0;
+  });
+  const auto www = java.FindClass("com/unity3d/player/WWW");
+  CHECK(www != 0);
+  const auto ctor = java.GetMethodID(www, "<init>", "(ILjava/lang/String;[BLjava/util/Map;)V", false);
+  CHECK(ctor != 0);
+  const std::string local = "jar:file://" + apk + "!/assets/data.txt";
+  std::string why;
+  java.NewObject(www, ctor, {7, java.NewString(std::u16string(local.begin(), local.end())), 0, 0});
+  CHECK(called.empty());  // answered on a later frame, never from inside the constructor
+  CHECK(platform::ios::UnityBootstrap::RunJavaTasks(java, tasks, &why));
+  CHECK(received == body);
+  CHECK(!called.empty() && called.back() == "doneCallback(I)V");
+  called.clear();
+  java.NewObject(www, ctor, {8, java.NewString(u"https://example.invalid/"), 0, 0});
+  CHECK(platform::ios::UnityBootstrap::RunJavaTasks(java, tasks, &why));
+  CHECK(called == std::vector<std::string>{"errorCallback(ILjava/lang/String;)V"});
+  const auto map = java.NewInstance("java/util/HashMap");
+  const auto map_class = java.GetObjectClass(map);
+  const auto init = java.GetMethodID(map_class, "<init>", "(I)V", false);
+  const auto put = java.GetMethodID(map_class, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false);
+  const auto get = java.GetMethodID(map_class, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", false);
+  CHECK(init != 0 && put != 0 && get != 0);
+  java.Call('L', false, map, 0, put, {java.NewString(u"k"), java.NewString(u"v")});
+  const auto value = java.Call('L', false, map, 0, get, {java.NewString(u"k")});
+  CHECK(value != 0 && java.GetStringChars(value) == u"v");
+  std::remove(apk.c_str());
+}
+
 int main() {
+  unity_web_requests_read_the_apk_and_report_the_web_as_offline();
   unity_uses_the_imports_package_and_launch_intent();
   unity_can_cache_its_player_callbacks_and_power_methods();
   unity_can_read_committed_preferences_and_probe_android_services();
+  unity_preferences_outlive_the_game();
   unity_reads_apk_asset_streams_and_finds_its_obb_directory();
   proc_maps_describes_guest_addresses_and_permissions();
   older_game_bridges_answer_the_startup_lookups();

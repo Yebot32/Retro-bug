@@ -41,6 +41,12 @@ public class ShimPlanTest {
         check(!ShimPlan.of(23, 24).shims.contains("permissions"), "23: no permissions");
         check(ShimPlan.of(23, 24).shims.equals(Arrays.asList("target-sdk", "file-uri")), "23: " + ShimPlan.of(23, 24).shims);
         check(ShimPlan.of(24, 24).shims.isEmpty(), "24 -> 24: none");
+        check(ShimPlan.of(17, 35).shims.contains("device-ids"), "17 -> 35: a refused device ID must read as none");
+        check(!ShimPlan.of(17, 28).shims.contains("device-ids"), "17 -> 28: still granted as before");
+        check(!ShimPlan.of(29, 35).shims.contains("device-ids"), "written for 29: expects the refusal");
+        check(ShimPlan.of(22, 35).shims.contains("receivers"), "22 -> 35: registerReceiver needs a flag from 34");
+        check(!ShimPlan.of(22, 33).shims.contains("receivers"), "22 -> 33: no receivers");
+        check(!ShimPlan.of(34, 35).shims.contains("receivers"), "written for 34: no receivers");
         check(ShimPlan.of(30, 30).shims.isEmpty(), "30 left at 30: none");
         check(ShimPlan.of(8, 24).config().equals("targetSdk=8\nshims=target-sdk,strict-network,file-uri,permissions\n"),
                 "config: " + ShimPlan.of(8, 24).config());

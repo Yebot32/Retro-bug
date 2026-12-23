@@ -251,6 +251,41 @@ void unity_style_queries_and_buffer_rebinding_use_the_runtime_slots() {
     return ret.w();
   };
 
+  // Test through ARM guest arguments, not a host-only decoder. Zero PVRTC words decode
+  // to transparent black in RGBA and opaque black in RGB, including minimum-size mips.
+  GLuint texture, framebuffer;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 5);
+  std::uint8_t block[32] = {};
+  CHECK(mem.Write(output+1, block, sizeof block));
+  for (unsigned format = 0x8c00; format <= 0x8c03; ++format) {
+    call("glCompressedTexImage2D", {GL_TEXTURE_2D, 0, format, 1, 1, 0, 32, output+1});
+    CHECK(glGetError() == GL_NO_ERROR);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    std::uint8_t rgba[4] = {1,2,3,4};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    CHECK(rgba[0]==0 && rgba[1]==0 && rgba[2]==0 && rgba[3]==(format<0x8c02 ? 255 : 0));
+    glClearColor(1,1,1,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    call("glCompressedTexSubImage2D", {GL_TEXTURE_2D, 0, 0, 0, 1, 1, format, 32, output+1});
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    CHECK(glGetError() == GL_NO_ERROR && rgba[0] == 0);
+  }
+  GLint unpack = 0;
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpack);
+  CHECK(unpack == 8);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &unpack);
+  CHECK(unpack == 5);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glDeleteFramebuffers(1,&framebuffer);
+  glDeleteTextures(1,&texture);
+
   const auto version = call("glGetString", {GL_VERSION});
   CHECK(version != 0 && version == call("glGetString", {GL_VERSION}));
   CHECK(slots.CallsOf("glGetString") == 2);
@@ -374,8 +409,21 @@ void unity_style_queries_and_buffer_rebinding_use_the_runtime_slots() {
   const char* vertex_source = "attribute vec2 xy; void main() { gl_Position = vec4(xy, 0.0, 1.0); }";
   const char* fragment_source = "precision mediump float; void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }";
   const GLuint vertex = glCreateShader(GL_VERTEX_SHADER), fragment = glCreateShader(GL_FRAGMENT_SHADER);
-  glShaderSource(vertex, 1, &vertex_source, nullptr);
-  glShaderSource(fragment, 1, &fragment_source, nullptr);
+  // A shader split inside a token, with a non-terminated prefix ending at the page boundary.
+  const std::uint32_t chunks[] = {output + mem::kGuestPage - 5, output + 128};
+  const GLint lengths[] = {5, -1};
+  CHECK(mem.Write(chunks[0], vertex_source, 5));
+  CHECK(mem.Write(chunks[1], vertex_source+5, std::strlen(vertex_source+5)+1));
+  CHECK(mem.Write(output+64, chunks, sizeof chunks));
+  CHECK(mem.Write(output+80, lengths, sizeof lengths));
+  call("glShaderSource", {vertex, 2, output+64, output+80});
+  const std::uint32_t frag = output+256;
+  CHECK(mem.Write(frag, fragment_source, std::strlen(fragment_source)+1));
+  CHECK(mem.Write(output+64, &frag, sizeof frag));
+  call("glShaderSource", {fragment, 1, output+64, 0});
+  char joined[256] = {};
+  glGetShaderSource(vertex, sizeof joined, nullptr, joined);
+  CHECK(std::strcmp(joined, vertex_source) == 0);
   glCompileShader(vertex);
   glCompileShader(fragment);
   const GLuint program = glCreateProgram();

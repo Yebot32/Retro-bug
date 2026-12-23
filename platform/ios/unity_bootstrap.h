@@ -9,6 +9,7 @@
 
 #include "apk_identity.h"
 #include "rb/java/table_java.h"
+#include "web_fetch.h"
 
 namespace rb::host { class Boot; }
 
@@ -29,13 +30,17 @@ class UnityBootstrap {
     std::function<void()> request_shutdown;
     std::function<void(const std::string&)> log;
     std::function<DisplayInfo()> display;
+    /// The app's way out to a game server (web_fetch.h). Empty, as in the host tests, means offline.
+    std::function<bool(const std::string&, const std::vector<std::uint8_t>&, std::function<void(WebReply)>)> fetch;
     std::string data_dir;
     std::string native_library_dir;
+    /// Where this game's SharedPreferences (Unity's PlayerPrefs) are kept. Empty: for this run only.
+    std::string preferences_file;
   };
   static std::shared_ptr<UnityJavaTasks> InstallJava(java::TableJava& java, const std::string& apk,
       const ApkIdentity& identity, const JavaServices& services = {});
   static bool RunJavaTasks(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks,
-                           std::string* why);
+                           std::string* why, bool timing = false);
   UnityBootstrap(host::Boot& boot, java::TableJava& java, std::shared_ptr<UnityJavaTasks> tasks = {});
   ~UnityBootstrap();
   bool Start(const std::string& apk, std::string* why);
@@ -49,6 +54,10 @@ class UnityBootstrap {
   bool Call(const char* name, const char* signature, const std::vector<std::uint64_t>& args,
             std::string* why, std::uint64_t* result = nullptr);
   bool Attach(std::string* why);
+  // Unity 3.x, whose Java side owns the GL surface and starts the engine in its own order.
+  bool StartLegacy(const std::string& apk, std::string* why);
+  bool legacy_ = false;
+  bool single_display_ = false;  ///< Unity 4.3 to 4.6
   struct Pointer { int input_id; unsigned android_id; float x, y; };
   host::Boot& boot_;
   java::TableJava& java_;

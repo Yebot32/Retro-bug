@@ -170,8 +170,8 @@ void EmitA32CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::
 
     const A32::LocationDescriptor current_location{IR::LocationDescriptor{inst->GetArg(0).GetU64()}};
 
-    code.LDAR(Xscratch0, Xhalt);
-    code.TST(Xscratch0, static_cast<u32>(HaltReason::MemoryAbort));
+    code.LDAR(Wscratch0, Xhalt);
+    code.TST(Wscratch0, static_cast<u32>(HaltReason::MemoryAbort));
     code.B(EQ, end);
     EmitSetUpperLocationDescriptor(code, ctx, current_location, ctx.block.Location());
     code.MOV(Wscratch0, current_location.PC());
@@ -200,8 +200,8 @@ void EmitA32CheckCallbackHalt(oaknut::CodeGenerator& code, EmitContext& ctx, oak
     // `jit_->Regs()[15]` mid-block — so the host's report names the block and never a fabricated address.
     const A32::LocationDescriptor current_location{ctx.block.Location()};
 
-    code.LDAR(Xscratch0, Xhalt);
-    code.TST(Xscratch0, static_cast<u32>(HaltReason::UserDefined1));
+    code.LDAR(Wscratch0, Xhalt);
+    code.TST(Wscratch0, static_cast<u32>(HaltReason::UserDefined1));
     code.B(EQ, end);
     EmitSetUpperLocationDescriptor(code, ctx, current_location, ctx.block.Location());
     code.MOV(Wscratch0, current_location.PC());
@@ -622,20 +622,10 @@ void EmitIR<IR::Opcode::A32CallSupervisor>(oaknut::CodeGenerator& code, EmitCont
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ctx.reg_alloc.PrepareForCall();
 
-    if (ctx.conf.enable_cycle_counting) {
-        code.LDR(X1, SP, offsetof(StackLayout, cycles_to_run));
-        code.SUB(X1, X1, Xticks);
-        EmitRelocation(code, ctx, LinkTarget::AddTicks);
-    }
-
+    // RetroBug's SVC callback only records the trap and stops the run. The exit
+    // path accounts Xticks before the host handles it, including a slice-ending SVC.
     code.MOV(W1, args[0].GetImmediateU32());
     EmitRelocation(code, ctx, LinkTarget::CallSVC);
-
-    if (ctx.conf.enable_cycle_counting) {
-        EmitRelocation(code, ctx, LinkTarget::GetTicksRemaining);
-        code.STR(X0, SP, offsetof(StackLayout, cycles_to_run));
-        code.MOV(Xticks, X0);
-    }
 }
 
 template<>

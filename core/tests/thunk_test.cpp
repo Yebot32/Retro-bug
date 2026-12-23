@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "rb/abi/thunk.h"
 #include "rb/mem/guest_memory.h"
@@ -212,6 +213,39 @@ void pointers_are_translated_and_checked() {
 /// A host callee that reads guest bytes (a GL driver handed a shader string or a vertex array) must accept a
 /// page the memory model serves out of line: `Host` refuses that page by design, and the thunk layer used to
 /// refuse it too — the shape a 16 KiB host page gives every file-backed module page at a 4 KiB-aligned base.
+std::int32_t sum_of(std::int32_t bytes, const unsigned char* data) {
+  std::int32_t sum = 0;
+  for (std::int32_t i = 0; i < bytes; ++i) sum += data[i];
+  return sum;
+}
+
+/// A buffer over pages that are not neighbours in host memory reaches the callee as one block: Mad Truck's
+/// glBufferSubData read past such a page and took the app down.
+void a_sized_buffer_over_split_pages_arrives_whole() {
+  const unsigned native_shift = NativeHostShift();
+  mem::AddressModel model;
+  model.kind = mem::AddressModel::kBiased;
+  model.host_page_shift = native_shift > 14 ? native_shift : 14;
+  std::string e;
+  auto m = mem::GuestMemory::Create(std::size_t{1} << 20, model, &e);
+  CHECK_CTX(m != nullptr, e);
+  if (!m) return;
+  CHECK(m->Map(kStack, 0x2000, mem::kRead | mem::kWrite, &e));
+  CHECK(m->Map(0x1000, 0x1000, mem::kRead | mem::kWrite, &e));
+  CHECK(m->Map(0x2000, 0x1000, mem::kRead, &e));
+  CHECK(m->Map(0x3000, 0x1000, mem::kRead | mem::kWrite, &e));
+  CHECK(m->Host(0x2000) == nullptr);
+  const std::vector<unsigned char> ones(0x1000, 1);
+  CHECK(m->Write(0x1000, ones.data(), ones.size()));
+  CHECK(m->Write(0x3000, ones.data(), ones.size()));
+  abi::HandleTable h;
+  exec::MachineState s = State(*m, {0x2100, 0x1f00});  // the tail of page 1, page 2 (zeros), all of page 3
+  CHECK_CTX(abi::ThunkCaller::Call("i:ib", reinterpret_cast<void*>(&sum_of), s, *m, h, &e), e);
+  CHECK_CTX(s.r[0] == 0x1100u, std::to_string(s.r[0]));
+  s = State(*m, {0x3000, 0x3000});  // runs off the mapped pages: refused, not read
+  CHECK(!abi::ThunkCaller::Call("i:ib", reinterpret_cast<void*>(&sum_of), s, *m, h, &e));
+}
+
 void out_of_line_pointer_args_are_dereferenceable() {
   // A window with 16 KiB granules whatever the host's own page size: the shape that leaves a file page
   // out of line must be reproducible on a 4 KiB runner as well as a 16 KiB one.
@@ -309,6 +343,7 @@ int main() {
   RUN(unsigned_is_zero_extended_signed_is_sign_extended);
   RUN(pointers_are_translated_and_checked);
   RUN(out_of_line_pointer_args_are_dereferenceable);
+  RUN(a_sized_buffer_over_split_pages_arrives_whole);
   RUN(host_pointers_become_handles);
   RUN(a_bad_signature_is_refused_by_name);
   std::printf("%d checks, %d failures\n", checks, failures);

@@ -6,7 +6,6 @@
 
 #include <fcntl.h>
 #include <sys/resource.h>
-#include <sys/utsname.h>
 #include <unistd.h>
 #include <sched.h>
 
@@ -206,6 +205,11 @@ const char* Name(std::uint32_t number) {
     case nr::kTgkill: return "tgkill";
     case nr::kTkill: return "tkill";
     case nr::kRtTgsigqueueinfo: return "rt_tgsigqueueinfo";
+    case 92: return "truncate";
+    case 316: return "inotify_init";
+    case 317: return "inotify_add_watch";
+    case 318: return "inotify_rm_watch";
+    case 360: return "inotify_init1";
     case 376: return "process_vm_readv";
     case nr::kClockGetres: return "clock_getres";
     case nr::kUname: return "uname";
@@ -431,7 +435,7 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
   // Diagnostics for a stall dump: the last call this thread asked for, even if it is now blocked in it.
   th.last_syscall.store(f.number);
   if (host_io_ && memory_ != nullptr && HostIo::Handles(f.number) && !ServesItself(f)) {
-    return HostIo::Serve(f, *memory_);
+    return HostIo::Serve(f, *memory_, directory_alias_);
   }
   switch (f.number) {
     case nr::kGetpid:
@@ -708,6 +712,27 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
         return Outcome::Emulated(0, "mprotect(" + range + ", " + asked + ") = 0: " + std::to_string(opened) +
                                         " PROT_NONE page(s) opened with the requested protection");
       }
+      // Write is the other direction that is applied: a hooking library or cheat menu asks for it on an
+      // r-x page and then patches the code in place (arm_cacheflush evicts the stale translation). Only
+      // the write bit is added; nothing a page already allows is taken away.
+      if ((want & mem::kWrite) != 0) {
+        for (std::uint64_t page = at & ~static_cast<std::uint64_t>(mem::kGuestPage - 1); page < end;
+             page += mem::kGuestPage) {
+          const auto p = static_cast<std::uint32_t>(page);
+          const unsigned have = memory_->ProtAt(p);
+          if ((have & mem::kWrite) != 0) continue;
+          std::string perr;
+          if (!memory_->Protect(p, mem::kGuestPage, have | mem::kWrite, &perr)) {
+            return Outcome::Answered(err::kEnomem, "mprotect(" + range + ", " + asked + "): making 0x" +
+                                                       Hex(p) + " writable failed: " + perr);
+          }
+          ++opened;
+        }
+        if (opened != 0) {
+          return Outcome::Emulated(0, "mprotect(" + range + ", " + asked + ") = 0: " + std::to_string(opened) +
+                                          " page(s) made writable");
+        }
+      }
       // The deliberate deviation, and it is worded as one: granting the value a device grants is what
       // lets a guest proceed, but nothing here applied the request to anything, so a report that read
       // this as "the range is read-only now" would be describing an emulator that does not exist.
@@ -868,20 +893,12 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
     }
 
     case nr::kUname: {
-      // uname(&buf). The machine field is the one that has to differ from the host's: this guest is ARM32 and
-      // asks what it is running on, so "armv7l" is the true answer to the question it asked, and the host's
-      // "aarch64" would be the answer to a question nobody put. Every other field is the host's own.
-      // `struct utsname` is six 65-byte fields on both the arm32 and the arm64 kernel ABI, so the copy is the
-      // same shape; only `machine` (and, on a Darwin host, every field) is corrected.
-      struct utsname u {};
-      const platform::Uts uts = platform::LinuxUts();
-      std::snprintf(u.sysname, sizeof u.sysname, "%s", uts.sysname);
-      std::snprintf(u.nodename, sizeof u.nodename, "%s", uts.nodename);
-      std::snprintf(u.release, sizeof u.release, "%s", uts.release);
-      std::snprintf(u.version, sizeof u.version, "%s", uts.version);
-      std::snprintf(u.machine, sizeof u.machine, "%s", uts.machine);
+      // Always write Linux new_utsname. Darwin's five 256-byte fields would
+      // overwrite the guest stack beyond the six 65-byte fields Android reserves.
+      static_assert(sizeof(platform::Uts) == 6 * 65);
+      const auto u = platform::LinuxUts();
       const std::uint32_t at = f.arg[0];
-      if (at != 0 && !memory_->Write(at, &u, sizeof u)) {
+      if (at == 0 || !memory_->Write(at, &u, sizeof u)) {
         return Outcome::Answered(err::kEfault, "uname: the utsname at 0x" + Hex(at) +
                                                    " is not writable guest memory");
       }
@@ -989,15 +1006,19 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
       if (!platform::MemoryInfo(&host)) {
         return Outcome::Answered(err::kEfault, call + " = -EFAULT (-14): the host refused to describe itself");
       }
-      // The arm32 `struct sysinfo` prefix, field for field: uptime, loads[3], totalram, freeram, sharedram,
-      // bufferram, totalswap, freeswap. Written field by field so the widths are the guest's, not the
-      // host's — `long` is 4 bytes on one side of this ABI pair and 8 on the other.
-      const std::uint32_t words[10] = {
+      // The arm32 `struct sysinfo`, 64 bytes, written field by field so the widths are the guest's. Its sizes are
+      // 32-bit, so a device with 4 GiB or more is described in pages with mem_unit set, as the kernel does for a
+      // 32-bit process. Cutting the byte count to 32 bits instead told a game on an 8 GiB iPad it had no memory.
+      const bool large = ((host.totalram | host.totalswap) >> 32) != 0;
+      const std::uint32_t unit = large ? 4096u : 1u;
+      const auto units = [unit](std::uint64_t bytes) { return static_cast<std::uint32_t>(bytes / unit); };
+      std::uint32_t words[16] = {
           static_cast<std::uint32_t>(host.uptime),
           host.loads[0], host.loads[1], host.loads[2],
-          static_cast<std::uint32_t>(host.totalram), static_cast<std::uint32_t>(host.freeram),
-          static_cast<std::uint32_t>(host.sharedram), static_cast<std::uint32_t>(host.bufferram),
-          static_cast<std::uint32_t>(host.totalswap), static_cast<std::uint32_t>(host.freeswap)};
+          units(host.totalram), units(host.freeram), units(host.sharedram), units(host.bufferram),
+          units(host.totalswap), units(host.freeswap)};
+      words[10] = host.procs & 0xffffu;
+      words[13] = unit;
       if (at != 0 && !memory_->Write(at, words, sizeof words)) {
         return Outcome::Answered(err::kEfault, call + ": the sysinfo at 0x" + Hex(at) +
                                                    " is not writable guest memory");
@@ -1566,7 +1587,10 @@ Outcome Monitor::Classify(const Frame& f, exec::MachineState& state, runtime::Gu
         // MAP_SHARED writer's stores are not written back (named in the detail).
         void* host = memory_->HostForAccess(at);
         const off_t off = static_cast<off_t>(f.arg[5]) * 4096;
-        const ssize_t got = host == nullptr ? -1 : ::pread(fd, host, len, off);
+        // Pages of one mapping need not be neighbours in host memory, so the bytes go in through the page map.
+        std::vector<char> bytes(host == nullptr ? 0 : len);
+        ssize_t got = host == nullptr ? -1 : ::pread(fd, bytes.data(), len, off);
+        if (got > 0 && !memory_->Write(at, bytes.data(), static_cast<std::size_t>(got))) got = -1;
         if (got < 0) {
           std::string e;
           memory_->Unmap(at, size, &e);

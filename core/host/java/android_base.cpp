@@ -24,34 +24,26 @@ std::u16string U(const std::string& s) { return std::u16string(s.begin(), s.end(
 
 std::string Narrow(const std::u16string& s) { return std::string(s.begin(), s.end()); }
 
-std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes) {
-  std::u16string result;
-  result.reserve(bytes.size());
-  for (std::size_t i = 0; i < bytes.size();) {
-    const auto first = bytes[i++];
-    if (first < 0x80) {
-      result.push_back(first);
+// Java strings are UTF-16. Encode complete code points, replacing an isolated surrogate like String.getBytes.
+std::string EncodeUtf8(const std::u16string& input) {
+  std::string result;
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    std::uint32_t cp = input[i];
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.size() &&
+        input[i + 1] >= 0xdc00 && input[i + 1] <= 0xdfff) {
+      cp = 0x10000 + ((cp - 0xd800) << 10) + input[++i] - 0xdc00;
+    } else if (cp >= 0xd800 && cp <= 0xdfff) {
+      cp = '?';
+    }
+    if (cp < 128) {
+      result.push_back(static_cast<char>(cp));
       continue;
     }
-    const unsigned extra = first >= 0xc2 && first < 0xe0 ? 1 : first >= 0xe0 && first < 0xf0 ? 2 :
-                           first >= 0xf0 && first <= 0xf4 ? 3 : 0;
-    std::uint32_t cp = first & (0x7fu >> (extra + 1));
-    unsigned read = 0;
-    while (read < extra && i < bytes.size() && (bytes[i] & 0xc0) == 0x80) {
-      cp = (cp << 6) | (bytes[i++] & 0x3f);
-      ++read;
-    }
-    constexpr std::uint32_t minimum[] = {0, 0x80, 0x800, 0x10000};
-    if (extra == 0 || read != extra || cp < minimum[extra] || cp > 0x10ffff ||
-        (cp >= 0xd800 && cp <= 0xdfff)) {
-      result.push_back(u'\ufffd');
-    } else if (cp < 0x10000) {
-      result.push_back(static_cast<char16_t>(cp));
-    } else {
-      cp -= 0x10000;
-      result.push_back(static_cast<char16_t>(0xd800 + (cp >> 10)));
-      result.push_back(static_cast<char16_t>(0xdc00 + (cp & 0x3ff)));
-    }
+    const unsigned extra = cp < 0x800 ? 1 : cp < 0x10000 ? 2 : 3;
+    const unsigned lead = extra == 1 ? 0xc0 : extra == 2 ? 0xe0 : 0xf0;
+    result.push_back(static_cast<char>(lead | (cp >> (6 * extra))));
+    for (unsigned j = extra; j > 0; --j)
+      result.push_back(static_cast<char>(0x80 | ((cp >> (6 * (j - 1))) & 63)));
   }
   return result;
 }
@@ -98,6 +90,38 @@ void SetStaticInt(TableJava& j, const std::string& cls, const std::string& field
 }
 
 }  // namespace
+
+std::u16string DecodeUtf8(const std::vector<std::uint8_t>& bytes) {
+  std::u16string result;
+  result.reserve(bytes.size());
+  for (std::size_t i = 0; i < bytes.size();) {
+    const auto first = bytes[i++];
+    if (first < 0x80) {
+      result.push_back(first);
+      continue;
+    }
+    const unsigned extra = first >= 0xc2 && first < 0xe0 ? 1 : first >= 0xe0 && first < 0xf0 ? 2 :
+                           first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+    std::uint32_t cp = first & (0x7fu >> (extra + 1));
+    unsigned read = 0;
+    while (read < extra && i < bytes.size() && (bytes[i] & 0xc0) == 0x80) {
+      cp = (cp << 6) | (bytes[i++] & 0x3f);
+      ++read;
+    }
+    constexpr std::uint32_t minimum[] = {0, 0x80, 0x800, 0x10000};
+    if (extra == 0 || read != extra || cp < minimum[extra] || cp > 0x10ffff ||
+        (cp >= 0xd800 && cp <= 0xdfff)) {
+      result.push_back(u'\ufffd');
+    } else if (cp < 0x10000) {
+      result.push_back(static_cast<char16_t>(cp));
+    } else {
+      cp -= 0x10000;
+      result.push_back(static_cast<char16_t>(0xd800 + (cp >> 10)));
+      result.push_back(static_cast<char16_t>(0xdc00 + (cp & 0x3ff)));
+    }
+  }
+  return result;
+}
 
 void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   const auto now_ms = env.now_ms ? env.now_ms : [] {
@@ -265,14 +289,14 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  });
   j.DefineMethod("java/lang/String", "getBytes", "()[B", false,
                  [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
-                   const std::string utf8 = Narrow(f.StringOf(self));
+                   const std::string utf8 = EncodeUtf8(f.StringOf(self));
                    const Ref bytes = f.NewArray('B', static_cast<std::int32_t>(utf8.size()), 0, 0);
                    if (bytes != 0 && !utf8.empty()) f.SetArrayRegion('B', bytes, 0, static_cast<std::int32_t>(utf8.size()), utf8.data());
                    return static_cast<std::uint64_t>(bytes);
                  });
   j.DefineMethod("java/lang/String", "getBytes", "(Ljava/lang/String;)[B", false,
                  [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
-                   const std::string utf8 = Narrow(f.StringOf(self));
+                   const std::string utf8 = EncodeUtf8(f.StringOf(self));
                    const Ref bytes = f.NewArray('B', static_cast<std::int32_t>(utf8.size()), 0, 0);
                    if (bytes != 0 && !utf8.empty()) f.SetArrayRegion('B', bytes, 0, static_cast<std::int32_t>(utf8.size()), utf8.data());
                    return static_cast<std::uint64_t>(bytes);
@@ -401,6 +425,19 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                    return static_cast<std::uint64_t>(f.NewJavaString(U(buf)));
                  });
 
+  // ---- java/lang/Boolean: the boxed form Unity scripts pass through AndroidJavaObject.
+  j.DefineClass("java/lang/Boolean", "java/lang/Object");
+  j.DefineField("java/lang/Boolean", "value", "Z", false);
+  j.DefineMethod("java/lang/Boolean", "<init>", "(Z)V", false,
+                 [](TableJava& f, int self, const std::vector<std::uint64_t>& a) {
+                   f.PutField(self, "value", a[0] & 1);
+                   return std::uint64_t{0};
+                 });
+  j.DefineMethod("java/lang/Boolean", "booleanValue", "()Z", false,
+                 [](TableJava& f, int self, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.FieldOf(self, "value"));
+                 });
+
   // ---- java/lang/System: the clock and properties a native title uses to time its frames.
   j.DefineClass("java/lang/System", "java/lang/Object");
   j.DefineMethod("java/lang/System", "currentTimeMillis", "()J", true,
@@ -446,6 +483,51 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   });
   j.DefineMethod("android/os/SystemClock", "setCurrentTimeMillis", "(J)Z", true,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(1); });
+
+  // Unity requests Uri.encode even when no Android browser is installed.
+  j.DefineClass("android/net/Uri", "java/lang/Object");
+  j.DefineMethod("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava& f, int, const auto& args) -> Ref {
+    if (args.empty() || !args[0]) return 0;
+    const auto bytes = EncodeUtf8(f.StringOf(f.ObjectOf(static_cast<Ref>(args[0]))));
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : bytes) {
+      if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+          (c && std::strchr("_-!.~'()*", c))) {
+        out.push_back(static_cast<char>(c));
+      } else {
+        out.push_back('%');
+        out.push_back(hex[c >> 4]);
+        out.push_back(hex[c & 15]);
+      }
+    }
+    return f.NewString(U(out));
+  });
+  // Unity stores PlayerPrefs text encoded and reads it back through this.
+  j.DefineMethod("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava& f, int, const auto& args) -> Ref {
+    if (args.empty() || !args[0]) return 0;
+    const auto in = EncodeUtf8(f.StringOf(f.ObjectOf(static_cast<Ref>(args[0]))));
+    const auto digit = [](char c) {
+      if (c >= '0' && c <= '9') return c - '0';
+      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+      return -1;
+    };
+    std::string out;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+      const int high = in[i] == '%' && i + 2 < in.size() ? digit(in[i + 1]) : -1;
+      const int low = high >= 0 ? digit(in[i + 2]) : -1;
+      if (low >= 0) {
+        out.push_back(static_cast<char>(high << 4 | low));
+        i += 2;
+      } else {
+        out.push_back(in[i]);
+      }
+    }
+    return f.NewString(DecodeUtf8(std::vector<std::uint8_t>(out.begin(), out.end())));
+  });
 
   // ---- android/os/Build and Build$VERSION: what a game reads to pick a quality tier.
   j.DefineClass("android/os/Build", "java/lang/Object");
@@ -509,6 +591,14 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  [](TableJava& f, int, const std::vector<std::uint64_t>&) {
                    return static_cast<std::uint64_t>(f.NewJavaString(u"US"));
                  });
+  j.DefineMethod("java/util/Locale", "getISO3Language", "()Ljava/lang/String;", false,
+                 [](TableJava& f, int, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.NewJavaString(u"eng"));
+                 });
+  j.DefineMethod("java/util/Locale", "getISO3Country", "()Ljava/lang/String;", false,
+                 [](TableJava& f, int, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.NewJavaString(u"USA"));
+                 });
   j.DefineMethod("java/util/Locale", "toString", "()Ljava/lang/String;", false,
                  [](TableJava& f, int, const std::vector<std::uint64_t>&) {
                    return static_cast<std::uint64_t>(f.NewJavaString(u"en_US"));
@@ -571,9 +661,39 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   j.DefineMethod("android/content/Context", "getClassLoader", "()Ljava/lang/ClassLoader;", false,
                  [class_loader](TableJava& f, int, const auto&) { return f.MakeRef(class_loader); });
   j.DefineClass("android/content/res/AssetManager", "java/lang/Object");
+  // Native SDKs (Epic's among them) reach the application this way instead of being handed a Context.
+  j.DefineClass("android/app/Application", "android/content/ContextWrapper");
+  j.DefineClass("android/app/ActivityThread", "java/lang/Object");
+  j.DefineMethod("android/app/ActivityThread", "currentActivityThread", "()Landroid/app/ActivityThread;", true,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/app/ActivityThread"); });
+  j.DefineMethod("android/app/ActivityThread", "getApplication", "()Landroid/app/Application;", false,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/app/Application"); });
   // PikPok's native calls Destroy() on the manager it was handed when the game ends.
   j.DefineMethod("android/content/res/AssetManager", "Destroy", "()V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });
+  j.DefineClass("android/os/Environment", "java/lang/Object");
+  // Unity compares the returned state with the Android constants through JNI.
+  j.DefineField("android/os/Environment", "MEDIA_MOUNTED", "Ljava/lang/String;", true);
+  j.DefineField("android/os/Environment", "MEDIA_UNMOUNTED", "Ljava/lang/String;", true);
+  SetStaticString(j, "android/os/Environment", "MEDIA_MOUNTED", "mounted");
+  SetStaticString(j, "android/os/Environment", "MEDIA_UNMOUNTED", "unmounted");
+  j.DefineMethod("android/os/Environment", "getExternalStorageState", "()Ljava/lang/String;", true,
+                 [path = env.files_dir](TableJava& f, int, const auto&) {
+                   return f.NewString(path.empty() ? u"unmounted" : u"mounted");
+                 });
+  // The app's own files folder stands for shared storage; a game looks there for its expansion files.
+  j.DefineMethod("android/os/Environment", "getExternalStorageDirectory", "()Ljava/io/File;", true,
+                 [path = env.files_dir](TableJava& f, int, const auto&) -> Ref {
+                   return path.empty() ? 0 : NewFile(f, path);
+                 });
+  j.DefineClass("android/content/ContentResolver", "java/lang/Object");
+  j.DefineMethod("android/content/Context", "getContentResolver", "()Landroid/content/ContentResolver;", false,
+                 [](TableJava& f, int, const auto&) { return f.NewInstance("android/content/ContentResolver"); });
+  // No Android settings provider or device identifier exists on the iOS host.
+  j.DefineClass("android/provider/Settings$Secure", "java/lang/Object");
+  j.DefineMethod("android/provider/Settings$Secure", "getString",
+                 "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava&, int, const auto&) { return 0u; });
   j.DefineMethod("android/content/Context", "getPackageName", "()Ljava/lang/String;", false,
                  [env](TableJava& f, int, const std::vector<std::uint64_t>&) {
                    return static_cast<std::uint64_t>(f.NewJavaString(U(env.package_name)));
@@ -650,6 +770,55 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
   j.DefineMethod("android/app/Activity", "runOnUiThread", "(Ljava/lang/Runnable;)V", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
+  // Unity reads Android UI constants via JNI before presenting the first scene.
+  // Keep state per guest activity. UIKit owns the actual status bar and idle timer.
+  j.DefineClass("android/view/View", "java/lang/Object");
+  j.DefineClass("android/view/Window", "java/lang/Object");
+  j.DefineClass("android/view/WindowManager$LayoutParams", "java/lang/Object");
+  for (const auto& [name, value] : {std::pair{"SYSTEM_UI_FLAG_VISIBLE", 0},
+       {"SYSTEM_UI_FLAG_LOW_PROFILE", 1}, {"SYSTEM_UI_FLAG_HIDE_NAVIGATION", 2},
+       {"SYSTEM_UI_FLAG_FULLSCREEN", 4}, {"SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR", 16},
+       {"SYSTEM_UI_FLAG_LAYOUT_STABLE", 256}, {"SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION", 512},
+       {"SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN", 1024}, {"SYSTEM_UI_FLAG_IMMERSIVE", 2048},
+       {"SYSTEM_UI_FLAG_IMMERSIVE_STICKY", 4096}, {"SYSTEM_UI_FLAG_LIGHT_STATUS_BAR", 8192}}) {
+    j.DefineField("android/view/View", name, "I", true);
+    SetStaticInt(j, "android/view/View", name, value);
+  }
+  for (const auto& [name, value] : {std::pair{"FLAG_KEEP_SCREEN_ON", 128},
+       {"FLAG_FULLSCREEN", 1024}, {"FLAG_FORCE_NOT_FULLSCREEN", 2048}}) {
+    j.DefineField("android/view/WindowManager$LayoutParams", name, "I", true);
+    SetStaticInt(j, "android/view/WindowManager$LayoutParams", name, value);
+  }
+  const auto child = [](const char* type) {
+    return [type](TableJava& f, int self, const auto&) {
+      const auto id = static_cast<int>(f.FieldOf(self, type));
+      if (id) return f.MakeRef(id);
+      const auto local = f.NewInstance(type);
+      f.PutField(self, type, f.ObjectOf(local));
+      return local;
+    };
+  };
+  j.DefineMethod("android/app/Activity", "getWindow", "()Landroid/view/Window;", false, child("android/view/Window"));
+  j.DefineMethod("android/view/Window", "getDecorView", "()Landroid/view/View;", false, child("android/view/View"));
+  j.DefineMethod("android/view/View", "setSystemUiVisibility", "(I)V", false,
+                 [](TableJava& f, int self, const auto& args) {
+    f.PutField(self, "systemUiVisibility", static_cast<std::uint32_t>(args.at(0)));
+    return 0u;
+  });
+  j.DefineMethod("android/view/View", "getSystemUiVisibility", "()I", false,
+                 [](TableJava& f, int self, const auto&) { return f.FieldOf(self, "systemUiVisibility"); });
+  for (const auto& [method, sig] : {std::pair{"setFlags", "(II)V"}, {"addFlags", "(I)V"}, {"clearFlags", "(I)V"}}) {
+    j.DefineMethod("android/view/Window", method, sig, false,
+                   [clear = std::string(method) == "clearFlags"](TableJava& f, int self, const auto& args) {
+      const auto flags = static_cast<std::uint32_t>(args.at(0));
+      const auto mask = args.size() == 2 ? static_cast<std::uint32_t>(args.at(1)) : flags;
+      f.PutField(self, "flags", (f.FieldOf(self, "flags") & ~mask) | (clear ? 0u : flags & mask));
+      return 0u;
+    });
+  }
+  j.DefineClass("android/view/InputDevice", "java/lang/Object");
+  j.DefineMethod("android/view/InputDevice", "getDeviceIds", "()[I", true,
+                 [](TableJava& f, int, const auto&) { return f.NewArray('I', 0, 0, 0); });
   j.DefineMethod("android/app/Activity", "getWindowManager", "()Landroid/view/WindowManager;", false,
                  [](TableJava&, int, const std::vector<std::uint64_t>&) { return static_cast<std::uint64_t>(0); });
   j.DefineMethod("android/app/Activity", "setRequestedOrientation", "(I)V", false,

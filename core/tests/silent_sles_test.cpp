@@ -1,12 +1,12 @@
-// RetroBug — RetroBug contributors. SPDX-License-Identifier: Apache-2.0
+// RetroBug â€” RetroBug contributors. SPDX-License-Identifier: Apache-2.0
 //
-// The silent OpenSL backend behind the iOS host (platform/ios/silent_sles.cpp), driven exactly as
+// The silent OpenSL backend behind the iOS host (core/audio/silent_sles.cpp), driven exactly as
 // an armeabi OpenAL caller drives it: load the object cell, load its vtable entry, call that host
 // slot with self first. No OpenSLES headers or device library are needed; the contract under test is
 // the guest ABI, not Android's implementation.
 //
 // Rows:
-//   * four IID data imports answer guest pointers to distinct GUID objects;
+//   * the IID data imports answer guest pointers to distinct GUID objects;
 //   * slCreateEngine -> Realize -> GetInterface(SL_IID_ENGINE) -> CreateOutputMix -> Realize and
 //     CreateAudioPlayer -> Realize succeed (KitKat's startup stops when any of these fails);
 //   * the player offers PLAY and both buffer-queue interfaces, state round-trips, and enqueued
@@ -56,7 +56,7 @@ constexpr std::uint32_t kPreconditions = 1;
 constexpr std::uint32_t kFeatureUnsupported = 12;
 
 enum : unsigned { kRealize = 0, kGetState = 2, kGetInterface = 3, kDestroy = 6 };
-enum : unsigned { kCreateAudioPlayer = 2, kCreateOutputMix = 7 };
+enum : unsigned { kCreateAudioPlayer = 2, kCreateAudioRecorder = 3, kCreateOutputMix = 7 };
 enum : unsigned { kSetPlayState = 0, kGetPlayState = 1 };
 enum : unsigned { kEnqueue = 0, kClear = 1, kBqGetState = 2, kBqRegisterCallback = 3 };
 
@@ -162,7 +162,8 @@ void iids_are_guest_pointers_to_distinct_guids() {
   CHECK(r.ok);
   if (!r.ok) return;
   const char* const names[] = {"SL_IID_ENGINE", "SL_IID_PLAY", "SL_IID_BUFFERQUEUE",
-                               "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"};
+                               "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_ANDROIDCONFIGURATION",
+                               "SL_IID_RECORD", "SL_IID_ENGINECAPABILITIES", "SL_IID_SEEK", "SL_IID_VOLUME"};
   std::vector<std::uint32_t> guids;
   for (const char* name : names) {
     const auto cell = r.data.find(name);
@@ -264,10 +265,39 @@ void unknown_interface_is_named_and_does_not_write_out() {
   CHECK(player != 0);
   if (player == 0) return;
 
+  constexpr auto key = kScratch + 0x600, val = kScratch + 0x640, size = kScratch + 0x644;
+  constexpr char stream[] = "androidPlaybackStreamType";
+  CHECK(r.mem->Write(key, stream, sizeof stream));
+  CHECK(r.Method(player, kGetInterface, {r.Iid("SL_IID_ANDROIDCONFIGURATION"), kScratch + 12}) == kSuccess);
+  const auto config = r.U32(kScratch + 12);
+  CHECK(config != 0);
+  if (!config) return;
+  r.Put(val, 3);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kSuccess);
+  CHECK(r.Method(config, 0, {key, val, 2}) == 2);
+  CHECK(r.Method(config, 0, {0, val, 4}) == 2);
+  r.Put(val, 4);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kFeatureUnsupported);
+  CHECK(r.Method(config, 1, {key, size, 0}) == kSuccess && r.U32(size) == 4);
+  CHECK(r.Method(config, 1, {key, size, val}) == kSuccess && r.U32(val) == 3);
+  CHECK(r.Method(config, 2, {0, 0}) == kFeatureUnsupported);
+  CHECK(r.Method(player, kRealize, {0}) == kSuccess);
+  CHECK(r.Method(config, 0, {key, val, 4}) == kPreconditions);
+
   const std::uint32_t bogus = kScratch + 0x800;
   const unsigned char junk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   r.mem->Write(bogus, junk, sizeof junk);
   r.Put(kScratch + 12, 0x1234);
+  // FMOD resolves the recording ID even for playback-only sessions.
+  CHECK(r.Method(engine_itf, kCreateAudioRecorder, {kScratch + 12, 0, 0, 0}) == kFeatureUnsupported);
+  CHECK(r.U32(kScratch + 12) == 0x1234);
+  for (const char* id : {"SL_IID_RECORD", "SL_IID_SEEK", "SL_IID_VOLUME"}) {
+    CHECK(r.Method(player, kGetInterface, {r.Iid(id), kScratch + 12}) == kFeatureUnsupported);
+    CHECK(r.U32(kScratch + 12) == 0x1234);
+  }
+  CHECK(r.Method(r.U32(kScratch), kGetInterface, {r.Iid("SL_IID_ENGINECAPABILITIES"), kScratch + 12}) ==
+        kFeatureUnsupported);
+  CHECK(r.U32(kScratch + 12) == 0x1234);
   CHECK(r.Method(player, kGetInterface, {bogus, kScratch + 12}) == kFeatureUnsupported);
   CHECK(r.U32(kScratch + 12) == 0x1234);
 

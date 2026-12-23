@@ -4,6 +4,7 @@
 
 #include "rb/java/pikpok.h"
 
+#include <bit>
 #include <cstring>
 
 namespace rb::java {
@@ -16,11 +17,23 @@ std::uint64_t NewString(TableJava& f, const std::string& s) {
 
 }  // namespace
 
-void InstallPikPok(TableJava& java, const AndroidEnv& env) {
+void InstallPikPok(TableJava& java, const AndroidEnv& env, int density_dpi) {
   java.DefineClass("com/pikpok/MabActivity", "android/app/Activity");
+  java.DefineMethod("com/pikpok/MabActivity", "GetScreenDPI", "()I", false,
+                    [density_dpi](TableJava&, int, const std::vector<std::uint64_t>&) {
+                      return static_cast<std::uint64_t>(density_dpi > 0 ? density_dpi : 160);
+                    });
   // The engine's own renderer/input classes: static natives only, so the class exists to be the jclass a
   // static JNI call receives, and to name failed lookups in the trace.
   java.DefineClass("com/pikpok/MabRenderer", "java/lang/Object");
+  // DisplayMetrics.density. OREO divides its layout by it, so it must never read as zero.
+  for (const bool is_static : {true, false}) {
+    java.DefineMethod("com/pikpok/MabRenderer", "getContentScale", "()F", is_static,
+                      [density_dpi](TableJava&, int, const std::vector<std::uint64_t>&) {
+                        return static_cast<std::uint64_t>(
+                            std::bit_cast<std::uint32_t>(density_dpi > 0 ? density_dpi / 160.0f : 1.0f));
+                      });
+  }
   java.DefineClass("com/pikpok/MabInput", "java/lang/Object");
 
   // The engine builds these Java objects itself (NewObjectA with the class's <init>(J)V — the timestamp is
@@ -29,7 +42,9 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env) {
   // does not run here; the methods answer without doing anything, which is what an iPad without a
   // accelerometer or a text cursor needs.
   for (const char* cls : {"com/pikpok/MabSensors", "com/pikpok/MabGesture", "com/pikpok/MabWebDownloader",
-                          "com/pikpok/turbo/DeviceOrientation", "com/pikpok/MabAlertView"}) {
+                          "com/pikpok/turbo/DeviceOrientation", "com/pikpok/MabAlertView",
+                          // OREO constructs this at startup. No billing service is connected.
+                          "com/pikpok/iapgoogle/MabIAPManager"}) {
     java.DefineClass(cls, "java/lang/Object");
     java.DefineMethod(cls, "<init>", "(J)V", false,
                       [](TableJava&, int, const std::vector<std::uint64_t>&) { return std::uint64_t{0}; });
@@ -67,6 +82,18 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env) {
   // exist with the same names and shapes; their bodies (the game's Java) do not run here, and the
   // answers below are what the shell can honestly give: the locale, that this is a tablet, the uptime
   // the engine times its animation with, and no stored values (the game's own preferences are not here).
+  // The optional analytics adapter is instantiated during graphics startup. Do not collect events.
+  java.DefineClass("com/pikpok/AmazonAnalyticsProvider", "java/lang/Object");
+  java.DefineMethod("com/pikpok/AmazonAnalyticsProvider", "<init>", "()V", false,
+                    [](TableJava&, int, const auto&) { return 0u; });
+  java.DefineMethod("com/pikpok/AmazonAnalyticsProvider", "Destroy", "()V", false,
+                    [](TableJava&, int, const auto&) { return 0u; });
+
+  // A Wi-Fi iPad has no cellular carrier. Turbo FAST expects a string even when offline.
+  java.DefineClass("com/pikpok/SIFCarrierDetect", "java/lang/Object");
+  java.DefineMethod("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;", true,
+                    [](TableJava& f, int, const std::vector<std::uint64_t>&) { return NewString(f, ""); });
+
   java.DefineClass("com/pikpok/Natives", "java/lang/Object");
   java.DefineMethod("com/pikpok/Natives", "GetDefaultLocale", "()Ljava/lang/String;", true,
                     [](TableJava& f, int, const std::vector<std::uint64_t>&) { return NewString(f, "en"); });

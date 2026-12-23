@@ -15,6 +15,8 @@
 #    include <TargetConditionals.h>
 #    include <dlfcn.h>
 #    include <libkern/OSCacheControl.h>
+#    include <mach/mach.h>
+#    include <sys/sysctl.h>
 #    include <pthread.h>
 #    include <sys/mman.h>
 #    include <unistd.h>
@@ -23,6 +25,30 @@
 #endif
 
 namespace oaknut {
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace detail {
+
+/// StikDebug's "universal" protocol: the attached debugger writes one byte into every page of the region, which is
+/// what lets iOS 26+ run code the app writes there afterwards.
+__attribute__((noinline, naked)) inline void JitPrepareRegion(void*, std::size_t)
+{
+    asm("mov x16, #1\n"
+        "brk #0xf00d\n"
+        "ret");
+}
+
+/// A breakpoint with nobody attached kills the process, so it is only executed under a live debugger.
+inline bool Traced()
+{
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, ::getpid()};
+    struct kinfo_proc info = {};
+    std::size_t size = sizeof(info);
+    return ::sysctl(mib, 4, &info, &size, nullptr, 0) == 0 && (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+}  // namespace detail
+#endif
 
 class CodeBlock {
 public:
@@ -39,6 +65,28 @@ public:
         // MAP_JIT mapping is what the kernel grants to a launch with JIT permission, and it fails with
         // EPERM otherwise, which makes the construction itself the honest capability test.
         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
+#    if TARGET_OS_IPHONE
+        // RetroBug (patches/dynarmic/0014): a sideloaded app is refused MAP_JIT even after a debugger attached
+        // (StikDebug). Such a process may run a mapping born R|X, and write it through a second R|W view of the
+        // same pages. Flipping one mapping's protection does not work (SIGBUS on first run, iOS 27). The app only
+        // selects the JIT when one of the two grants is present.
+        if (m_memory == MAP_FAILED) {
+            m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
+            if (m_memory != MAP_FAILED) {
+                if (detail::Traced())
+                    detail::JitPrepareRegion(m_memory, size);
+                vm_address_t alias = 0;
+                vm_prot_t cur = 0, max = 0;
+                if (vm_remap(mach_task_self(), &alias, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                             reinterpret_cast<vm_address_t>(m_memory), false, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS
+                    || mprotect(reinterpret_cast<void*>(alias), size, PROT_READ | PROT_WRITE) != 0) {
+                    munmap(m_memory, size);
+                    throw std::bad_alloc{};
+                }
+                m_alias = reinterpret_cast<std::uint32_t*>(alias);
+            }
+        }
+#    endif
 #elif defined(__NetBSD__)
         m_memory = (std::uint32_t*)mmap(nullptr, size, PROT_MPROTECT(PROT_READ | PROT_WRITE | PROT_EXEC), MAP_ANON | MAP_PRIVATE, -1, 0);
 #elif defined(__OpenBSD__)
@@ -67,6 +115,8 @@ public:
         VirtualFree((void*)m_memory, 0, MEM_RELEASE);
 #else
         munmap(m_memory, m_size);
+        if (m_alias != nullptr)
+            munmap(m_alias, m_size);
 #endif
     }
 
@@ -80,13 +130,20 @@ public:
         return m_memory;
     }
 
+    /// Where to write the code that runs at ptr().
+    std::uint32_t* wptr() const
+    {
+        return m_alias != nullptr ? m_alias : m_memory;
+    }
+
     void protect()
     {
 #if defined(__APPLE__)
         // RetroBug (patches/dynarmic/0011): MAP_JIT pages are switched, not mprotect()ed — on iOS the
         // mprotect flip leaves a page the kernel will kill on execution. The toggle is per thread, which
         // is exactly the scope of a code emission.
-        set_write_protected(true);
+        if (m_alias == nullptr)
+            set_write_protected(true);
 #elif defined(__NetBSD__) || defined(__OpenBSD__)
         mprotect(m_memory, m_size, PROT_READ | PROT_EXEC);
 #endif
@@ -95,7 +152,8 @@ public:
     void unprotect()
     {
 #if defined(__APPLE__)
-        set_write_protected(false);
+        if (m_alias == nullptr)
+            set_write_protected(false);
 #elif defined(__NetBSD__) || defined(__OpenBSD__)
         mprotect(m_memory, m_size, PROT_READ | PROT_WRITE);
 #endif
@@ -153,6 +211,8 @@ protected:
     std::size_t m_size = 0;
 
 private:
+    std::uint32_t* m_alias = nullptr;  ///< no MAP_JIT grant: the R|W view of the R|X mapping
+
     /// RetroBug (patches/dynarmic/0011): the public iOS SDK marks `pthread_jit_write_protect_np`
     /// unavailable, but libsystem exports it and a MAP_JIT page needs exactly that toggle — without it a
     /// store to the code page faults. Resolve it at run time (the macOS API is declared, so it is called

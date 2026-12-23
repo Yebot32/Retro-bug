@@ -1,0 +1,201 @@
+diff --git a/src/dynarmic/backend/arm64/a32_address_space.cpp b/src/dynarmic/backend/arm64/a32_address_space.cpp
+index 82479c5..9d5be9b 100644
+--- a/src/dynarmic/backend/arm64/a32_address_space.cpp
++++ b/src/dynarmic/backend/arm64/a32_address_space.cpp
+@@ -317,13 +317,37 @@ void A32AddressSpace::EmitPrelude() {
+         }
+ 
+         code.LDR(X0, l_this);
++        if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
++            static_assert(sizeof(DispatchEntry) == 16 && offsetof(DispatchEntry, target) == 8);
++            static_assert(offsetof(A32JitState, regs) + 64 == offsetof(A32JitState, upper_location_descriptor));
++            dispatch_table = std::make_unique<DispatchTable>();
++            oaknut::Label miss;
++            // Same key as GetLocationDescriptor(). Keep the halt and budget checks above every hit.
++            code.LDUR(X1, Xstate, offsetof(A32JitState, regs) + 60);
++            code.UBFX(X2, X1, 1, DispatchBits);
++            code.LSL(X2, X2, 4);
++            code.MOV(X3, reinterpret_cast<u64>(dispatch_table->data()));
++            code.ADD(X2, X3, X2);
++            code.LDP(X3, X4, X2);
++            code.CMP(X1, X3);
++            code.B(NE, miss);
++            code.CBZ(X4, miss);
++            code.BR(X4);
++            code.l(miss);
++        }
+         code.MOV(X1, Xstate);
+         code.LDR(Xscratch0, l_addr);
+         code.BLR(Xscratch0);
+         code.BR(X0);
+ 
+         const auto fn = [](A32AddressSpace& self, A32JitState& context) -> CodePtr {
+-            return self.GetOrEmit(context.GetLocationDescriptor());
++            const auto descriptor = context.GetLocationDescriptor();
++            const auto target = self.GetOrEmit(descriptor);
++            if (self.dispatch_table) {
++                const auto tag = descriptor.Value();
++                (*self.dispatch_table)[DispatchIndex(tag)] = {tag, target};
++            }
++            return target;
+         };
+ 
+         code.align(8);
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index ea893ae..b5ce6a4 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -83,6 +83,10 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+         // and the currently executing block may have references to itself which need to be unlinked.
+         RelinkForDescriptor(descriptor, nullptr);
+ 
++        if (dispatch_table) {
++            auto& entry = (*dispatch_table)[DispatchIndex(descriptor.Value())];
++            if (entry.tag == descriptor.Value()) entry = {};
++        }
+         block_entries.erase(iter);
+     }
+ 
+@@ -90,6 +94,7 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+ }
+ 
+ void AddressSpace::ClearCache() {
++    if (dispatch_table) dispatch_table->fill({});
+     block_entries.clear();
+     reverse_block_entries.clear();
+     block_infos.clear();
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 23e58c5..5712860 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -5,7 +5,9 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <map>
++#include <memory>
+ #include <optional>
+ 
+ #include <mcl/stdint.hpp>
+@@ -74,6 +76,19 @@ protected:
+ 
+     FakeCall FastmemCallback(u64 host_pc);
+ 
++    // Direct-mapped A32 indirect branch targets. Tag includes Thumb, IT and FPSCR state.
++    // Allocated only by the A32 prelude, whose generated code embeds the stable data pointer.
++    struct DispatchEntry {
++        u64 tag{};
++        CodePtr target{};
++    };
++    static constexpr unsigned DispatchBits = 14;
++    using DispatchTable = std::array<DispatchEntry, 1u << DispatchBits>;
++    std::unique_ptr<DispatchTable> dispatch_table;
++    static constexpr size_t DispatchIndex(u64 tag) {
++        return (tag >> 1) & ((1u << DispatchBits) - 1);
++    }
++
+     const size_t code_cache_size;
+     oaknut::CodeBlock mem;
+     oaknut::CodeGenerator code;
+diff --git a/src/dynarmic/backend/arm64/emit_arm64.cpp b/src/dynarmic/backend/arm64/emit_arm64.cpp
+index 1ecb542..266f6c2 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64.cpp
+@@ -217,8 +217,36 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         code.l(pass);
+     }
+ 
++    // A32 NEON uses standard FP controls even when scalar VFP uses a different mode.
++    // Share the switch across straight-line arithmetic only. Any other instruction
++    // (including callbacks, memory accesses and scalar FP) restores guest controls.
++    const auto set_standard = [&](bool enable) {
++        if (ctx.standard_fpcr_active == enable) return;
++        code.MOV(Wscratch0, ctx.FPCR(!enable).Value());
++        code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
++        ctx.standard_fpcr_active = enable;
++    };
++    const bool batch_neon = !conf.very_verbose_debugging_output && ctx.FPCR(false) != ctx.FPCR();
+     for (auto iter = block.begin(); iter != block.end(); ++iter) {
+         IR::Inst* inst = &*iter;
++        if (batch_neon) {
++            switch (inst->GetOpcode()) {
++            case IR::Opcode::FPVectorAdd32:
++            case IR::Opcode::FPVectorSub32:
++            case IR::Opcode::FPVectorMul32:
++            case IR::Opcode::FPVectorEqual32:
++            case IR::Opcode::FPVectorGreater32:
++            case IR::Opcode::FPVectorGreaterEqual32:
++                set_standard(!inst->GetArg(2).GetU1());
++                break;
++            case IR::Opcode::A32GetVector:
++            case IR::Opcode::A32SetVector:
++                break;
++            default:
++                set_standard(false);
++                break;
++            }
++        }
+ 
+         switch (inst->GetOpcode()) {
+ #define OPCODE(name, type, ...)                    \
+@@ -250,6 +278,7 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
+         }
+     }
+ 
++    set_standard(false);
+     fpsr_manager.Spill();
+ 
+     reg_alloc.AssertNoMoreUses();
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+index 33d2f02..8136840 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_a32.cpp
+@@ -170,8 +170,8 @@ void EmitA32CheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx, IR::
+ 
+     const A32::LocationDescriptor current_location{IR::LocationDescriptor{inst->GetArg(0).GetU64()}};
+ 
+-    code.LDAR(Xscratch0, Xhalt);
+-    code.TST(Xscratch0, static_cast<u32>(HaltReason::MemoryAbort));
++    code.LDAR(Wscratch0, Xhalt);
++    code.TST(Wscratch0, static_cast<u32>(HaltReason::MemoryAbort));
+     code.B(EQ, end);
+     EmitSetUpperLocationDescriptor(code, ctx, current_location, ctx.block.Location());
+     code.MOV(Wscratch0, current_location.PC());
+@@ -200,8 +200,8 @@ void EmitA32CheckCallbackHalt(oaknut::CodeGenerator& code, EmitContext& ctx, oak
+     // `jit_->Regs()[15]` mid-block — so the host's report names the block and never a fabricated address.
+     const A32::LocationDescriptor current_location{ctx.block.Location()};
+ 
+-    code.LDAR(Xscratch0, Xhalt);
+-    code.TST(Xscratch0, static_cast<u32>(HaltReason::UserDefined1));
++    code.LDAR(Wscratch0, Xhalt);
++    code.TST(Wscratch0, static_cast<u32>(HaltReason::UserDefined1));
+     code.B(EQ, end);
+     EmitSetUpperLocationDescriptor(code, ctx, current_location, ctx.block.Location());
+     code.MOV(Wscratch0, current_location.PC());
+diff --git a/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp b/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+index e0a53bf..160dbf0 100644
+--- a/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
++++ b/src/dynarmic/backend/arm64/emit_arm64_vector_floating_point.cpp
+@@ -48,7 +48,7 @@ using VectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T>>
+ 
+ template<typename EmitFn>
+ static void MaybeStandardFPSCRValue(oaknut::CodeGenerator& code, EmitContext& ctx, bool fpcr_controlled, EmitFn emit) {
+-    if (ctx.FPCR(fpcr_controlled) != ctx.FPCR()) {
++    if (!ctx.standard_fpcr_active && ctx.FPCR(fpcr_controlled) != ctx.FPCR()) {
+         code.MOV(Wscratch0, ctx.FPCR(fpcr_controlled).Value());
+         code.MSR(oaknut::SystemReg::FPCR, Xscratch0);
+         emit();
+diff --git a/src/dynarmic/backend/arm64/emit_context.h b/src/dynarmic/backend/arm64/emit_context.h
+index 6bfc6f3..3134faa 100644
+--- a/src/dynarmic/backend/arm64/emit_context.h
++++ b/src/dynarmic/backend/arm64/emit_context.h
+@@ -42,6 +42,8 @@ struct EmitContext {
+ 
+     std::vector<std::function<void()>> deferred_emits;
+ 
++    bool standard_fpcr_active = false;
++
+     FP::FPCR FPCR(bool fpcr_controlled = true) const {
+         const FP::FPCR fpcr = conf.descriptor_to_fpcr(block.Location());
+         return fpcr_controlled ? fpcr : fpcr.ASIMDStandardValue();

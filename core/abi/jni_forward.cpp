@@ -531,7 +531,6 @@ GuestAddr ForwardingJni::ClassHandle(HostRef cls, bool delete_local, std::string
 
 GuestAddr ForwardingJni::IdHandle(HostId id, bool is_field, bool is_static, const std::string& name,
                                   const std::string& sig, std::string* err) {
-  if (id == 0) return 0;
   IdRec rec;
   rec.id = id;
   rec.is_field = is_field;
@@ -540,6 +539,23 @@ GuestAddr ForwardingJni::IdHandle(HostId id, bool is_field, bool is_static, cons
   if (is_field ? !FieldKind(sig, &rec.kind) : !jni::ParseSignature(sig, &rec.params, &rec.kind)) {
     if (err != nullptr) *err = "'" + sig + "' is not a readable JNI " + (is_field ? "field" : "method") + " signature";
     return 0;
+  }
+  if (id == 0) {
+    // The host Java table does not define this member (common for Unity's optional calls:
+    // Scanner, Intent.addCategory, analytics, ...). A real JVM throws NoSuchMethodError and
+    // Unity's nativeRender does not always check, so it then calls with ID 0 and hard-faults
+    // the render thread. Hand out a stub ID instead: calls become harmless defaults, so a
+    // benign miss degrades instead of killing the frame loop.
+    rec.stub = true;
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    for (std::size_t i = 0; i < ids_.size(); ++i) {
+      if (ids_[i].stub && ids_[i].name == rec.name && ids_[i].is_field == is_field &&
+          ids_[i].is_static == is_static) {
+        return kIdBase + 4u * static_cast<std::uint32_t>(i);
+      }
+    }
+    ids_.push_back(std::move(rec));
+    return kIdBase + 4u * static_cast<std::uint32_t>(ids_.size() - 1);
   }
   std::lock_guard<std::mutex> lk(ids_mu_);
   const auto key = std::make_pair(id, is_field);
@@ -639,6 +655,15 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
     *err = "the method ID argument is unreadable";
     return false;
   }
+  // Object 0 and method 0 together, on a void instance call: the guest is cleaning up a Java object it never made
+  // (libunity's AndroidWWW calls join() on an empty request in MadTruck). There is nothing to call.
+  std::uint32_t self_ref = 0;
+  if (mid == 0 && family == 'V' && jni::ArgWord(s, memory_, 1, &self_ref) && self_ref == 0 &&
+      !is_static) {
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) std::fprintf(stderr, "jni: skipped a void call with no object and no method\n");
+    return true;
+  }
   IdRec rec;
   {
     const IdRec* r = Id(mid, err);
@@ -676,6 +701,18 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
        rec.name == "startSession(Landroid/content/Context;)V" ||
        rec.name == "endSession(Landroid/content/Context;)V" ||
        rec.name.rfind("logEvent(", 0) == 0);
+  if (rec.stub) {
+    if (construct) {
+      std::string e;
+      const HostRef target = FromGuest(s.r[1], &e);
+      if (!e.empty() || target == 0) {
+        *err = rec.name + " called on a null class";
+        return false;
+      }
+      return ReturnKind(s, 'L', java_.AllocObject(target), err);
+    }
+    return ReturnKind(s, family, 0, err);
+  }
   if (!legacy_pause && !legacy_agent && (construct ? rec.kind != 'V' : !Compatible(family, rec.kind))) {
     *err = rec.name + " returns '" + std::string(1, rec.kind) + "', called through the '" + std::string(1, family) +
            "' family";
@@ -729,7 +766,19 @@ bool ForwardingJni::CallFamily(std::uint32_t i, exec::MachineState& s, std::stri
     }
   }
   if (construct) return ReturnKind(s, 'L', java_.NewObject(target, rec.id, args), err);
+  // Native code that compiled its own package name in asks PackageManager about an app that, in a renamed copy,
+  // is itself: unanswered, that is NameNotFoundException and (Angry Birds) an abort.
+  HostRef renamed = 0;
+  if (!renamed_from_.empty() && !args.empty() && args[0] != 0 &&
+      (rec.name.starts_with("getPackageInfo(Ljava/lang/String;") ||
+       rec.name.starts_with("getApplicationInfo(Ljava/lang/String;") ||
+       rec.name.starts_with("getInstallerPackageName(Ljava/lang/String;")) &&
+      java_.GetStringChars(static_cast<HostRef>(args[0])) == renamed_from_) {
+    renamed = java_.NewString(own_package_);
+    args[0] = renamed;
+  }
   const std::uint64_t bits = java_.Call(rec.kind, is_static, target, nv_cls, rec.id, args);
+  if (renamed != 0) java_.DeleteLocalRef(renamed);
   if (legacy_pause || legacy_agent) return ReturnKind(s, family, 0, err);
   if (java_.ExceptionCheck() && MaskIdentifierRefusal(rec.name)) return ReturnKind(s, family, 0, err);
   return ReturnKind(s, family, bits, err);  // in the shape the guest's call expects
@@ -753,6 +802,10 @@ bool ForwardingJni::FieldFamily(std::uint32_t i, exec::MachineState& s, std::str
   if (!Compatible(kind, rec.kind)) {
     *err = rec.name + " has type '" + std::string(1, rec.kind) + "', accessed as '" + std::string(1, kind) + "'";
     return false;
+  }
+  if (rec.stub) {
+    if (!is_set) return ReturnKind(s, kind, 0, err);
+    return true;
   }
   std::string e;
   const HostRef target = FromGuest(s.r[1], &e);
@@ -923,7 +976,8 @@ bool ForwardingJni::Slot(std::uint32_t i, exec::MachineState& s, std::string* er
       if (a == 0) return refuse("null class");
       const HostId id = is_field ? java_.GetFieldID(a, name, sig, is_static) : java_.GetMethodID(a, name, sig, is_static);
       s.r[0] = IdHandle(id, is_field, is_static, name, sig, &why);
-      if (id != 0 && s.r[0] == 0) return refuse(why);
+      if (s.r[0] == 0) return refuse(why);
+      if (id == 0) java_.ExceptionClear();  // a stub replaced the miss: swallow NoSuchMethod/NoSuchField
       return true;
     }
     case 226: {  // NewWeakGlobalRef
@@ -1249,8 +1303,10 @@ bool ForwardingJni::StringEntry(std::uint32_t i, exec::MachineState& s, std::str
       std::lock_guard<std::mutex> lk(arena_mu_);
       const auto it = copies_.find(s.r[2]);
       if (it == copies_.end() || it->second.kind != 0) {
-        *err = Hex(s.r[2]) + " is not a string copy this bridge handed out (released twice?)";
-        return false;
+        // ART's release is a delete[] of whatever it is given, so games that release their own strdup of the
+        // chars run on there. Not ours to free: the guest's block is left allocated.
+        Note("a string release of " + Hex(s.r[2]) + ", which is not a string copy this bridge handed out: ignored");
+        return true;
       }
       rec = it->second;
       copies_.erase(it);

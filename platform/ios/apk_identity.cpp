@@ -70,6 +70,7 @@ ApkIdentity ReadApkIdentity(Bytes manifest) {
   bool root = true;
   unsigned depth = 0;
   bool in_application = false;
+  std::int32_t activity_orientation = -1;  // of the activity being read
   for (std::size_t pos = 8; end - pos >= 8;) {
     const auto type = U16(manifest, pos);
     const auto header = U16(manifest, pos + 2);
@@ -92,7 +93,10 @@ ApkIdentity ReadApkIdentity(Bytes manifest) {
     const bool meta = depth == 3 && in_application && element == u"meta-data";
     const bool sdk = depth == 2 && element == u"uses-sdk";
     const bool feature = depth == 2 && element == u"uses-feature";
-    if (!root && !application && !meta && !sdk && !feature) continue;
+    const bool activity = depth == 3 && in_application && (element == u"activity" || element == u"activity-alias");
+    if (activity) activity_orientation = -1;
+    const bool category = depth == 5 && in_application && element == u"category";
+    if (!root && !application && !meta && !sdk && !feature && !activity && !category) continue;
     const std::size_t stride = U16(chunk, 26), count = U16(chunk, 28), first = 16 + U16(chunk, 24);
     if (stride < 20 || first < 36 || first > chunk.size() || count > (chunk.size() - first) / stride) return {};
     std::u16string metadata_name;
@@ -121,6 +125,12 @@ ApkIdentity ReadApkIdentity(Bytes manifest) {
         if (sdk && name == u"targetSdkVersion" && (kind == 0x10 || kind == 0x11)) identity.target_sdk = data;
         if (feature && name == u"glEsVersion" && (kind == 0x10 || kind == 0x11)) api = data;
         if (feature && name == u"required" && kind == 0x12) required = data != 0;
+        if (activity && name == u"screenOrientation" && (kind == 0x10 || kind == 0x11)) {
+          activity_orientation = static_cast<std::int32_t>(data);
+        }
+        if (category && name == u"name" && PoolString(strings, string) == u"android.intent.category.LAUNCHER") {
+          identity.screen_orientation = activity_orientation;
+        }
         if (meta && name == u"name") metadata_name = PoolString(strings, string);
         if (meta && name == u"value") {
           if (kind == 0x12) metadata_value = data != 0;

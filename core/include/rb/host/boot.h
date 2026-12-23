@@ -77,6 +77,8 @@ struct BootConfig {
   std::function<std::vector<std::string>()> java_thread_dump;
   /// Frame progress sampled once per monitor interval. Empty on platforms without counters.
   std::function<std::string()> frame_stats;
+  /// Top host thunks by calls since the previous monitor interval (v0.1.4 perf diagnostics). Empty when absent.
+  std::function<std::string()> thunk_stats;
   /// A guest native called exit(). The default logs the line and exits the process.
   std::function<void(int status)> on_guest_exit;
   /// Extra lines for a guest fault report: the platform's host-call ring, GL/EGL and pending-exception state.
@@ -87,6 +89,10 @@ struct BootConfig {
   /// Build the JIT object. False on iOS: the backend allocates executable memory, which the platform
   /// forbids; the boot still runs, on Tier I.
   bool enable_jit = true;
+  /// The package this copy is installed as and the one it was made from, when they differ; else both "".
+  std::string package_name, renamed_from;
+  /// Passed to GuestProcessOptions::block_history.
+  std::string block_history;
   /// Support Unity Mono proxies that read Android's pre-Lollipop linker descriptors.
   bool legacy_linker_records = false;
   /// A per-game AOT profile (AOT task 5), compiled into a per-game app. When set and every profiled
@@ -128,6 +134,8 @@ class Boot {
 
   /// The guest dlopen/android_dlopen_ext answer: a handle for a library this runtime can provide (the
   /// game's own from assets/rb32/, loaded with its DT_NEEDED and constructed), or 0 with `why`.
+  /// Java System.load adds the module's own JNI_OnLoad step to dlopen.
+  bool LoadJavaPlugin(const std::string& lib, std::string* why);
   std::uint32_t DlOpen(const std::string& path, std::string* why);
   /// The guest dlsym answer for a handle DlOpen gave out (or RTLD_DEFAULT/NEXT), then host answers.
   std::optional<std::uint32_t> DlSym(std::uint32_t handle, const std::string& name);
@@ -185,6 +193,8 @@ class Boot {
   std::map<std::string, rb::runtime::InboundTarget> native_targets_;
   std::map<std::string, const rb::loader::GuestModule*> loaded_;
   std::set<std::string> booted_;
+  std::mutex plugins_mu_;
+  std::set<std::string> java_plugins_, starting_plugins_;
   /// Where this APK's 32-bit libraries live, decided once from the zip: the repack layout's
   /// `assets/rb32/` or a stock APK's `lib/armeabi-v7a/` (its `lib/armeabi/` only when v7a is absent,
   /// which is what the platform would load). Empty until the first boot reads the APK.

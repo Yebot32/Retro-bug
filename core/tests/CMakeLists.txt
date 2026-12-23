@@ -188,6 +188,9 @@ if(TARGET rb_inbound)
 endif()
 
 # M4 Task 1: the generic AAPCS32-softfp -> AAPCS64 thunk caller and handle table (host functions called directly).
+add_executable(rb_gles_compat_tests gles_compat_test.cpp)
+target_include_directories(rb_gles_compat_tests PRIVATE "${CMAKE_SOURCE_DIR}/core/include")
+
 add_executable(rb_thunk_tests thunk_test.cpp)
 target_link_libraries(rb_thunk_tests PRIVATE rb_abi rb_mem)
 
@@ -211,6 +214,11 @@ target_link_libraries(rb_dlgl_bootstrap_tests PRIVATE rb_java)
 add_executable(rb_sles_tests sles_test.cpp "${CMAKE_SOURCE_DIR}/android/jni/thunks_sles.cpp")
 target_include_directories(rb_sles_tests PRIVATE "${CMAKE_SOURCE_DIR}/android/jni")
 target_link_libraries(rb_sles_tests PRIVATE rb_abi rb_mem OpenSLES dl)
+
+# ETC1 software decoding against the GPU's own decoder.
+add_executable(rb_texture_decode_tests texture_decode_test.cpp)
+target_include_directories(rb_texture_decode_tests PRIVATE "${CMAKE_SOURCE_DIR}/core/include")
+target_link_libraries(rb_texture_decode_tests PRIVATE rb_abi rb_mem EGL GLESv2)
 
 # M4 Task 2: the GL/EGL thunk table against the device's driver on an offscreen pbuffer.
 add_executable(rb_gl_thunk_tests gl_thunk_test.cpp "${CMAKE_SOURCE_DIR}/android/jni/thunks.cpp")
@@ -239,8 +247,10 @@ if(TARGET rb_inbound)
   # build; the iOS app is its one user. (halfbrick_bootstrap.cpp is not: it calls the framework's GL entry
   # points, which live in an Objective-C++ file, so the iOS build is where it is compiled.)
   add_executable(rb_host_boot_tests host_boot_test.cpp "${CMAKE_SOURCE_DIR}/platform/ios/pikpok_bootstrap.cpp"
+    "${CMAKE_SOURCE_DIR}/platform/ios/walaber_bootstrap.cpp"
     "${CMAKE_SOURCE_DIR}/platform/ios/unity_bootstrap.cpp" "${CMAKE_SOURCE_DIR}/platform/ios/apk_identity.cpp"
-    "${CMAKE_SOURCE_DIR}/platform/ios/apk_icon.cpp")
+    "${CMAKE_SOURCE_DIR}/platform/ios/apk_icon.cpp" egl_shim_stub.cpp)
+  target_include_directories(rb_host_boot_tests PRIVATE "${CMAKE_SOURCE_DIR}/platform/ios")
   target_link_libraries(rb_host_boot_tests PRIVATE rb_host rb_java)
   target_compile_definitions(rb_host_boot_tests PRIVATE
     RB_DEVICE_LIBC_PATH="/data/local/tmp/rb_device_libc.so"
@@ -272,3 +282,7 @@ if(RB_AARCH64_HOST AND EXISTS "${CMAKE_SOURCE_DIR}/build/aot/kitkat-full/aot_kit
     "${CMAKE_SOURCE_DIR}/build/aot/kitkat-full/aot_kitkat_libc_table.cpp")
   target_link_libraries(rb_aot_scope_tests PRIVATE rb_runtime rb_exec)
 endif()
+
+# Tier J's block history needs executable memory, so it is an AArch64 lane like the other JIT tests.
+add_executable(rb_block_history_tests block_history_test.cpp)
+target_link_libraries(rb_block_history_tests PRIVATE rb_exec rb_loader)

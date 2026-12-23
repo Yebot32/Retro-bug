@@ -69,6 +69,8 @@ struct GuestProcessOptions {
   /// Build the JIT object. False on a host that forbids executable memory (iOS): the AArch64 backend
   /// allocates a 64 MiB code cache when constructed, and `engine(2)` then answers the interpreter.
   bool enable_jit = true;
+  /// File Tier J keeps its translated blocks in between runs; "" for none.
+  std::string block_history;
   /// A per-game AOT profile (AOT task 5). When present and every module mapped at its image's bias,
   /// `engine(1)` answers this profile's AotExecutor instead of the interpreter; a library in the APK
   /// that the profile does not name keeps running on Tier I through the executor's fallback.
@@ -125,6 +127,8 @@ class GuestProcess {
   static std::string CpuInfo(unsigned processors);
   /// Linux-style view of the guest mappings. Called under the guest lock.
   std::string ProcMaps() const;
+  /// Linux /proc/self/stat with the guest main stack boundary in field 28.
+  std::string ProcStat() const;
 
   static std::unique_ptr<GuestProcess> Create(const GuestProcessOptions& options, std::string* err);
   /// Stops every guest thread and frees the process. Preconditions: the caller does not hold this process's GGL,
@@ -295,6 +299,10 @@ class GuestProcess {
   void StopThreads();
 
   void Log(const std::string& line) const;
+  /// First free run of `bytes` below `ceiling_`, or 0. The hint is only a scan start: every candidate is
+  /// still validated with `IsMapped`, and a scan that finds nothing falls back to a full scan from the floor,
+  /// so a hint that is stale (another map took the page, or a hole opened below it) can never change the
+  /// answer, only the time taken to find it.
   GuestAddr FindFree(std::size_t bytes) const;
   loader::GuestModule* LoadOne(const std::vector<std::uint8_t>& image, const std::string& soname,
                                bool scope, std::string* err);
@@ -327,6 +335,10 @@ class GuestProcess {
   bool scope_loaded_ = false;
   BionicLayout layout_{};
   GuestAddr ceiling_ = 0;
+  /// Last address `FindFree` returned: the next scan starts here (a map/unmap cycle reuses the same page
+  /// instead of rescanning the window). `mutable` because `FindFree` is const; atomic because a stale
+  /// hint is harmless and two guest threads may both call `MapFree`.
+  mutable std::atomic<GuestAddr> free_hint_{0x0001'0000u};
   GuestAddr stack_top_ = 0;
   GuestAddr globals_ = 0, stub_ = 0, auxv_ = 0, at_random_ = 0;
   GuestAddr thread_ = 0, tp_ = 0, thread_mapping_ = 0;

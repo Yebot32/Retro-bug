@@ -6,11 +6,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <deque>
+#include <tuple>
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include <utility>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <OpenGLES/ES3/gl.h>
 
@@ -20,6 +27,9 @@
 #include "rb/abi/guest_log.h"
 #include "rb/audio/silent_sles.h"
 #include "rb/gfx/thunk_table.h"
+#include "rb/gfx/compressed_upload.h"
+#include "rb/gfx/program_names.h"
+#include "rb/gfx/shader_link.h"
 #include "rb/host/boot.h"
 #include "rb/loader/apk_assets.h"
 
@@ -75,7 +85,7 @@ bool Waits(const std::string& name) {
   static const std::set<std::string> k = {"eglSwapBuffers", "eglMakeCurrent", "eglInitialize", "eglTerminate",
                                           "eglWaitGL", "eglWaitClient", "eglWaitNative", "eglSwapInterval",
                                           "eglCreateWindowSurface", "eglDestroySurface", "eglDestroyContext",
-                                          "glFinish", "glFlush"};
+                                          "glFinish", "glFlush", "glClientWaitSync", "glWaitSync"};
   return k.count(name) != 0;
 }
 
@@ -270,55 +280,127 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
   // address, so the guest gets a shadow in its own window — filled from the mapping when read access was asked for,
   // written back on flush and on unmap when write access was requested. Record mappings by the driver's
   // pointer: rebinding a target may select a different buffer, and a shared buffer may use another target.
-  struct GlMap { std::uint32_t guest, mapped, len, access; };
+  struct GlMap { std::uint32_t guest, mapped, len, access; GLenum target = 0; GLintptr offset = 0; };
   auto maps = std::make_shared<std::map<void*, GlMap>>();
+  // Parked shadows for unmapped buffers, keyed by the request that made them: re-mapping the same
+  // (target, offset, len, access) reuses the guest page instead of Map/Unmap, whose Rebalance does a
+  // host mprotect per granule. Measured on Android (Tab S9): staging was 699 ms of glMapBufferRange's
+  // 760 ms per 10 s, the driver only 47 ms. A parked shadow is re-initialised on every reuse -- copied
+  // from the driver when read access was asked for, zeroed otherwise, matching a fresh page -- so a
+  // guest that kept a stale pointer after unmap cannot leak bytes into the next mapping. Bounded:
+  // the oldest entry is freed when the cache fills.
+  using ShadowKey = std::tuple<GLenum, GLintptr, GLsizeiptr, GLbitfield>;
+  struct ShadowEntry { std::uint32_t guest, mapped; };
+  auto shadow_cache = std::make_shared<std::map<ShadowKey, ShadowEntry>>();
+  auto shadow_order = std::make_shared<std::deque<ShadowKey>>();  // oldest first
+  constexpr std::size_t kShadowCacheMax = 64;
+  const auto park_shadow = [this, shadow_cache, shadow_order](const GlMap& m) {
+    const ShadowKey key{m.target, m.offset, static_cast<GLsizeiptr>(m.len), m.access};
+    if (shadow_cache->count(key) != 0) {  // a shadow for this key is already parked: free this one
+      std::string e;
+      p_.memory().Unmap(m.guest, m.mapped, &e);
+      return;
+    }
+    if (shadow_cache->size() >= kShadowCacheMax) {
+      const ShadowKey oldest = shadow_order->front();
+      shadow_order->pop_front();
+      const auto it = shadow_cache->find(oldest);
+      if (it != shadow_cache->end()) {
+        std::string e;
+        p_.memory().Unmap(it->second.guest, it->second.mapped, &e);
+        shadow_cache->erase(it);
+      }
+    }
+    (*shadow_cache)[key] = ShadowEntry{m.guest, m.mapped};
+    shadow_order->push_back(key);
+  };
   using MapBuffer = void* (*)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
   using GetBufferPointer = void (*)(GLenum, GLenum, void**);
   using UnmapBuffer = GLboolean (*)(GLenum);
-  const auto map_buffer = reinterpret_cast<MapBuffer>(GlSymbol("glMapBufferRange"));
-  const auto get_buffer_pointer = reinterpret_cast<GetBufferPointer>(GlSymbol("glGetBufferPointerv"));
-  const auto unmap_buffer = reinterpret_cast<UnmapBuffer>(GlSymbol("glUnmapBuffer"));
+  // ES3 core names, then the extension names: an ES2 context on iOS advertises GL_EXT_map_buffer_range, and Unity
+  // calls the pointers it gets for those names without checking them. Each family uses the driver's own spelling.
+  struct Family { const char* range; const char* unmap; };
+  for (const auto& [range, oes] : {Family{"", ""}, Family{"EXT", "OES"}}) {
+  const std::string map_name = std::string("glMapBufferRange") + range;
+  const std::string flush_name = std::string("glFlushMappedBufferRange") + range;
+  const std::string unmap_name = std::string("glUnmapBuffer") + oes;
+  const std::string pointer_name = std::string("glGetBufferPointerv") + oes;
+  const auto map_buffer = reinterpret_cast<MapBuffer>(GlSymbol(map_name));
+  const auto get_buffer_pointer = reinterpret_cast<GetBufferPointer>(GlSymbol(pointer_name));
+  const auto unmap_buffer = reinterpret_cast<UnmapBuffer>(GlSymbol(unmap_name));
   const auto bound_mapping = [get_buffer_pointer](GLenum target) -> void* {
     void* host = nullptr;
     if (get_buffer_pointer) get_buffer_pointer(target, GL_BUFFER_MAP_POINTER, &host);
     return host;
   };
-  AddSpecial("glMapBufferRange", [this, maps, map_buffer, get_buffer_pointer, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
-      *why = "this device has no GLES buffer mapping functions";
-      return false;
-    }
-    const std::uint32_t target = s.r[0], access = s.r[3];
-    const GLintptr off = static_cast<std::int32_t>(s.r[1]);
-    const GLsizeiptr len = static_cast<std::int32_t>(s.r[2]);
-    void* host = map_buffer(target, off, len, access);
+  const auto stage_mapping = [this, maps, shadow_cache, shadow_order, park_shadow](
+                                 exec::MachineState& s, void* host, GLsizeiptr len, GLintptr offset,
+                                 GLbitfield access, UnmapBuffer unmap, std::string* why) {
+    const auto target = s.r[0];
     if (host == nullptr) { s.r[0] = 0; return true; }  // the GL error is the driver's to report
     if (len <= 0) {
-      unmap_buffer(target);
+      unmap(target);
       s.r[0] = 0;
       return true;
     }
-    std::string e;
     if (const auto stale = maps->find(host); stale != maps->end()) {
       // A buffer deleted without an explicit unmap may have released this driver address.
-      p_.memory().Unmap(stale->second.guest, stale->second.mapped, &e);
+      const GlMap old = stale->second;
       maps->erase(stale);
+      park_shadow(old);
     }
+    const ShadowKey key{target, offset, len, access};
+    if (const auto cached = shadow_cache->find(key); cached != shadow_cache->end()) {
+      const ShadowEntry entry = cached->second;
+      if ((access & GL_MAP_READ_BIT) != 0) {
+        if (!p_.memory().Write(entry.guest, host, static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      } else {
+        thread_local std::vector<char> zeros;
+        if (zeros.size() < static_cast<std::size_t>(len)) zeros.resize(static_cast<std::size_t>(len));
+        std::fill(zeros.begin(), zeros.begin() + len, '\0');
+        if (!p_.memory().Write(entry.guest, zeros.data(), static_cast<std::size_t>(len))) {
+          unmap(target);
+          *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " mapped GL bytes in guest memory";
+          return false;
+        }
+      }
+      shadow_cache->erase(cached);
+      shadow_order->erase(std::remove(shadow_order->begin(), shadow_order->end(), key), shadow_order->end());
+      (*maps)[host] = GlMap{entry.guest, entry.mapped, static_cast<std::uint32_t>(len), access, target, offset};
+      s.r[0] = entry.guest;
+      return true;
+    }
+    std::string e;
     std::uint32_t mapped = static_cast<std::uint32_t>((static_cast<std::size_t>(len) + mem::kGuestPage - 1) & ~std::size_t{mem::kGuestPage - 1});
     const std::uint32_t guest = p_.MapFree(mapped, mem::kRead | mem::kWrite, &e);
     if (guest == 0 || ((access & GL_MAP_READ_BIT) != 0 && !p_.memory().Write(guest, host, static_cast<std::size_t>(len)))) {
       if (guest != 0) p_.memory().Unmap(guest, mapped, &e);
-      unmap_buffer(target);
+      unmap(target);
       *why = "glMapBufferRange: cannot stage " + std::to_string(len) + " bytes in guest memory: " + e;
       return false;
     }
-    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access};
+    (*maps)[host] = GlMap{guest, mapped, static_cast<std::uint32_t>(len), access, target, offset};
     s.r[0] = guest;
     return true;
+  };
+  AddSpecial(map_name, [this, stage_mapping, map_buffer, get_buffer_pointer, unmap_buffer](
+                                   exec::MachineState& s, std::string* why) {
+    if (!map_buffer || !get_buffer_pointer || !unmap_buffer) {
+      *why = "this device has no GLES buffer mapping functions";
+      return false;
+    }
+    const GLintptr offset = static_cast<std::int32_t>(s.r[1]);
+    const GLsizeiptr length = static_cast<std::int32_t>(s.r[2]);
+    const auto access = s.r[3];
+    return stage_mapping(s, map_buffer(s.r[0], offset, length, access), length, offset, access, unmap_buffer, why);
   });
-  AddSpecial("glFlushMappedBufferRange", [this, maps, bound_mapping](exec::MachineState& s, std::string* why) {
+  AddSpecial(flush_name, [this, maps, bound_mapping, flush_name](exec::MachineState& s, std::string* why) {
     using Fn = void (*)(GLenum, GLintptr, GLsizeiptr);
-    static const auto f = reinterpret_cast<Fn>(GlSymbol("glFlushMappedBufferRange"));
+    const auto f = reinterpret_cast<Fn>(GlSymbol(flush_name));
     if (f == nullptr) { *why = "OpenGLES.framework has no glFlushMappedBufferRange"; return false; }
     const GLintptr off = static_cast<std::int32_t>(s.r[1]);
     const GLsizeiptr len = static_cast<std::int32_t>(s.r[2]);
@@ -336,9 +418,8 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     f(s.r[0], off, len);
     return true;
   });
-  AddSpecial("glUnmapBuffer", [this, maps, bound_mapping, unmap_buffer](exec::MachineState& s, std::string* why) {
-    if (!unmap_buffer) { *why = "OpenGLES.framework has no glUnmapBuffer"; return false; }
-    void* host = maps->empty() ? nullptr : bound_mapping(s.r[0]);
+  const auto finish_mapping = [this, maps, park_shadow](exec::MachineState& s, void* host, UnmapBuffer unmap,
+                                          std::string* why) {
     const auto it = maps->find(host);
     bool copied = true;
     if (it != maps->end()) {
@@ -346,15 +427,21 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
       if ((m.access & GL_MAP_WRITE_BIT) != 0 && (m.access & GL_MAP_FLUSH_EXPLICIT_BIT) == 0) {
         copied = p_.memory().Read(m.guest, host, m.len);
       }
-      std::string e;
-      p_.memory().Unmap(m.guest, m.mapped, &e);
       maps->erase(it);
+      // Park, not Unmap: the next identical map reuses this page. Write-back above already ran, and
+      // reuse re-initialises the shadow, so parking cannot leak the guest's bytes into a later mapping.
+      park_shadow(m);
     }
-    s.r[0] = unmap_buffer(s.r[0]);
+    s.r[0] = unmap(s.r[0]);
     if (!copied) *why = "glUnmapBuffer: guest shadow is unreadable";
     return copied;
+  };
+  AddSpecial(unmap_name, [maps, bound_mapping, unmap_buffer, finish_mapping](
+                               exec::MachineState& s, std::string* why) {
+    if (!unmap_buffer) { *why = "OpenGLES.framework has no glUnmapBuffer"; return false; }
+    return finish_mapping(s, maps->empty() ? nullptr : bound_mapping(s.r[0]), unmap_buffer, why);
   });
-  AddSpecial("glGetBufferPointerv", [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
+  AddSpecial(pointer_name, [this, maps, get_buffer_pointer](exec::MachineState& s, std::string* why) {
     if (!get_buffer_pointer) { *why = "OpenGLES.framework has no glGetBufferPointerv"; return false; }
     // Preserve the guest's output on an invalid GL query.
     void* const untouched = &s;
@@ -366,6 +453,39 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (p_.memory().Write(s.r[2], &guest, sizeof guest)) return true;
     *why = "glGetBufferPointerv: result is not writable guest memory";
     return false;
+  });
+  if (*oes != '\0') AddSpecial("glUnmapBufferEXT", specials_.at(unmap_name));
+  }
+  // GL_OES_mapbuffer's whole-buffer map, which the context advertises. It is a range map over the buffer's size
+  // that also reads, so bytes the guest leaves alone survive the unmap.
+  if (const auto range = specials_.find("glMapBufferRangeEXT"); range != specials_.end()) {
+    AddSpecial("glMapBufferOES", [map_range = range->second](exec::MachineState& s, std::string* why) {
+      GLint size = 0;
+      glGetBufferParameteriv(s.r[0], GL_BUFFER_SIZE, &size);
+      s.r[1] = 0;
+      s.r[2] = static_cast<std::uint32_t>(size);
+      s.r[3] = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
+      return map_range(s, why);
+    });
+  }
+  // GL_APPLE_framebuffer_multisample is what an iOS ES2 context offers for anti-aliased render targets, and Unity
+  // calls the two pointers without checking them. The fifth argument, the height, is on the guest's stack.
+  AddSpecial("glRenderbufferStorageMultisampleAPPLE", [this](exec::MachineState& s, std::string* why) {
+    using Fn = void (*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    static const auto f = reinterpret_cast<Fn>(GlSymbol("glRenderbufferStorageMultisampleAPPLE"));
+    GLsizei height = 0;
+    if (!f || !p_.memory().Read(s.r[13], &height, sizeof height)) {
+      *why = "glRenderbufferStorageMultisampleAPPLE: no driver entry or unreadable guest stack";
+      return false;
+    }
+    f(s.r[0], static_cast<GLsizei>(s.r[1]), s.r[2], static_cast<GLsizei>(s.r[3]), height);
+    return true;
+  });
+  AddSpecial("glResolveMultisampleFramebufferAPPLE", [](exec::MachineState&, std::string* why) {
+    static const auto f = reinterpret_cast<void (*)()>(GlSymbol("glResolveMultisampleFramebufferAPPLE"));
+    if (!f) { *why = "OpenGLES.framework has no glResolveMultisampleFramebufferAPPLE"; return false; }
+    f();
+    return true;
   });
   const auto write_gl_pointer = [this](std::uint32_t out, void* host, std::string* why) {
     std::uint32_t guest = 0;
@@ -403,6 +523,17 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = host == nullptr ? 0u : GuestString(host);
     return true;  // 0 is EGL's own answer for a bad name; eglGetError says why
   });
+  // Android's event loop. There is no looper on iOS and input arrives through the engine's Java-side calls, so a
+  // poll finds nothing: ALOOPER_POLL_TIMEOUT. Unity 4/5 players poll from nativeRender and crash without it.
+  for (const char* name : {"ALooper_pollAll", "ALooper_pollOnce"}) {
+    AddSpecial(name, [](exec::MachineState& s, std::string*) {
+      const auto timeout = static_cast<std::int32_t>(s.r[0]);
+      if (timeout != 0) std::this_thread::sleep_for(std::chrono::milliseconds(timeout < 0 || timeout > 4 ? 4 : timeout));
+      s.r[0] = static_cast<std::uint32_t>(-3);
+      return true;
+    });
+  }
+  AddSpecial("ALooper_wake", [](exec::MachineState&, std::string*) { return true; });
   // eglGetProcAddress: an address the guest can call — this registry's slot for that name, 0 if none.
   AddSpecial("eglGetProcAddress", [this](exec::MachineState& s, std::string*) {
     const std::string name = GuestStringOrEmpty(p_.memory(), s.r[0]);
@@ -479,6 +610,24 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     return true;
   });
 
+  AddSpecial("glLinkProgram", [](exec::MachineState& s, std::string* why) {
+    return gfx::LinkProgram(s.r[0], [](const char* name) { return HostSymbol(name); }, why);
+  });
+  for (const char* name : {"glGetUniformIndices", "glTransformFeedbackVaryings"}) {
+    const bool indices = std::string_view(name) == "glGetUniformIndices";
+    auto* driver = HostSymbol(name);
+    if (!driver) continue;
+    AddSpecial(name, [this, indices, driver](exec::MachineState& s, std::string* why) {
+      return gfx::ProgramNames(p_.memory(), s.r[0], s.r[1], s.r[2], s.r[3], indices, driver, why);
+    });
+  }
+  // Apple GPUs have no ETC1, which many Android games ship: decode it in software.
+  for (const bool sub_image : {false, true}) {
+    AddSpecial(sub_image ? "glCompressedTexSubImage2D" : "glCompressedTexImage2D",
+               [this, sub_image](exec::MachineState& s, std::string* why) {
+      return gfx::CompressedUpload(sub_image, s, p_.memory(), [](const char* name) { return HostSymbol(name); }, why);
+    });
+  }
   // glShaderSource(shader, count, const char* const* strings, const GLint* lengths): an array of guest pointers.
   AddSpecial("glShaderSource", [this](exec::MachineState& s, std::string* why) {
     const std::uint32_t shader = s.r[0], count = s.r[1], strings = s.r[2], lengths = s.r[3];
@@ -682,6 +831,30 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     }
     return file;
   };
+  // As on Android: an uncompressed asset is a range of the APK, and a compressed one has no descriptor (-1), which
+  // sends the caller to AAsset_read. PikPok's games mount their data pack through this and have no other way in.
+  for (const bool wide : {false, true}) {
+    const char* name = wide ? "AAsset_openFileDescriptor64" : "AAsset_openFileDescriptor";
+    AddSpecial(name, [this, asset, name, wide](exec::MachineState& s, std::string* why) {
+      void* host = nullptr;
+      const auto file = asset(s.r[0], &host, why, name);
+      if (!file) return false;
+      s.r[0] = UINT32_MAX;
+      const auto start = file->StoredOffset();
+      if (!start || s.r[1] == 0 || s.r[2] == 0) return true;
+      const std::uint64_t length = static_cast<std::uint64_t>(file->Length());
+      const std::size_t width = wide ? 8 : 4;  // little-endian, so the low word comes first
+      const int fd = ::open(apk_path_.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0) return true;
+      if (!p_.memory().Write(s.r[1], &*start, width) || !p_.memory().Write(s.r[2], &length, width) ||
+          ::lseek(fd, static_cast<off_t>(*start), SEEK_SET) < 0) {
+        ::close(fd);
+        return true;
+      }
+      s.r[0] = static_cast<std::uint32_t>(fd);
+      return true;
+    });
+  }
   AddSpecial("AAsset_read", [this, asset](exec::MachineState& s, std::string* why) {
     void* host = nullptr;
     auto file = asset(s.r[0], &host, why, "AAsset_read");
@@ -697,26 +870,60 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = static_cast<std::uint32_t>(got);
     return true;
   });
-  AddSpecial("AAsset_getLength", [this, asset](exec::MachineState& s, std::string* why) {
+  for (const char* name : {"AAsset_getLength", "AAsset_getLength64", "AAsset_getRemainingLength",
+                           "AAsset_getRemainingLength64", "AAsset_seek", "AAsset_seek64"}) {
+    const auto op = std::string_view(name);
+    const bool wide = op.ends_with("64");
+    const bool seek = op.starts_with("AAsset_seek");
+    const bool remaining = op.starts_with("AAsset_getRemaining");
+    AddSpecial(name, [this, asset, name, wide, seek, remaining](exec::MachineState& s, std::string* why) {
+      void* host = nullptr;
+      auto file = asset(s.r[0], &host, why, name);
+      if (!file) return false;
+      std::int64_t result;
+      if (seek) {
+        std::int64_t offset = static_cast<std::int32_t>(s.r[1]);
+        int whence = static_cast<int>(s.r[2]);
+        if (wide) {
+          // AAPCS32 aligns off64_t to r2:r3, leaving whence on the stack.
+          offset = static_cast<std::int64_t>((std::uint64_t{s.r[3]} << 32) | s.r[2]);
+          if (!p_.memory().Read(s.r[13], &whence, 4)) {
+            *why = "AAsset_seek64: unreadable whence argument";
+            return false;
+          }
+        }
+        result = file->Seek(offset, whence);
+      } else {
+        result = file->Length() - (remaining ? file->Position() : 0);
+      }
+      s.r[0] = static_cast<std::uint32_t>(result);
+      if (wide) s.r[1] = static_cast<std::uint32_t>(static_cast<std::uint64_t>(result) >> 32);
+      return true;
+    });
+  }
+  AddSpecial("AAsset_getBuffer", [this, asset](exec::MachineState& s, std::string* why) {
     void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_getLength");
+    auto file = asset(s.r[0], &host, why, "AAsset_getBuffer");
     if (!file) return false;
-    s.r[0] = static_cast<std::uint32_t>(file->Length());
-    return true;
-  });
-  AddSpecial("AAsset_getRemainingLength", [this, asset](exec::MachineState& s, std::string* why) {
-    void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_getRemainingLength");
-    if (!file) return false;
-    s.r[0] = static_cast<std::uint32_t>(file->Length() - file->Position());
-    return true;
-  });
-  AddSpecial("AAsset_seek", [this, asset](exec::MachineState& s, std::string* why) {
-    void* host = nullptr;
-    auto file = asset(s.r[0], &host, why, "AAsset_seek");
-    if (!file) return false;
-    const auto at = file->Seek(static_cast<std::int32_t>(s.r[1]), static_cast<int>(s.r[2]));
-    s.r[0] = static_cast<std::uint32_t>(static_cast<std::int32_t>(at));
+    s.r[0] = 0;
+    const auto bytes = file->Bytes();
+    if (bytes.empty() || bytes.size() > (1u << 30)) return true;
+    std::lock_guard<std::mutex> lk(assets_mu_);
+    if (!assets_.contains(file.get())) return true;
+    if (auto it = asset_buffers_.find(file.get()); it != asset_buffers_.end()) {
+      s.r[0] = it->second.address;
+      return true;
+    }
+    const auto size = (static_cast<std::uint32_t>(bytes.size()) + mem::kGuestPage - 1) & ~(mem::kGuestPage - 1);
+    std::string error;
+    const auto at = p_.MapFree(size, mem::kRead | mem::kWrite, &error);
+    if (!at) return true;  // A caller can still stream this asset through AAsset_read.
+    if (!p_.memory().Write(at, bytes.data(), bytes.size())) {
+      p_.memory().Unmap(at, size, &error);
+      return true;
+    }
+    asset_buffers_.emplace(file.get(), AssetBuffer{at, size});
+    s.r[0] = at;
     return true;
   });
   AddSpecial("AAsset_close", [this](exec::MachineState& s, std::string*) {
@@ -724,7 +931,13 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     if (handles_.Get(s.r[0], &host)) {
       handles_.Forget(host);
       std::lock_guard<std::mutex> lk(assets_mu_);
-      assets_.erase(static_cast<loader::ApkFile*>(host));
+      auto* file = static_cast<loader::ApkFile*>(host);
+      if (auto it = asset_buffers_.find(file); it != asset_buffers_.end()) {
+        std::string error;
+        p_.memory().Unmap(it->second.address, it->second.size, &error);
+        asset_buffers_.erase(it);
+      }
+      assets_.erase(file);
     }
     return true;
   });
@@ -732,8 +945,7 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     s.r[0] = 1;
     return true;
   });
-  // Directory listing over an APK needs a per-manager cursor and a name filter; until it lands, answering
-  // "no directory" makes an engine fall back to its own file list rather than fail.
+  // Each directory owns its cursor and one reusable guest buffer.
   AddSpecial("AAssetManager_openDir", [this](exec::MachineState& s, std::string*) {
     if (!archive_) {
       s.r[0] = 0;
@@ -756,35 +968,52 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
       ++asset_logs_;
       log_("assets: openDir(\"" + dir + "\") = " + std::to_string(state->names.size()) + " entr(y|ies)");
     }
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     dirs_[handle] = std::move(state);
     s.r[0] = handle;
     return true;
   });
-  AddSpecial("AAssetDir_getNextFileName", [this](exec::MachineState& s, std::string*) {
+  AddSpecial("AAssetDir_rewind", [this](exec::MachineState& s, std::string*) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
+    const auto it = dirs_.find(s.r[0]);
+    if (it != dirs_.end()) it->second->next = 0;
+    return true;
+  });
+  AddSpecial("AAssetDir_getNextFileName", [this](exec::MachineState& s, std::string* why) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     const auto it = dirs_.find(s.r[0]);
     if (it == dirs_.end() || it->second->next >= it->second->names.size()) {
       s.r[0] = 0;
       return true;
     }
     DirState& d = *it->second;
-    const std::string& name = d.names[d.next++];
+    const std::string& name = d.names[d.next];
     if (d.buffer == 0) {
       std::string e;
-      d.buffer = p_.MapFree(256, mem::kRead | mem::kWrite, &e);
+      d.buffer = p_.MapFree(mem::kGuestPage, mem::kRead | mem::kWrite, &e);
       if (d.buffer == 0) {
         if (log_) log_("assets: no guest memory for a directory name: " + e);
         s.r[0] = 0;
         return true;
       }
     }
-    p_.memory().Write(d.buffer, name.c_str(), name.size() + 1);
+    if (name.size() >= mem::kGuestPage || !p_.memory().Write(d.buffer, name.c_str(), name.size() + 1)) {
+      *why = "AAssetDir_getNextFileName: name cannot fit in the guest directory buffer";
+      return false;
+    }
+    ++d.next;
     s.r[0] = d.buffer;
     return true;
   });
   AddSpecial("AAssetDir_close", [this](exec::MachineState& s, std::string*) {
+    std::lock_guard<std::mutex> lock(dirs_mu_);
     const auto it = dirs_.find(s.r[0]);
     if (it != dirs_.end()) {
       handles_.Forget(it->second.get());
+      if (it->second->buffer) {
+        std::string error;
+        p_.memory().Unmap(it->second->buffer, mem::kGuestPage, &error);
+      }
       dirs_.erase(it);
     }
     return true;
@@ -839,7 +1068,32 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
     return true;
   });
   AddSpecial("dlclose", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
-  AddSpecial("dladdr", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
+  AddSpecial("dladdr", [this](exec::MachineState& s, std::string*) {
+    // Android Dl_info contains four guest pointers. IL2CPP reads the ELF
+    // headers via dli_fbase even when the address has no public symbol.
+    const auto address = s.r[0];
+    const auto output = s.r[1];
+    s.r[0] = 0;
+    if (!output) return true;
+    for (const auto& module : p_.modules()) {
+      if (!module || address < module->base || address - module->base >= module->extent) continue;
+      const auto name = GuestString(module->path.empty() ? module->soname : module->path);
+      if (!name) break;
+      std::uint32_t info[4] = {name, module->base, 0, 0};
+      for (const auto& sym : module->exports) {
+        if (!sym.defined || sym.name.empty()) continue;
+        const auto start = sym.thumb ? sym.value & ~1u : sym.value;
+        const auto pc = sym.thumb ? address & ~1u : address;
+        if (pc < start || (pc != start && pc - start >= sym.size)) continue;
+        info[2] = GuestString(sym.name);
+        if (info[2]) info[3] = sym.value;
+        break;
+      }
+      if (p_.memory().Write(output, info, sizeof info)) s.r[0] = 1;
+      break;
+    }
+    return true;
+  });
   AddSpecial("dlerror", [](exec::MachineState& s, std::string*) { s.r[0] = 0; return true; });
   AddSpecial("dl_unwind_find_exidx", [this](exec::MachineState& s, std::string* why) {
     // `_Unwind_Ptr dl_unwind_find_exidx(_Unwind_Ptr pc, int* pcount)`: the module whose range holds pc
@@ -871,6 +1125,7 @@ IosHost::IosHost(rb::runtime::GuestProcess& process, rb::host::Boot& boot,
 }
 
 void IosHost::PumpAudio() {
+  runtime::Ggl::AudioCallback audio(p_.ggl());  // a long guest turn gives way to sound that is due
   runtime::Ggl::Held lock(p_.ggl());
   sles_->Pump([this](std::uint32_t fn, std::uint32_t queue, std::uint32_t context) {
     exec::RunResult result{};
@@ -1012,6 +1267,7 @@ bool IosHost::OpenApk(const std::string& path, std::string* err) {
     return false;
   }
   archive_ = loader::ApkArchive::Open(path, err);
+  apk_path_ = path;
   return archive_ != nullptr;
 }
 
@@ -1064,7 +1320,25 @@ std::vector<loader::Symbol> IosHost::LegacyExports(const std::string& library) {
       if (name.starts_with("SL_IID_")) add(name);
     }
   }
+  if (library.empty() || library == "libandroid.so") {
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("AAsset") && !gfx::FindThunk(name)) add(name);
+    }
+  }
+  // A game's own old-style linker (Unity 3.x/4.x loading its engine from assets) resolves from these records
+  // instead of asking dlsym, so the logging library has to list what it offers.
+  if (library.empty() || library == "liblog.so") {
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("__android_log")) add(name);
+    }
+  }
   const bool gles = library.starts_with("libGLES");
+  if (library.empty() || gles) {
+    // Entry points answered by hand rather than by a thunk (glGetString and the like).
+    for (const auto& [name, handler] : specials_) {
+      if (name.starts_with("gl") && !gfx::FindThunk(name)) add(name);
+    }
+  }
   for (const auto& [name, entry] : gfx::ThunkTable()) {
     if ((library.empty() || library == entry.lib ||
          (gles && std::string_view{entry.lib}.starts_with("libGLES")))

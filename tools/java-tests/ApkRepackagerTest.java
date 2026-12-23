@@ -307,8 +307,12 @@ public class ApkRepackagerTest {
     }
 
     static String xmltree(File apk) throws IOException, InterruptedException {
+        return xmltree(apk, "AndroidManifest.xml");
+    }
+
+    static String xmltree(File apk, String entry) throws IOException, InterruptedException {
         File txt = new File(scratch, apk.getName() + ".xmltree.txt");
-        int rc = new ProcessBuilder(aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk.getPath())
+        int rc = new ProcessBuilder(aapt2, "dump", "xmltree", "--file", entry, apk.getPath())
                 .redirectErrorStream(true).redirectOutput(txt).start().waitFor();
         String t = new String(Files.readAllBytes(txt.toPath()), StandardCharsets.UTF_8);
         check(rc == 0, apk.getName() + ": aapt2 dump xmltree exit " + rc + ": " + t);
@@ -551,10 +555,8 @@ public class ApkRepackagerTest {
         } finally {
             ApkRepackager.targetFloor = 0;
         }
-        check(r.newTargetSdk == 33, "a receiver-registering game is kept at 33: " + r.newTargetSdk);
-        check(reportHas(r, "registerReceiver", "33"), "report says why: " + r.report);
-        check("1".equals(AxmlEditor.parse(readAll(out).get("AndroidManifest.xml")).metaDataString(ApkRepackager.RECEIVERS_META)),
-                "the copy records it (for the library's update check)");
+        check(r.newTargetSdk == 35, "a receiver-registering game gets the setting too: " + r.newTargetSdk);
+        check(reportHas(r, "shims", "receivers"), "report names the shim: " + r.report);
         // Without the call: the setting stands.
         Map<String, byte[]> y = new LinkedHashMap<>(x);
         y.put("classes.dex", Files.readAllBytes(new File(fixtures, "CleanFixture.dex").toPath()));
@@ -566,9 +568,25 @@ public class ApkRepackagerTest {
         } finally {
             ApkRepackager.targetFloor = 0;
         }
-        check(LibraryRules.outputTarget(22, 9, 35, true) == 33 && LibraryRules.outputTarget(22, 9, 35, false) == 35
-                && LibraryRules.outputTarget(34, 21, 35, true) == 35 && LibraryRules.outputTarget(22, 9, 30, true) == 30,
-                "outputTarget with receivers: capped at 33 only when it would reach 34+ and the original was below 34");
+    }
+
+    /** Plain http was allowed to a game written before Android 9: its copy keeps that at a current target. */
+    static void keepsCleartextForOldGames() throws Exception {
+        Map<String, byte[]> x = new LinkedHashMap<>();
+        x.put("lib/armeabi-v7a/libfoo.so", b("V7A"));
+        String attr = "usesCleartextTraffic(0x010104ec)=true";
+        ApkRepackager.targetFloor = 35;
+        try {
+            File out = new File(scratch, "cleartext.out.apk");
+            ApkRepackager.Result r = ApkRepackager.transform(build("min_only", null, "cleartext", x), runtime(), out);
+            check(xmltree(out).contains(attr), "a game for Android 2.2 keeps plain http");
+            check(reportHas(r, "cleartext", "http"), "report says so: " + r.report);
+            File out30 = new File(scratch, "cleartext30.out.apk");
+            ApkRepackager.transform(build("min_only", minOnlyManifestWithTarget(30), "cleartext30", x), runtime(), out30);
+            check(!xmltree(out30).contains("usesCleartextTraffic"), "written for Android 11: left as it was");
+        } finally {
+            ApkRepackager.targetFloor = 0;
+        }
     }
 
     static void shimsWhenNotNeededOrImpossible() throws Exception {
@@ -640,12 +658,20 @@ public class ApkRepackagerTest {
         check(res.contains("Package name=com.retrobug.fixture.rb id=7f") && res.contains("string/app_name"),
                 "aapt2: resources.arsc package renamed: " + res);
         check(methodOf(out, "resources.arsc") == ZipEntry.STORED, "renamed resources.arsc stays STORED");
+        String prefs = xmltree(out, "res/xml/preferences.xml");
+        check(prefs.contains("targetPackage(0x01010021)=\"com.retrobug.fixture.rb\"")
+                        && prefs.contains("targetClass(0x0101002f)=\"com.retrobug.fixture.Tutorial\""),
+                "aapt2: preference intent targets the renamed package and original class: " + prefs);
+        check(prefs.contains("targetPackage(0x01010021)=\"com.example.external\""),
+                "aapt2: external preference intent keeps its destination: " + prefs);
 
         // Without a rename: arsc byte-identical, package unchanged, no rename lines.
         File plain = new File(scratch, "rename.plain.apk");
         ApkRepackager.Result p = ApkRepackager.transform(in, runtimeWithShims(), plain);
         check(p.renamedFrom == null && "com.retrobug.fixture".equals(p.packageName), "no rename: package kept");
         check(Arrays.equals(readAll(plain).get("resources.arsc"), readAll(in).get("resources.arsc")), "no rename: arsc untouched");
+        check(Arrays.equals(readAll(plain).get("res/xml/preferences.xml"), readAll(in).get("res/xml/preferences.xml")),
+                "no rename: binary preference XML untouched");
         check(!reportHas(p, "rename", "") && !reportHas(p, "resources.arsc", ""), "no rename: no rename lines: " + p.report);
 
         // A full new name; a bad one is refused and leaves no output behind.
@@ -735,11 +761,19 @@ public class ApkRepackagerTest {
         addsSaveProvider();
         repairsElfAssets();
         dropsSharedUserAndMaxSdk();
+        byte[] unknown = new byte[3791340];
+        String managers = "assets/bin/Data/globalgamemanagers";
+        check(!ApkRepackager.limitRunCatchUp("com.BlueArk.SBGS", managers, unknown),
+                "unknown Game Station manager hash is ignored");
+        check(!ApkRepackager.limitRunCatchUp("com.BlueArk.SBGS", managers, new byte[8]),
+                "short manager file is ignored");
+        check(Arrays.equals(unknown, new byte[unknown.length]), "unrecognized manager bytes preserved");
         twoUsesSdk();
         appliesPatches();
         appliesMods();
         setsAspect();
         receiverGamesStayAt33();
+        keepsCleartextForOldGames();
         shimsWhenNotNeededOrImpossible();
         renamesPackage();
         movesV7aAndStubs();

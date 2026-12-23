@@ -46,9 +46,20 @@ final class LibraryRules {
                 suffixRemoved = true;
             }
         } while (suffixRemoved);
+        // Game Station 4.9 uses HTTP for lookup and Unity asset downloads. Preserve its original target.
+        if ("com.BlueArk.SBGS".equals(source)) return Math.min(requestedTarget, 25);
+        // It loads a dex it has just written to its own storage, which Android 14 refuses from target 34.
+        if ("com.sega.smbbounce".equals(source)) return Math.min(requestedTarget, 33);
         if ("com.pikpok.oreo".equals(source) || "com.rovio.angrybirdsgo".equals(source)
                 || "com.turbochilli.rollingsky".equals(source) || "com.sega.ssasr".equals(source)
-                || "com.gamevil.punchhero.glo".equals(source)) {
+                || "com.gamevil.punchhero.glo".equals(source)
+                || "com.kabam.swat".equals(source)
+                || "com.tapulous.taptaprevenge4".equals(source) || "com.UBI.A90.WW".equals(source)
+                || "com.ubisoft.rabbidsrunner".equals(source)
+                // Not a PendingIntent: at 33 it never leaves its logo (its phone-call listener is refused).
+                || "com.disney.cars3_goo".equals(source)
+                // Stays on its splash at 33; the cause is not known.
+                || "com.turner.ttgfigures2".equals(source)) {
             return Math.min(requestedTarget, 30);
         }
         return requestedTarget;
@@ -74,19 +85,6 @@ final class LibraryRules {
     static int forcedOutputTarget(Integer oldMin, int setting) {
         int newMin = oldMin != null && oldMin >= ApkRepackager.MIN_SDK_FLOOR ? oldMin : ApkRepackager.MIN_SDK_FLOOR;
         return Math.max(Math.max(ApkRepackager.INSTALL_FLOOR_SDK, newMin), setting);
-    }
-
-    /**
-     * As {@link #outputTarget(Integer, Integer, int)}, for a game whose code calls registerReceiver: from target 34 that
-     * call throws unless it passes RECEIVER_EXPORTED/NOT_EXPORTED, which a game written for an older Android never does.
-     * Such a copy is kept at 33 — unless the original already targeted 34+ (it was written for the rule) or the
-     * player's setting is below 34 anyway.
-     */
-    static int outputTarget(Integer oldTarget, Integer oldMin, int setting, boolean registersReceivers) {
-        int t = outputTarget(oldTarget, oldMin, setting);
-        int original = oldTarget != null ? oldTarget : (oldMin != null ? oldMin : 1);
-        if (registersReceivers && t >= 34 && original < 34) return Math.max(33, ApkRepackager.MIN_SDK_FLOOR);
-        return t;
     }
 
     /**

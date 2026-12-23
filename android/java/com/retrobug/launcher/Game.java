@@ -14,10 +14,12 @@ final class Game {
     final String packageName;
     final String label;
     final long versionCode;
-    /** The APK a conversion reads: the installed original's base.apk, else the added file. */
+    /** The original APK for conversion or the installed copy's APK for artwork and details. */
     final File apk;
     final boolean installed;
     final boolean added;
+    /** An installed RetroBug copy whose original APK is unavailable in the library. */
+    boolean copyOnly;
     volatile State state;
     /** The APK the player added for this game, when there is one (found by the scan, so the menu never looks). */
     File addedFile;
@@ -57,4 +59,6 @@ final class Game {
 
     /** The converted copy's package. */
     String copyPackage() { return packageName + copySuffix; }
+
+    boolean hasConversionSource() { return !copyOnly && apk != null && apk.isFile(); }
 }

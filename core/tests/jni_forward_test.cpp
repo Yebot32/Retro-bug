@@ -411,6 +411,17 @@ void double_delete_is_tolerated(int tier) {
   CHECK_CTX(HasNote(pr, "already deleted"), Notes(pr));
 }
 
+/// Releasing chars the bridge never handed out (the native's own copy of them) is ignored and named.
+void foreign_chars_release_is_tolerated(int tier) {
+  Proc pr = Boot(tier);
+  CHECK_CTX(pr.p != nullptr, pr.err);
+  if (!pr.p) return;
+  const abi::GuestAddr s = pr.fwd->ToGuestLocal(pr.java->NewJavaString(u"abc"));
+  const Result r = Call(pr, tier, "fx_release_own_copy", {Value32::Ptr(s)});
+  CHECK_CTX(Returned(r) && r.ret.i() == 5, r.rr.detail + " / " + Notes(pr));
+  CHECK_CTX(HasNote(pr, "not a string copy"), Notes(pr));
+}
+
 /// A native's argument used after that native returned. Gumball's gumballJNIBegin saves `this` in a static on
 /// every entry and never restores it, so a nested native (a Java callback's) leaves its own `this` there and the
 /// outer native then calls GetObjectClass on it. ART reads a native's arguments from the call's stack, unchecked
@@ -549,8 +560,44 @@ void device_identifier_refusals_read_as_null(int tier) {
   CHECK(j.PendingClass().empty());
 }
 
+/// Angry Birds asks `getPackageInfo("com.rovio.angrybirds")` from native code. Installed as `.rb` beside no
+/// original, that threw NameNotFoundException and the game aborted.
+void a_renamed_copy_that_asks_for_its_original_package_gets_itself(int tier) {
+  Proc pr = Boot(tier);
+  CHECK_CTX(pr.p != nullptr, pr.err);
+  if (!pr.p) return;
+  FakeJava& j = *pr.java;
+  j.DefineClass("android/content/pm/PackageManager", "java/lang/Object");
+  for (const char* method : {"getPackageInfo", "getApplicationInfo"}) {
+    j.DefineMethod("android/content/pm/PackageManager", method, "(Ljava/lang/String;I)Ljava/lang/String;", false,
+                   // A new reference, as a real call's result is: the engine frees the argument it made.
+                   [](FakeJava& f, int, const std::vector<std::uint64_t>& args) {
+                     return static_cast<std::uint64_t>(f.NewJavaString(f.GetStringChars(static_cast<abi::HostRef>(args[0]))));
+                   });
+  }
+  j.DefineMethod("android/content/pm/PackageManager", "getInstallerPackageName",
+                 "(Ljava/lang/String;)Ljava/lang/String;", false,
+                 [](FakeJava& f, int, const std::vector<std::uint64_t>& args) {
+                   return static_cast<std::uint64_t>(f.NewJavaString(f.GetStringChars(static_cast<abi::HostRef>(args[0]))));
+                 });
+  pr.fwd->set_renamed_from(u"com.example.game", u"com.example.game.rb");
+  const auto asked = [&](int which, const char* name) {
+    const std::vector<std::uint8_t> z(name, name + std::strlen(name) + 1);
+    const Result r = Call(pr, tier, "fx_package_query", {Value32::S32(which), Value32::Ptr(Scratch(pr, z))}, "L");
+    std::string e;
+    CHECK_CTX(Returned(r), r.rr.detail);
+    return pr.java->StringOf(pr.java->ObjectOf(pr.fwd->FromGuest(r.ret.w(), &e)));
+  };
+  for (int which : {0, 1, 2}) {
+    CHECK(asked(which, "com.example.game") == u"com.example.game.rb");
+    CHECK(asked(which, "com.example.other") == u"com.example.other");
+    CHECK(asked(which, "com.example.game.rb") == u"com.example.game.rb");
+  }
+}
+
 int main() {
   for (int tier : {1, 2}) {
+    a_renamed_copy_that_asks_for_its_original_package_gets_itself(tier);
     find_class_and_static_call(tier);
     ids_are_a_bijection(tier);
     fields_round_trip(tier);
@@ -571,6 +618,7 @@ int main() {
     direct_buffer_over_guest_memory(tier);
     reflection_round_trip(tier);
     double_delete_is_tolerated(tier);
+    foreign_chars_release_is_tolerated(tier);
     argument_used_after_its_native_returned(tier);
     detach_frees_the_threads_locals(tier);
     long_new_string_utf(tier);
