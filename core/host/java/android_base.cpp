@@ -504,6 +504,30 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
     }
     return f.NewString(U(out));
   });
+  // Unity stores PlayerPrefs text encoded and reads it back through this.
+  j.DefineMethod("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", true,
+                 [](TableJava& f, int, const auto& args) -> Ref {
+    if (args.empty() || !args[0]) return 0;
+    const auto in = EncodeUtf8(f.StringOf(f.ObjectOf(static_cast<Ref>(args[0]))));
+    const auto digit = [](char c) {
+      if (c >= '0' && c <= '9') return c - '0';
+      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+      return -1;
+    };
+    std::string out;
+    for (std::size_t i = 0; i < in.size(); ++i) {
+      const int high = in[i] == '%' && i + 2 < in.size() ? digit(in[i + 1]) : -1;
+      const int low = high >= 0 ? digit(in[i + 2]) : -1;
+      if (low >= 0) {
+        out.push_back(static_cast<char>(high << 4 | low));
+        i += 2;
+      } else {
+        out.push_back(in[i]);
+      }
+    }
+    return f.NewString(DecodeUtf8(std::vector<std::uint8_t>(out.begin(), out.end())));
+  });
 
   // ---- android/os/Build and Build$VERSION: what a game reads to pick a quality tier.
   j.DefineClass("android/os/Build", "java/lang/Object");
@@ -566,6 +590,14 @@ void InstallAndroidBase(TableJava& j, AndroidEnv env) {
   j.DefineMethod("java/util/Locale", "getCountry", "()Ljava/lang/String;", false,
                  [](TableJava& f, int, const std::vector<std::uint64_t>&) {
                    return static_cast<std::uint64_t>(f.NewJavaString(u"US"));
+                 });
+  j.DefineMethod("java/util/Locale", "getISO3Language", "()Ljava/lang/String;", false,
+                 [](TableJava& f, int, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.NewJavaString(u"eng"));
+                 });
+  j.DefineMethod("java/util/Locale", "getISO3Country", "()Ljava/lang/String;", false,
+                 [](TableJava& f, int, const std::vector<std::uint64_t>&) {
+                   return static_cast<std::uint64_t>(f.NewJavaString(u"USA"));
                  });
   j.DefineMethod("java/util/Locale", "toString", "()Ljava/lang/String;", false,
                  [](TableJava& f, int, const std::vector<std::uint64_t>&) {

@@ -133,6 +133,13 @@ void strings_behave() {
   const auto escaped = r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {uri});
   CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(escaped)) == "x%20%2F%2B~%C3%A9%F0%9F%90%9E", "Uri.encode");
   CHECK(r.CallStatic("android/net/Uri", "encode", "(Ljava/lang/String;)Ljava/lang/String;", {0}) == 0);
+  const auto decoded = r.CallStatic("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;", {escaped});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(decoded)) == r.StringArg(uri), "Uri.decode undoes Uri.encode");
+  const auto odd = r.CallStatic("android/net/Uri", "decode", "(Ljava/lang/String;)Ljava/lang/String;",
+                                {r.java.NewString(u"2026-12-23%2013%3a46+1%zz%4")});
+  CHECK_CTX(r.StringArg(static_cast<TableJava::Ref>(odd)) == "2026-12-23 13:46+1%zz%4", "Uri.decode");
+  const auto locale = static_cast<TableJava::Ref>(r.CallStatic("java/util/Locale", "getDefault", "()Ljava/util/Locale;"));
+  CHECK(r.StringArg(static_cast<TableJava::Ref>(r.CallVirtual(locale, "getISO3Language", "()Ljava/lang/String;"))) == "eng");
   const TableJava::Ref s = r.java.NewString(u"retrobug");
   CHECK_CTX(static_cast<std::int32_t>(r.CallVirtual(s, "length", "()I")) == 8, "length");
   CHECK_CTX(r.CallVirtual(s, "charAt", "(I)C", {2}) == static_cast<std::uint64_t>('t'), "charAt(2)");
