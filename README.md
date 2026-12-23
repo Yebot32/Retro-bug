@@ -15,6 +15,14 @@ Has your new phone left an old favorite behind? RetroBug helps you play it again
 > [!NOTE]
 > RetroBug is in preview. Not every game works yet, so check the [tested games](docs/compatibility.md) first.
 
+## 📥 Download
+
+| Store | Devices | Status |
+| --- | --- | --- |
+| **GitHub** | Android, iPhone and iPad | ✅ [Get the latest release](https://github.com/Yebot32/Retro-bug/releases/latest) |
+| **Google Play** | Android | ⏳ Coming soon |
+| **App Store** | iPhone and iPad | ⏳ Coming soon |
+
 ## 🎮 Get started
 
 Bring your own game: a 32-bit ARM **APK**, plus its **OBB** data file if it has one. RetroBug doesn’t include games, so use ones you have permission to run.
