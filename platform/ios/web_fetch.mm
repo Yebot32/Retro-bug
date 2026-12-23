@@ -5,12 +5,15 @@
 
 namespace {
 
-// SpongeBob Game Station's server. Nothing else: the games' ad and tracking addresses are left unanswered.
+// SpongeBob Game Station's servers. Nothing else: the games' ad and tracking addresses are left unanswered.
 BOOL Allowed(NSURL* url) {
   NSString* scheme = url.scheme.lowercaseString;
   if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) return NO;
   NSString* host = url.host.lowercaseString;
-  return [host isEqualToString:@"bluearkspongebob.com"] || [host hasSuffix:@".bluearkspongebob.com"];
+  for (NSString* domain in @[ @"bluearkspongebob.com", @"spongebobgs.com" ]) {
+    if ([host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]]) return YES;
+  }
+  return NO;
 }
 
 }  // namespace
