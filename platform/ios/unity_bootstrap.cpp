@@ -32,6 +32,8 @@ struct UnityJavaTasks {
   std::deque<Task> pending;
   struct WebRequest { std::uint64_t id; std::u16string url; };
   std::deque<WebRequest> web;
+  struct Message { std::u16string object, method, value; };  ///< UnitySendMessage calls a Java plug-in owes
+  std::deque<Message> messages;
 
   bool Post(int handler, int runnable, std::int64_t delay, bool timing = false) {
     if (runnable == 0) return false;
@@ -60,6 +62,8 @@ constexpr char kPackageInfo[] = "android/content/pm/PackageInfo";
 constexpr char kPrefs[] = "android/content/SharedPreferences";
 constexpr char kEditor[] = "android/content/SharedPreferences$Editor";
 constexpr char kMotion[] = "android/view/MotionEvent";
+constexpr char kConnectivity[] = "android/net/ConnectivityManager";
+constexpr char kNetworkInfo[] = "android/net/NetworkInfo";
 constexpr char kDisplayManager[] = "android/hardware/display/DisplayManager";
 constexpr char kDisplay[] = "android/view/Display";
 constexpr char kTimingProxy[] = "rb/TimingProxy";
@@ -715,6 +719,24 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
     return all;
   });
   vm.DefineMethod(kDisplay, "getDisplayId", "()I", false, [](Java&, int, const auto&) { return 0u; });
+  // Games ask this before anything else online. Saying no makes some of them stop at a "no network" box.
+  vm.DefineClass(kConnectivity, "java/lang/Object");
+  vm.DefineClass(kNetworkInfo, "java/lang/Object");
+  vm.DefineField(context, "CONNECTIVITY_SERVICE", "Ljava/lang/String;", true);
+  const auto context_class = vm.FindClass(context);
+  const auto connectivity = vm.NewString(u"connectivity");
+  vm.SetField('L', true, context_class,
+              vm.GetFieldID(context_class, "CONNECTIVITY_SERVICE", "Ljava/lang/String;", true), connectivity);
+  vm.DeleteLocalRef(connectivity);
+  vm.DeleteLocalRef(context_class);
+  vm.DefineMethod(kConnectivity, "getActiveNetworkInfo", "()Landroid/net/NetworkInfo;", false,
+                  [](Java& j, int, const auto&) { return j.NewInstance(kNetworkInfo); });
+  for (const auto* method : {"isConnected", "isAvailable", "isConnectedOrConnecting"}) {
+    vm.DefineMethod(kNetworkInfo, method, "()Z", false, [](Java&, int, const auto&) { return 1u; });
+  }
+  vm.DefineMethod(kNetworkInfo, "getType", "()I", false, [](Java&, int, const auto&) { return 1u; });
+  vm.DefineMethod(kNetworkInfo, "getTypeName", "()Ljava/lang/String;", false,
+                  [](Java& j, int, const auto&) { return j.NewString(u"WIFI"); });
   vm.DefineMethod(context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", false,
                   [](Java& j, int, const auto& args) {
     const auto service = j.StringOf(j.ObjectOf(args.at(0)));
@@ -723,6 +745,7 @@ void InstallSystemServices(Java& vm, const UnityBootstrap::JavaServices& service
     if (service == u"display") return j.NewInstance(kDisplayManager);
     if (service == u"window") return j.NewInstance("android/view/WindowManager");
     if (service == u"phone") return j.NewInstance("android/telephony/TelephonyManager");
+    if (service == u"connectivity") return j.NewInstance(kConnectivity);
     return Java::Ref{0};
   });
   for (const auto* method : {"checkCallingOrSelfPermission", "checkSelfPermission"}) {
@@ -1282,6 +1305,20 @@ void InstallWebRequests(java::TableJava& java, const std::shared_ptr<UnityJavaTa
   java.DefineMethod(kWeb, "isAlive", "()Z", false, done);
 }
 
+// A consent box the game shows through its own Java. There is no such box here, so the answer is the private
+// one, "not agreed", sent the way the plug-in sends it. The game waits on this reply before going past its splash.
+void InstallConsent(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>& tasks) {
+  constexpr char kGdpr[] = "com/cmplay/policy/gdpr/GDPRController";
+  java.DefineClass(kGdpr, "java/lang/Object");
+  java.DefineMethod(kGdpr, "showGDPRDialog", "(Lcom.unity3d.player.UnityPlayerActivity;Ljava/lang/String;)V", true,
+                    [tasks](java::TableJava& j, int, const auto& args) {
+    const auto receiver = j.GetStringChars(args.at(1));
+    std::lock_guard<std::mutex> lock(tasks->mutex);
+    tasks->messages.push_back({receiver, u"onGDPRAgree", u"false"});
+    return 0u;
+  });
+}
+
 // jar:file://<apk>!/<entry> and file://<path>. Anything else has no network here.
 std::optional<std::vector<std::uint8_t>> ReadLocalUrl(const std::string& url, std::string* why) {
   if (url.starts_with("jar:file://")) {
@@ -1496,6 +1533,7 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
   auto tasks = std::make_shared<UnityJavaTasks>();
   InstallMainLooper(java, tasks);
   InstallWebRequests(java, tasks, services.log);
+  InstallConsent(java, tasks);
   InstallMotionEvent(java);
   java.DefineField(kPlayer, "currentActivity", kActivitySig, true);
   {
@@ -1533,6 +1571,19 @@ bool UnityBootstrap::RunJavaTasks(java::TableJava& java, const std::shared_ptr<U
       requests.swap(tasks->web);
     }
     for (const auto& request : requests) AnswerWebRequest(java, request);
+  }
+  if (!timing) {
+    std::deque<UnityJavaTasks::Message> messages;
+    {
+      std::lock_guard<std::mutex> lock(tasks->mutex);
+      messages.swap(tasks->messages);
+    }
+    for (const auto& message : messages) {
+      java.PushLocalFrame(8);
+      java.CallNative(kPlayer, "nativeUnitySendMessage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                      {java.NewString(message.object), java.NewString(message.method), java.NewString(message.value)});
+      java.PopLocalFrame(0);
+    }
   }
   for (unsigned i = 0; i < 32; ++i) {
     int runnable;
