@@ -1317,6 +1317,14 @@ void InstallConsent(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>
     tasks->messages.push_back({receiver, u"onGDPRAgree", u"false"});
     return 0u;
   });
+  // Rolling Sky puts these two into request headers, where Unity refuses a missing value.
+  constexpr char kRollingUtil[] = "com/turbochilli/rollingsky/util/NativeUtil";
+  java.DefineClass(kRollingUtil, "java/lang/Object");
+  java.DefineMethod(kRollingUtil, "<init>", "()V", false, [](java::TableJava&, int, const auto&) { return 0u; });
+  for (const auto& [name, value] : {std::pair{"getResumeUserId", u"0"}, {"getVersionCode", u"10100271"}}) {
+    java.DefineMethod(kRollingUtil, name, "()Ljava/lang/String;", false,
+                      [value](java::TableJava& j, int, const auto&) { return j.NewString(value); });
+  }
 }
 
 // jar:file://<apk>!/<entry> and file://<path>. Anything else has no network here.
