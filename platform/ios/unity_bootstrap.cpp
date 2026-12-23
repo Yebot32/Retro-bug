@@ -1416,6 +1416,29 @@ std::shared_ptr<UnityJavaTasks> UnityBootstrap::InstallJava(java::TableJava& jav
     java.DefineMethod(kEtcetera, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", false,
                       [](Java&, int, const auto&) { return 0u; });
   }
+  {
+    // Plug-ins a game's start-up scripts fetch and use without checking: a missing object stops the script, so
+    // each gets an object whose store, social and crash-report services never answer.
+    for (const char* name : {"com/prime31/GoogleIABPlugin", "com/prime31/TwitterPlugin", "com/dismo/IapPlugin"}) {
+      java.DefineClass(name, "java/lang/Object");
+      java.DefineMethod(name, "instance", "()Ljava/lang/Object;", true,
+                        [name](Java& j, int, const auto&) { return j.NewInstance(name); });
+    }
+    constexpr char kConfig[] = "com/crittercism/app/CrittercismConfig";
+    java.DefineClass(kConfig, "java/lang/Object");
+    java.DefineMethod(kConfig, "<init>", "()V", false, [](Java&, int, const auto&) { return 0u; });
+    // The questions a wrapper activity (Spil's, in Crash Drive 2) is asked: no remote settings and no adverts.
+    const auto empty = [](Java& j, int, const auto&) { return j.NewString(u""); };
+    for (const char* method : {"getConfigValue", "checkPrivacyPolicy", "requestMoreApps"}) {
+      const bool takes_key = std::string_view(method) == "getConfigValue";
+      java.DefineMethod(kActivity, method,
+                        takes_key ? "(Ljava/lang/String;)Ljava/lang/String;" : "()Ljava/lang/String;", false, empty);
+    }
+    java.DefineMethod(kActivity, "setPluginInformation",
+                      "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false, empty);
+    java.DefineMethod(kActivity, "requestRewardVideo",
+                      "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;", false, empty);
+  }
   InstallLegacyFmod(java, services);
   InstallApkAccess(java, apk, services.native_library_dir);
   const auto class_name = [](Java& j, int, const auto& args) {
