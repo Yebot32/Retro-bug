@@ -1343,6 +1343,19 @@ void InstallConsent(java::TableJava& java, const std::shared_ptr<UnityJavaTasks>
     java.DefineMethod(kRollingUtil, name, "()Ljava/lang/String;", false,
                       [value](java::TableJava& j, int, const auto&) { return j.NewString(value); });
   }
+  // The rest of its device description. "0" rather than anything that identifies this iPad.
+  for (const auto* name : {"getMCC", "getAndroidId", "getBrand", "getModel", "getDevice", "getProduct",
+                           "getManufacturer", "getHardware", "getBoard", "getDisplay", "getOSVersion", "getCodeName",
+                           "getCountryCode", "getLanguageCode", "getSystemLanguage", "getUUID", "getID",
+                           "getChannel", "getChildChannel", "getVersionName"}) {
+    java.DefineMethod(kRollingUtil, name, "()Ljava/lang/String;", false,
+                      [](java::TableJava& j, int, const auto&) { return j.NewString(u"0"); });
+  }
+  // Free space, which it checks before unpacking levels.
+  const auto space = [](java::TableJava&, int, const auto&) { return std::uint64_t{1} << 32; };
+  java.DefineMethod(kRollingUtil, "getPathMemory", "(Ljava/lang/String;)J", false, space);
+  java.DefineMethod(kRollingUtil, "getInnerMem", "()J", false, space);
+  java.DefineMethod(kRollingUtil, "getSdCardMem", "()J", false, space);
 }
 
 // jar:file://<apk>!/<entry> and file://<path>. Anything else has no network here.
