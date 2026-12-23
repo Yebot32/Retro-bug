@@ -2,83 +2,97 @@
 
 <img src="docs/art/retrobug.svg" width="100%" alt="RetroBug">
 
-**Play your favorite 32-bit Android games on a modern phone or tablet.**
+### Play your favorite 32-bit Android games on a modern phone or tablet
 
-[**Download**](https://github.com/Yebot32/Retro-bug/releases/latest) · [Tested games](docs/compatibility.md) · [Discord](https://discord.gg/hPefjfkkVs)
+[**⬇ Download**](https://github.com/Yebot32/Retro-bug/releases/latest) &nbsp;·&nbsp; [**Tested games**](docs/compatibility.md) &nbsp;·&nbsp; [**Discord**](https://discord.gg/hPefjfkkVs)
 
 </div>
 
-Have a favorite game your new phone won’t run? On Android, RetroBug makes a separate copy so you can try it without changing the original.
+<br>
 
-RetroBug is in preview. Check the [game list](docs/compatibility.md) to see which versions people have played and where others got stuck.
+Has your new phone left an old favorite behind? RetroBug helps you play it again. On Android it makes a separate copy, so your original game stays as it was.
 
-## Play your first game
+> [!NOTE]
+> RetroBug is in preview. Not every game works yet, so check the [tested games](docs/compatibility.md) first.
 
-You’ll need your own game installer (an **APK**) for 32-bit ARM. If the game came with an extra data file (an **OBB**), keep the matching version handy. RetroBug doesn’t include games. Use games you have permission to run.
+## 📥 Download
+
+| Store | Devices | Status |
+| --- | --- | --- |
+| **GitHub** | Android, iPhone and iPad | ✅ [Get the latest release](https://github.com/Yebot32/Retro-bug/releases/latest) |
+| **Google Play** | Android | ⏳ Coming soon |
+| **App Store** | iPhone and iPad | ⏳ Coming soon |
+
+## 🎮 Get started
+
+Bring your own game: a 32-bit ARM **APK**, plus its **OBB** data file if it has one. RetroBug doesn’t include games, so use ones you have permission to run.
 
 ### Android
 
-For ARM64 phones and tablets running Android 8 or later.
+*Android 8 or later, on a 64-bit ARM device*
 
-1. Open the [latest release](https://github.com/Yebot32/Retro-bug/releases/latest) and install the file ending in **Android.apk**.
-2. In RetroBug, tap **Add games → APK file** and choose your game.
-3. Tap **Make playable**. If Android asks, allow RetroBug to install the game copy.
-4. Choose **Play** in your library.
+1. Install the **Android.apk** file from the [latest release](https://github.com/Yebot32/Retro-bug/releases/latest).
+2. Tap **Add games → APK file** and choose your game.
+3. Tap **Make playable**, and allow the install if Android asks.
+4. Tap **Play**.
 
-If the game asks for a download, open its **Data** tab and choose **Install OBB** to add the matching file.
+Game asking for a download? Open its **Data** tab and choose **Install OBB**.
 
 ### iPhone and iPad
 
-Experimental support for ARM64 devices running iOS or iPadOS 15 or later.
+*Experimental · iOS or iPadOS 15 or later, on a 64-bit ARM device*
 
-1. Download the file ending in **iOS.ipa** from the [latest release](https://github.com/Yebot32/Retro-bug/releases/latest). You’ll need to sign it before installing it.
-2. Tap **Add games → Choose APK or OBB**. If you add an OBB, keep its original filename.
-3. Tap the game to play. Swipe right from the left edge to return to your library.
+1. Sign and install the **iOS.ipa** file from the [latest release](https://github.com/Yebot32/Retro-bug/releases/latest).
+2. Tap **Add games → Choose APK or OBB**. Keep an OBB’s original filename.
+3. Tap your game to play. Swipe from the left edge to go back.
 
-## Keep your progress on Android
+## 💾 Move your saves (Android)
 
-**Importing a save replaces the progress on that device.** If you’ve already played there, export a backup first.
+> [!WARNING]
+> Importing **replaces** the progress on that device. Export a backup first if you’ve already played there.
 
-1. On your old device, open the game’s **Data** tab and choose **Export saves**.
-2. Transfer the ZIP to your new device. Leave it zipped.
-3. Open the same game in RetroBug and choose **Data → Import saves**. Select the ZIP, then launch the game to check your progress.
+1. On the old device, open the game’s **Data** tab and choose **Export saves**.
+2. On the new device, choose **Data → Import saves** and pick the ZIP (don’t unzip it).
+3. Launch the game and check your progress.
 
-Keep the original save and ZIP until you’ve checked. If your progress is missing, **Data → Undo import** restores the previous local save. You can also follow the [save import issue](https://github.com/Yebot32/Retro-bug/issues/1).
+Keep the original save and ZIP until you’ve checked. **Data → Undo import** brings back the previous save. Having trouble? See the [save import issue](https://github.com/Yebot32/Retro-bug/issues/1).
 
-## Common questions
+## ❓ Questions
 
 <details>
-<summary><strong>What if my game isn’t listed?</strong></summary>
+<summary><strong>My game isn’t listed</strong></summary>
+<br>
 
-It may just be untested. Try it and let us know the game version, your device and the last screen you reached. Even a report that a game stops at the title screen helps. Games split across several APKs and games that need a retired server may not work.
+It may just be untested. Try it, then tell us the game version, your device and the last screen you reached. Games split across several APKs, or that need a retired server, may not work.
 
 </details>
 
 <details>
-<summary><strong>Can I check how smoothly a game runs on Android?</strong></summary>
+<summary><strong>How do I check or improve performance on Android?</strong></summary>
+<br>
 
-Turn on **Settings → Gameplay → Performance overlay**, then restart the game to see the frame rate. You can also try a lower render scale in the game’s settings.
+Turn on **Settings → Gameplay → Performance overlay** and restart the game to see the frame rate. You can also lower the render scale in the game’s settings.
 
 </details>
 
 <details>
-<summary><strong>How does RetroBug work?</strong></summary>
+<summary><strong>How does it work?</strong></summary>
+<br>
 
-RetroBug translates older 32-bit ARM instructions as you play. Look for `armeabi-v7a` if your game has several APK versions. On iPhone and iPad, RetroBug also provides some of the Android services games expect. It runs without JIT, though some games still have missing audio or other compatibility issues.
+RetroBug translates old 32-bit ARM code as you play (look for `armeabi-v7a` if a game has several APK versions). On iPhone and iPad it also provides some of the Android services games expect. It runs without JIT there, though some games still have missing audio or other issues.
 
 </details>
 
-## Help improve RetroBug
+## 🤝 Help out
 
-You don’t need to write code to help. [Share a game report or suggest a change](https://github.com/Yebot32/Retro-bug/issues/new/choose), or join us on [Discord](https://discord.gg/hPefjfkkVs) if you’d like a hand getting started.
-
-If you’d like to send a patch, the [contribution guide](CONTRIBUTING.md) covers local tests and how we review pull requests.
+No code needed: [share a game report or suggest a change](https://github.com/Yebot32/Retro-bug/issues/new/choose), or say hi on [Discord](https://discord.gg/hPefjfkkVs). Sending a patch? Start with the [contribution guide](CONTRIBUTING.md).
 
 <details>
-<summary><strong>Build RetroBug from source</strong></summary>
+<summary><strong>Build from source</strong></summary>
+<br>
 
-- **Android** · Follow the [Windows build workflow](.github/workflows/build-apk.yml) with Git Bash, JDK 17, Android SDK Platform 36, Build Tools 36.1.0, NDK 28.2.13676358 and CMake 3.31.6.
-- **iPhone and iPad** · On macOS, install Xcode, XcodeGen and CMake. Run `tools/build_ios_ipa.sh` to make an unsigned IPA. See the [Apple build workflow](.github/workflows/host-and-ios.yml).
+- **Android:** Git Bash, JDK 17, Android SDK Platform 36, Build Tools 36.1.0, NDK 28.2.13676358 and CMake 3.31.6. Follow the [Windows build workflow](.github/workflows/build-apk.yml).
+- **iPhone and iPad:** on macOS with Xcode, XcodeGen and CMake, run `tools/build_ios_ipa.sh` for an unsigned IPA. See the [Apple build workflow](.github/workflows/host-and-ios.yml).
 
 </details>
 
@@ -86,6 +100,8 @@ If you’d like to send a patch, the [contribution guide](CONTRIBUTING.md) cover
 
 <div align="center">
 
-[Yebot Studios on YouTube](https://www.youtube.com/@Yebot32) · [Support RetroBug](https://www.paypal.com/paypalme/Yebot32) · [Apache 2.0 license](LICENSE)
+Made by **Yebot Studios**
+
+[YouTube](https://www.youtube.com/@Yebot32) &nbsp;·&nbsp; [Support RetroBug](https://www.paypal.com/paypalme/Yebot32) &nbsp;·&nbsp; [Apache 2.0 license](LICENSE)
 
 </div>
