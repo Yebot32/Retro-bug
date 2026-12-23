@@ -38,7 +38,7 @@ class WalaberBootstrap {
   static constexpr const char* kInitExport = "Java_com_disney_common_WMWRenderer_rendererInit";
   struct Screen {
     int width = 0, height = 0, dpi = 160;
-    std::string version;
+    std::u16string version;
   };
   /// Defines the activity's class. Before any library loads. The result is set when the engine asks for the network.
   static std::shared_ptr<std::atomic<bool>> Install(rb::java::TableJava& java, const Screen& screen);

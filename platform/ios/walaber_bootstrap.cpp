@@ -67,12 +67,12 @@ std::shared_ptr<std::atomic<bool>> WalaberBootstrap::Install(rb::java::TableJava
       return std::uint64_t{0};
     });
   }
-  for (const auto& [name, value] : std::initializer_list<std::pair<const char*, std::string>>{
-           {"getAppVersion", screen.version}, {"getVersion", screen.version}, {"getAppInfo", ""},
-           {"getAppBuildInfo", ""}, {"getInstallationId", "retrobug"}, {"getLanguageCode", "en"},
-           {"getCountryCode", "US"}, {"getDeviceModelName", "iPad"}}) {
+  for (const auto& [name, value] : std::initializer_list<std::pair<const char*, std::u16string>>{
+           {"getAppVersion", screen.version}, {"getVersion", screen.version}, {"getAppInfo", u""},
+           {"getAppBuildInfo", u""}, {"getInstallationId", u"retrobug"}, {"getLanguageCode", u"en"},
+           {"getCountryCode", u"US"}, {"getDeviceModelName", u"iPad"}}) {
     java.DefineMethod(kActivity, name, "()Ljava/lang/String;", false, [value](TableJava& j, int, const Args&) {
-      return static_cast<std::uint64_t>(j.NewJavaString(std::u16string(value.begin(), value.end())));
+      return static_cast<std::uint64_t>(j.NewJavaString(value));
     });
   }
   for (const auto& [name, pixels] : {std::pair{"Width", screen.width}, {"Height", screen.height}}) {
