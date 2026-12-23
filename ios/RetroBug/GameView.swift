@@ -331,9 +331,9 @@ final class GameUIView: UIView {
     }
 
     func endSession() {
-        guard let s = session else { return }
         pad?.stop()
         pad = nil
+        guard let s = session else { return }
         session = nil
         timer?.invalidate()
         timer = nil
