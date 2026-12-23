@@ -124,6 +124,9 @@ void strings_behave() {
   rb::java::InstallPikPok(r.java, rb::java::AndroidEnv{}, 320);
   const auto mab = r.java.NewInstance("com/pikpok/MabActivity");
   CHECK(r.CallVirtual(mab, "GetScreenDPI", "()I") == 320);
+  const auto renderer = r.java.NewInstance("com/pikpok/MabRenderer");
+  CHECK(r.CallVirtual(renderer, "getContentScale", "()F") == 0x40000000u);
+  CHECK(r.CallStatic("com/pikpok/MabRenderer", "getContentScale", "()F") == 0x40000000u);
   const auto carrier = r.CallStatic("com/pikpok/SIFCarrierDetect", "GetCarrierString", "()Ljava/lang/String;");
   CHECK(carrier != 0 && r.StringArg(static_cast<TableJava::Ref>(carrier)).empty());
   const auto uri = r.java.NewString(u"x /+~\u00e9\U0001f41e");

@@ -75,6 +75,7 @@ final class GameUIView: UIView {
     private let runtimeJit: Bool
     private let portrait: Bool
     private let openedAt = CACurrentMediaTime()
+    private var turnRequests = 0
     private var session: OpaquePointer?
     private var started = false
     private var lastSize = CGSize.zero
@@ -277,12 +278,15 @@ final class GameUIView: UIView {
         // The engine cannot be restarted inside a running app, so a later size change only rescales the picture.
         if started { return }
         // A portrait game starts once the screen has finished turning. If the system refuses to turn, it
-        // starts anyway, narrowed, after three seconds.
-        if portrait && CACurrentMediaTime() - openedAt < 3 {
+        // starts anyway, narrowed, after five seconds.
+        if portrait && CACurrentMediaTime() - openedAt < 5 {
             let full = window?.bounds.size ?? .zero
             if full.width > full.height || abs(bounds.width - full.width) > 1 {
                 // The first request can arrive before this screen is allowed to turn, so it is asked again.
-                Orientation.use(portrait: true)
+                // A request made while the screen is still opening can be accepted and then dropped, and
+                // repeating it changes nothing. Asking for landscape in between makes the next one count.
+                turnRequests += 1
+                Orientation.use(portrait: turnRequests % 5 != 0)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.setNeedsLayout() }
                 return
             }

@@ -4,6 +4,7 @@
 
 #include "rb/java/pikpok.h"
 
+#include <bit>
 #include <cstring>
 
 namespace rb::java {
@@ -25,6 +26,14 @@ void InstallPikPok(TableJava& java, const AndroidEnv& env, int density_dpi) {
   // The engine's own renderer/input classes: static natives only, so the class exists to be the jclass a
   // static JNI call receives, and to name failed lookups in the trace.
   java.DefineClass("com/pikpok/MabRenderer", "java/lang/Object");
+  // DisplayMetrics.density. OREO divides its layout by it, so it must never read as zero.
+  for (const bool is_static : {true, false}) {
+    java.DefineMethod("com/pikpok/MabRenderer", "getContentScale", "()F", is_static,
+                      [density_dpi](TableJava&, int, const std::vector<std::uint64_t>&) {
+                        return static_cast<std::uint64_t>(
+                            std::bit_cast<std::uint32_t>(density_dpi > 0 ? density_dpi / 160.0f : 1.0f));
+                      });
+  }
   java.DefineClass("com/pikpok/MabInput", "java/lang/Object");
 
   // The engine builds these Java objects itself (NewObjectA with the class's <init>(J)V — the timestamp is
